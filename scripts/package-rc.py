@@ -253,7 +253,6 @@ def assemble(source, build, baseline, destination, qt_prefix=None, release_revis
 
     assets = destination / 'Assets'
     assets.mkdir()
-    shutil.copy2(notes / 'RELEASE-NOTES.md', assets / 'RELEASE-NOTES.md')
     portable_zip = assets / ('Relaxer-' + display + '-Win64.zip')
     # Keep build instructions and packaging records in the staging area.
     staging_only = {'BUILD-AND-SOURCE.md', 'RELEASE-NOTES.md', 'BUILD-IDENTITY.json',
