@@ -170,16 +170,13 @@ def assemble(source, build, baseline, destination, qt_prefix=None, release_revis
     notes = source / 'docs/releases' / ('v' + release_version)
     shutil.copy2(notes / 'RELEASE-NOTES.md', stage / 'RELEASE-NOTES.md')
     shutil.copy2(notes / 'BUILD-AND-SOURCE.md', stage / 'BUILD-AND-SOURCE.md')
-    validation = notes / 'VALIDATION.md'
-    if validation.is_file():
-        shutil.copy2(validation, stage / 'VALIDATION.md')
     (stage / 'READ-ME-FIRST.md').write_text(
         '# Relaxer ' + display + '\n\n完整解压后双击根目录 Relaxer.exe。兼容界面使用 Relaxer.exe --widgets。\n'
         '本包自带运行依赖，不需要 Qt、编译环境或源码准备工具；保留完整 runtime 和配套清单。\n'
         '默认资料位于同级 data/，也可用 --data 指定独立目录。升级前退出旧程序并备份资料，先用副本验证。\n'
-        + ('正式版更新与验证范围见 RELEASE-NOTES.md。\n' if channel == 'GA' else '这是候选预发行版。更新与验证范围见 RELEASE-NOTES.md。\n') +
-        'MIDI 使用开源 FluidSynth 与 GeneralUser GS；运行库、音色许可及对应源码资料见 MIDI-BASS.md。\n'
-        '应用源码、MIDI、FFmpeg 及 Qt 多媒体处理模块的对应源码见发行附件。基础第三方源码沿用 V0.2.2-GA。\n', encoding='utf-8')
+        'MIDI 使用开源 FluidSynth 与 GeneralUser GS；音色许可及源码资料见 MIDI-BASS.md。\n'
+        '[更新说明和源码](https://github.com/QUEQIAN1961/Relaxer/releases/tag/v' + release_version +
+        ') · [第三方许可](THIRD_PARTY_NOTICES.md)\n', encoding='utf-8')
 
     layout = share_runtime_libraries(stage, qt_prefix)
     write_json(stage / 'runtime/runtime-layout.json', layout)
@@ -257,13 +254,15 @@ def assemble(source, build, baseline, destination, qt_prefix=None, release_revis
     assets = destination / 'Assets'
     assets.mkdir()
     shutil.copy2(notes / 'RELEASE-NOTES.md', assets / 'RELEASE-NOTES.md')
-    if validation.is_file():
-        shutil.copy2(validation, assets / 'VALIDATION.md')
     portable_zip = assets / ('Relaxer-' + display + '-Win64.zip')
+    # Keep build instructions and packaging records in the staging area.
+    staging_only = {'BUILD-AND-SOURCE.md', 'RELEASE-NOTES.md', 'BUILD-IDENTITY.json',
+                    'deployment.json', 'PACKAGE-MANIFEST.json'}
     with zipfile.ZipFile(portable_zip, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for path in sorted(stage.rglob('*')):
-            if path.is_file():
-                archive.write(path, portable_zip.stem + '/' + path.relative_to(stage).as_posix())
+            relative = path.relative_to(stage).as_posix()
+            if path.is_file() and relative not in staging_only:
+                archive.write(path, portable_zip.stem + '/' + relative)
     source_zip = assets / ('Relaxer-' + display + '-Source.zip')
     subprocess.run(['git', 'archive', '--format=zip', '--prefix=' + source_zip.stem + '/', '-o', str(source_zip), 'HEAD'], cwd=source, check=True)
     with zipfile.ZipFile(source_zip) as archive:
