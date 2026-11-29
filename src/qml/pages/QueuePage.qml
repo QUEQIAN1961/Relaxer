@@ -4,7 +4,9 @@ import QtQuick.Layouts
 import "../components"
 import "../theme"
 ColumnLayout {
+    id:page
     objectName: "playingPage"
+    signal expandPlayingRequested()
     property string selectedQueueKey: "0"
     UiText { text: "播放队列"; basePixelSize: Theme.headingSize; font.weight: Font.DemiBold; color: Theme.text }
     UiText { text: queueModel.count + " 首歌曲 · " + ["顺序播放", "列表循环", "单曲循环", "随机播放"][playbackBridge.mode]; color: Theme.secondary }
@@ -14,7 +16,10 @@ ColumnLayout {
         emptyHeading: "播放队列为空"
         emptyDescription: "从本地音乐或歌单开始播放，音乐会出现在这里。"
         onSelected: key => selectedQueueKey = key
-        onPlayRequested: key => playbackBridge.playQueued(key)
+        onPlayRequested:(key,keepPlaying)=>{
+            if(keepPlaying)page.expandPlayingRequested()
+            else playbackBridge.playQueued(key)
+        }
         onFavoriteRequested: key => libraryBridge.toggleFavorite(key)
     }
     RowLayout {

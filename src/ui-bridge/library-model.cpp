@@ -26,6 +26,9 @@ TrackListModel::TrackListModel(Library *library, QObject *parent) : QAbstractLis
     m_refresh.setSingleShot(true);
     connect(&m_refresh, &QTimer::timeout, this, &TrackListModel::refresh);
     connect(library, &Library::changed, this, [this] { if (!m_refresh.isActive()) m_refresh.start(0); });
+    connect(library, &Library::playbackHistoryChanged, this, [this] {
+        if (m_playlist <= -2 && !m_refresh.isActive()) m_refresh.start(0);
+    });
     m_onlineFavoriteKeys=library->onlineFavoriteKeys();
     connect(library,&Library::onlineFavoritesChanged,this,[this]{
         m_onlineFavoriteKeys=m_library->onlineFavoriteKeys();
@@ -102,10 +105,13 @@ void TrackListModel::updateCloudTrack(const Track &track){
 }
 void TrackListModel::refresh() {
     Q_ASSERT(QThread::currentThread() == thread());
-    auto next = !m_library ? QVector<Track>{} : m_cloud?m_cloudTracks:(m_playlist>0||m_playlist==-1)?m_library->playlistEntries(m_playlist):m_playlist == -2 ? m_library->recent() :
-                m_library->tracks(m_playlist == -3 ? 0 : m_playlist);
-    if (m_playlist == -3)
-        std::stable_sort(next.begin(), next.end(), [](const Track &a, const Track &b) { return a.heard > b.heard; });
+    QVector<Track> next;
+    if (m_library) {
+        if (m_cloud) next = m_cloudTracks;
+        else if (m_playlist <= -2) next = m_library->profileTracks(m_playlist == -2);
+        else if (m_playlist != 0) next = m_library->playlistEntries(m_playlist);
+        else next = m_library->tracks();
+    }
     beginResetModel();
     m_tracks = next; m_rows.clear(); m_rows.reserve(m_tracks.size());
     m_onlineCount=std::count_if(m_tracks.cbegin(),m_tracks.cend(),isOnlineTrack);
@@ -132,13 +138,30 @@ void TrackListModel::readFileSizes(){
     }));
 }
 void TrackListModel::refreshStatistics(qint64 trackId) {
-    if (!m_library || trackId <= 0) return;
-    const auto row = rowForId(trackId); if (row < 0) return;
+    Track track;
+    track.id = trackId;
+    refreshStatistics(track);
+}
+
+void TrackListModel::refreshStatistics(const Track &current) {
+    if (!m_library || current.id <= 0) return;
+    const auto trackId = current.matchedLocalId && m_playlist <= -2 ? current.matchedLocalId : current.id;
+    const auto row = rowForId(trackId);
+    if (row < 0) {
+        if (m_playlist <= -2 && isOnlineTrack(current) && !current.matchedLocalId &&
+            m_library->onlineTrack(current.hash).heard > 0 && !m_refresh.isActive())
+            m_refresh.start(0);
+        return;
+    }
     // The facade identifies the one track that accumulated listening time;
     // keep ordinary progress independent of total library size.
     auto &track=m_tracks[row];
     const auto updated=isOnlineTrack(track)?(track.matchedLocalId?m_library->track(track.matchedLocalId):m_library->onlineTrack(track.hash)):m_library->track(trackId);
     if ((!isOnlineTrack(track)&&!updated.id) || (track.plays == updated.plays && track.heard == updated.heard)) return;
+    if (m_playlist == -3 && track.plays != updated.plays) {
+        if (!m_refresh.isActive()) m_refresh.start(0);
+        return;
+    }
     track.plays = updated.plays; track.heard = updated.heard;
     if(m_cloud)m_cloudTracks[row]=track;
     emit dataChanged(index(row), index(row), {Plays, Heard});
@@ -190,6 +213,10 @@ void TrackFilterModel::setFilterText(const QString &text) {
 void TrackFilterModel::setSortKey(int key) { setSorting(key,m_descending); }
 void TrackFilterModel::setDescending(bool value) { setSorting(m_sortKey,value); }
 void TrackFilterModel::setSorting(int key, bool descending) {
+    if (m_source && m_source->playlist() <= -2) {
+        key = 0;
+        descending = false;
+    }
     if (key < 0 || key > 8 || (m_sortKey == key && m_descending == descending)) return;
     static const int roles[]{Qt::DisplayRole, TrackListModel::Title, TrackListModel::Artist, TrackListModel::Album,
         TrackListModel::Duration, TrackListModel::Plays, TrackListModel::ImportedAt, TrackListModel::Heard, TrackListModel::FileSize};

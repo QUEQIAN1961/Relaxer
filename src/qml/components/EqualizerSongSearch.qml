@@ -6,6 +6,7 @@ import "../theme"
 Item {
     id:control
     required property Item backdrop
+    required property font headingFont
     signal songSelected()
     readonly property bool opened:searchPopup.visible
     readonly property bool presentationActive:visible&&enabled&&(!Window.window||(Window.window.visible&&Window.window.visibility!==Window.Minimized))
@@ -17,6 +18,7 @@ Item {
     readonly property var rows:dismissing?frozenRows:equalizerBridge.songResults
     readonly property string message:dismissing?frozenMessage:equalizerBridge.songSearching?"正在检索歌曲…":equalizerBridge.songSearchMessage
     readonly property bool hasQuery:dismissing?frozenHasQuery:equalizerBridge.songQuery.trim().length>0
+    readonly property real widthReduction: Theme.compact ? 0 : Math.ceil(1.5 * headingMetrics.advanceWidth)
     implicitWidth:36;implicitHeight:Theme.controlHeight
     function reposition(){if(searchPopup&&searchPopup.visible)placeDelay.restart()}
     function place(){
@@ -24,7 +26,7 @@ Item {
         const point=searchButton.mapToItem(backdrop,0,0)
         if(point.y+searchButton.height<0||point.y>backdrop.height){close();return false}
         anchorPoint=point
-        searchPopup.expandedWidth=Math.min(420,Math.max(36,backdrop.width-16))
+        searchPopup.expandedWidth=Math.max(36,Math.min(420,backdrop.width-16)-widthReduction)
         const left=Math.max(8,Math.min(point.x+searchButton.width-searchPopup.expandedWidth,backdrop.width-searchPopup.expandedWidth-8))
         searchPopup.targetX=left-point.x
         searchPopup.maximumHeight=Math.max(searchPopup.barHeight,backdrop.height-point.y-searchPopup.y-8)
@@ -39,7 +41,9 @@ Item {
     onPresentationActiveChanged:{if(!presentationActive)close();if(searchPopup)equalizerBridge.setSongSearchActive(presentationActive&&searchPopup.visible&&!dismissing)}
     onXChanged:reposition()
     onYChanged:reposition()
+    onWidthReductionChanged: reposition()
     Component.onCompleted:uiIntegration.registerDismissOnlyPopup(searchPopup)
+    TextMetrics { id: headingMetrics; font: control.headingFont; text: "器" }
     Timer{id:placeDelay;interval:0;onTriggered:if(control.opened)control.place()}
     Timer{id:focusDelay;interval:0;onTriggered:if(control.opened&&control.presentationActive&&!control.dismissing){input.forceActiveFocus();input.selectAll()}}
     Connections {target:control.backdrop;function onWidthChanged(){control.reposition()}function onHeightChanged(){control.reposition()}}

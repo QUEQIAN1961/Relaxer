@@ -43,7 +43,7 @@ static bool selfTest(Library &lib) {
                                  "-metadata", "title=Relaxer runtime check", "-y", f});
     if (!p.waitForFinished(30000) || p.exitCode() != 0)
         return false;
-    auto r = Importer::importOne(lib.root(), f);
+    auto r = Importer::importOne(lib.root(), f, nullptr, false, lib.musicStorage());
     if (!r.error.isEmpty())
         return false;
     auto id = lib.insert(r.track);
@@ -94,6 +94,7 @@ int main(int argc, char **argv) {
                        {"media-smoke", "检验真实Qt音频解码，不依赖声卡", "file"},
                        {"media-smoke-worker", "内部音频解码验证子进程", "file"},
                        {"audio-device-smoke", "单独检验实际声卡播放与进度", "file"},
+                       {"experimental-vst3", "在 QML 设置中启用 VST3 试验入口"},
                        {"launch", "启动播放器"}});
     parser.process(app);
     const auto ui = parser.value("ui");

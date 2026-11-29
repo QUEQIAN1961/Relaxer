@@ -16,6 +16,7 @@
 #include <QScopeGuard>
 #include <QWheelEvent>
 #include <QScreen>
+#include <QSGRendererInterface>
 #include <QEnterEvent>
 #include <QUrlQuery>
 #include <QJSValue>
@@ -59,16 +60,19 @@ public:
     }
     HWND handle;QList<QRect> rectangles;
 };
-QImage nativeClientImage(HWND handle) {
-    RECT client{};GetClientRect(handle,&client);POINT origin{};ClientToScreen(handle,&origin);
-    const int width=client.right,height=client.bottom;
+QImage nativeScreenImage(const QRect &area) {
+    const int width=area.width(),height=area.height();
     const auto screen=GetDC(nullptr),memory=CreateCompatibleDC(screen);
     BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;
     info.bmiHeader.biHeight=-height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
     void *pixels=nullptr;const auto bitmap=CreateDIBSection(screen,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
-    const auto old=SelectObject(memory,bitmap);BitBlt(memory,0,0,width,height,screen,origin.x,origin.y,SRCCOPY|CAPTUREBLT);
+    const auto old=SelectObject(memory,bitmap);BitBlt(memory,0,0,width,height,screen,area.x(),area.y(),SRCCOPY|CAPTUREBLT);
     GdiFlush();QImage image(static_cast<uchar *>(pixels),width,height,QImage::Format_RGB32);auto copy=image.copy();
     SelectObject(memory,old);DeleteObject(bitmap);DeleteDC(memory);ReleaseDC(nullptr,screen);return copy;
+}
+QImage nativeClientImage(HWND handle) {
+    RECT client{};GetClientRect(handle,&client);POINT origin{};ClientToScreen(handle,&origin);
+    return nativeScreenImage(QRect(origin.x,origin.y,client.right,client.bottom));
 }
 bool activateNativeWindow(QQuickWindow *window) {
     const auto handle=reinterpret_cast<HWND>(window->winId());
@@ -236,7 +240,21 @@ private slots:
                     auto *heading=visual(table,"trackHeading-"+QString::number(column));
                     auto *indicator=visual(table,"trackSort-"+QString::number(column));QVERIFY(heading&&indicator);
                     QCOMPARE(heading->height(),24.);QVERIFY(!indicator->isVisible());
-                    QTest::mouseMove(w,rect(heading).center().toPoint());QTRY_VERIFY(indicator->isVisible());
+                    QTest::mouseMove(w,rect(heading).center().toPoint());
+                    if (profile) {
+                        const auto sortKey = model->sortKey();
+                        const auto descending = model->descending();
+                        const auto order = model->ids();
+                        QVERIFY(!heading->property("sortable").toBool());
+                        QVERIFY(!indicator->isVisible());
+                        QVERIFY(click(w, heading));
+                        QVERIFY(!indicator->isVisible());
+                        QCOMPARE(model->sortKey(), sortKey);
+                        QCOMPARE(model->descending(), descending);
+                        QCOMPARE(model->ids(), order);
+                        continue;
+                    }
+                    QTRY_VERIFY(indicator->isVisible());
                     QCOMPARE(indicator->property("name").toString(),QString("sort-default"));
                     QVERIFY(click(w,heading));QCOMPARE(model->sortKey(),column-1);QVERIFY(!model->descending());
                     QCOMPARE(indicator->property("name").toString(),QString("sort-ascending"));
@@ -260,6 +278,108 @@ private slots:
     void miniTransitionNaturalFrames_data(){
         QTest::addColumn<int>("width");
         QTest::newRow("wide")<<1240;QTest::newRow("narrow")<<460;
+    }
+    void widthSwitchKeepsTheNativeRightEdgePainted() {
+#ifdef Q_OS_WIN
+        if (QGuiApplication::platformName() != "windows") QSKIP("Native desktop composition evidence");
+        Fixture f;
+        QVERIFY(prepare(f));
+        auto *w = f.shell->window();
+        if (w->rendererInterface()->graphicsApi() != QSGRendererInterface::Direct3D11)
+            QSKIP("This check samples the Windows D3D11 composition surface");
+        QVERIFY(f.shell->settingsBridge()->setPreference("animationMode", 0));
+        QVERIFY(f.shell->settingsBridge()->setPreference("theme", 1));
+        w->resize(1003, 671);
+        w->setProperty("windowPinned", true);
+        w->raise();
+        QTest::qWait(150);
+        const auto handle = reinterpret_cast<HWND>(w->winId());
+        ShowWindow(handle, SW_SHOWNOACTIVATE);
+        NativeGeometryTrace native(w);
+        const auto bounds = native.physicalCurrent();
+        const auto brush = CreateSolidBrush(RGB(8, 248, 48));
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hbrBackground = brush;
+        wc.lpszClassName = L"RelaxerWidthEdgeBackdrop";
+        QVERIFY(RegisterClassW(&wc));
+        const auto backdrop = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, wc.hInstance, nullptr);
+        const auto cleanup = qScopeGuard([&] {
+            DestroyWindow(backdrop);
+            UnregisterClassW(wc.lpszClassName, wc.hInstance);
+            DeleteObject(brush);
+        });
+        QVERIFY(backdrop);
+        QVERIFY(SetWindowPos(backdrop, handle, bounds.left() - 24, bounds.top() - 24,
+            bounds.width() + 48, bounds.height() + 48,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW));
+        QVERIFY(!w->grabWindow().isNull());
+        w->requestUpdate();
+        QTest::qWait(150);
+        DwmFlush();
+        const auto outside = nativeScreenImage(QRect(bounds.right() + 16, bounds.top(), 8, bounds.height()));
+        QVERIFY(!outside.isNull());
+        const auto backgroundColor = outside.pixelColor(4, outside.height() / 2);
+        QVERIFY2(backgroundColor.green() > 90 && backgroundColor.red() < 48,
+            qPrintable(backgroundColor.name()));
+
+        const QRect edge(bounds.right() - 35, bounds.top(), 33, bounds.height());
+        const auto countBackdrop = [](const QImage &image) {
+            int leaked = 0;
+            for (int y = 3; y < image.height() - 3; y += 2) {
+                for (int x = 0; x < image.width(); ++x) {
+                    const auto pixel = image.pixelColor(x, y);
+                    leaked += pixel.red() < 28 && pixel.green() > 232 && pixel.blue() < 76;
+                }
+            }
+            return leaked;
+        };
+        const auto initial = nativeScreenImage(edge);
+        QVERIFY(!initial.isNull());
+        const auto hitWindow = WindowFromPoint(POINT{edge.center().x(), edge.center().y()});
+        QCOMPARE(GetAncestor(hitWindow, GA_ROOT), handle);
+        const auto folder = qEnvironmentVariable("RELAXER_ADAPTIVE_SCREENSHOTS");
+        if (!folder.isEmpty()) {
+            QDir().mkpath(folder);
+            initial.save(QDir(folder).filePath("width-right-edge-initial.png"));
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(countBackdrop(nativeScreenImage(edge)), 0, 1500);
+        for (const int width : {414, 1003, 414, 1003}) {
+            int samples = 0;
+            int mostBackdropPixels = 0;
+            QImage worstFrame;
+            QTimer sampler;
+            sampler.setInterval(8);
+            connect(&sampler, &QTimer::timeout, w, [&] {
+                const auto image = nativeScreenImage(edge);
+                if (image.isNull()) return;
+                ++samples;
+                const int leaked = countBackdrop(image);
+                if (leaked > mostBackdropPixels) {
+                    mostBackdropPixels = leaked;
+                    worstFrame = image;
+                }
+            });
+            sampler.start();
+            const bool invoked = QMetaObject::invokeMethod(w, "toggleNarrowWindow");
+            const bool settled = invoked && QTest::qWaitFor([&] {
+                return w->width() == width && !w->property("widthSwitchActive").toBool();
+            }, 4000);
+            QTest::qWait(90);
+            sampler.stop();
+            QVERIFY(settled);
+            QCOMPARE(native.physicalCurrent().right(), bounds.right());
+            QVERIFY(samples >= 3);
+            qInfo() << "Right window edge" << width << "samples" << samples << "max backdrop pixels" << mostBackdropPixels;
+            if (!folder.isEmpty() && !worstFrame.isNull()) {
+                worstFrame.save(QDir(folder).filePath(QString("width-right-edge-%1.png").arg(width)));
+            }
+            QVERIFY(mostBackdropPixels < 8);
+        }
+        QVERIFY2(f.shell->warnings().isEmpty(), qPrintable(f.shell->warnings().join('\n')));
+#endif
     }
     void miniRestoreNativeBordersStayPainted() {
 #ifdef Q_OS_WIN
@@ -784,6 +904,34 @@ private slots:
         if(presentation==QWindow::Maximized){w->showNormal();QTRY_COMPARE(w->geometry(),normal);}
         if(presentation==QWindow::FullScreen){QVERIFY(QMetaObject::invokeMethod(w,"toggleFullscreen"));QTRY_COMPARE(w->geometry(),normal);}
         QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
+    }
+    void miniPlayerRestoresTheCurrentNavigationSelection() {
+        Fixture f;
+        QVERIFY(prepare(f));
+        auto *w = f.shell->window();
+        auto *root = w->contentItem();
+        QVERIFY(f.shell->settingsBridge()->setPreference("settingsEntryMode", 0));
+        QVERIFY(f.shell->appBridge()->navigate(4));
+        QTRY_VERIFY(visual(root, "discoverPage"));
+        auto *discover = visual(root, "navigation1");
+        auto *settings = visual(root, "navigation3");
+        QVERIFY(discover && settings);
+        QTRY_VERIFY(discover->property("selected").toBool());
+        QTest::mouseMove(w, QPoint(w->width() - 20, 20));
+        QTest::mouseMove(w, rect(settings).center().toPoint());
+
+        for (const bool entering : {true, false}) {
+            QTest::keyClick(w, Qt::Key_M, Qt::ControlModifier | Qt::ShiftModifier);
+            QTRY_COMPARE(w->property("miniMode").toBool(), entering);
+            QVERIFY(miniSettled(w));
+        }
+        QTRY_VERIFY(visual(root, "discoverPage")->isVisible());
+        QCOMPARE(f.shell->appBridge()->page(), 4);
+        QVERIFY(discover->property("selected").toBool());
+        QVERIFY(!settings->property("selected").toBool());
+        QTest::mouseMove(w, rect(discover).center().toPoint());
+        QTRY_VERIFY(!settings->property("hovered").toBool());
+        QVERIFY2(f.shell->warnings().isEmpty(), qPrintable(f.shell->warnings().join('\n')));
     }
     void miniPlayerPreservesDraftsAndProvidesQueueAndVolume() {
         Fixture f;QVERIFY(prepare(f));auto *w=f.shell->window();auto *root=w->contentItem();auto *bridge=f.shell->playbackBridge();auto *settings=f.shell->settingsBridge();
@@ -1326,9 +1474,17 @@ private slots:
             const auto prefix=narrow?"compactSidebarPlaylist-":"sidebarPlaylist-";
             auto *source=visual(root,prefix+key),*destination=visual(root,prefix+target);if(!source||!destination)return false;
             const auto start=(rect(source).topLeft()+QPointF(11,18)).toPoint(),end=(rect(destination).topLeft()+QPointF(11,18)).toPoint();
+            const auto targetIndex = destination->property("index").toInt();
+            QTest::mouseMove(w, start);
             QTest::mousePress(w,Qt::LeftButton,Qt::NoModifier,start);
             for(int step=1;step<=12;++step){QTest::mouseMove(w,start+(end-start)*step/12,25);QTest::qWait(20);}
-            QTest::mouseRelease(w,Qt::LeftButton,Qt::NoModifier,end);QTest::qWait(220);return true;
+            const auto reordered = QTest::qWaitFor([&] {
+                w->grabWindow();
+                auto *dragged = visual(root, prefix + key);
+                return dragged && dragged->property("index").toInt() == targetIndex;
+            }, 1000);
+            QTest::mouseRelease(w,Qt::LeftButton,Qt::NoModifier,end);
+            return reordered;
         };
         QVERIFY(begin(false));QTest::qWait(100);QVERIFY(w->property("playlistOrderEditing").toBool());QVERIFY(!visual(root,"sidebarPlaylistOptions"));
         auto *rotation=visual(root,"sidebarCreateRotation");QVERIFY(rotation);QVERIFY(rotation->rotation()>0&&rotation->rotation()<45);
@@ -1368,8 +1524,11 @@ private slots:
         auto *table=visual(root,"libraryListContainer");QVERIFY(table);auto *favorite=visual(table,"trackFavorite-"+QString::number(f.a.id));QVERIFY(favorite);QVERIFY(favorite->isVisible());
         QCOMPARE(settings->values().value("favoriteDisplayScopes").toInt(),1);QVERIFY(f.shell->appBridge()->navigate(3));QTest::qWait(320);
         auto *directory=visual(root,"openDataRoot"),*path=visual(root,"dataRootText");QVERIFY(directory);QVERIFY(path);
-        QCOMPARE(directory->property("text").toString(),QString("打开本地音乐目录"));QVERIFY(qAbs(rect(directory).center().y()-rect(path).center().y())<1);
-        auto *row=visual(root,"dataRootRow");QVERIFY(qAbs(rect(directory).right()-rect(row).right())<1);
+        QCOMPARE(directory->property("text").toString(),QString("打开"));QVERIFY(qAbs(rect(directory).center().y()-rect(path).center().y())<1);
+        auto *row=visual(root,"dataRootRow"),*changeDirectory=visual(root,"changeMusicDirectory");
+        QVERIFY(row&&changeDirectory);
+        QVERIFY(rect(directory).right()<rect(changeDirectory).left());
+        QVERIFY(qAbs(rect(changeDirectory).right()-rect(row).right())<1);
         w->resize(540,790);QTest::qWait(420);QVERIFY(openLyricColorComponent(w));QTest::qWait(280);auto *dialog=w->findChild<QObject *>("lyricColorDialog");QVERIFY(dialog);QVERIFY(dialog->property("opened").toBool());
         auto *picker=visual(root,"lyricColorPicker");QVERIFY(picker);QVERIFY(!picker->isEnabled());shot(w,"lyric-color-follow");
         QVERIFY(click(w,visual(root,"lyricColorFollow")));QVERIFY(click(w,visual(root,"lyricColorFollow")));QVERIFY(!picker->isEnabled());
@@ -1382,7 +1541,51 @@ private slots:
         QVERIFY(f.shell->appBridge()->navigate(0));QTest::qWait(280);QVERIFY(!visual(table,"trackFavorite-"+QString::number(f.a.id))->isVisible());QCOMPARE(visual(table,"trackHeading-1")->width(),0.);
         for(const QString id:{QString("-1"),QString("-2"),QString("0")}) {QVERIFY(f.shell->libraryBridge()->openPlaylist(id));QTest::qWait(120);QCOMPARE(visual(table,"trackHeading-1")->width(),0.);}
         w->resize(414,790);QTest::qWait(400);QCOMPARE(visual(table,"trackHeading-1")->width(),0.);
-        QVERIFY(f.shell->appBridge()->navigate(3));QTest::qWait(320);QVERIFY(visual(root,"dataRootRow")->property("stacked").toBool());QVERIFY(rect(visual(root,"openDataRoot")).top()>=rect(visual(root,"dataRootText")).bottom());shot(w,"settings-directory-narrow");
+        QVERIFY(f.shell->appBridge()->navigate(3));QTest::qWait(320);QVERIFY(visual(root,"dataRootRow")->property("stacked").toBool());
+        for(const auto &names:QList<QStringList>{
+            {"musicDirectoryRowLabelText","openDataRoot","changeMusicDirectory","dataRootText"},
+            {"downloadDirectoryRowLabelText","openDownloadDirectory","changeDownloadDirectory","downloadDirectoryText"},
+            {"cacheDirectoryRowLabelText","openCacheDirectory","","cacheRootText"}}){
+            auto *title=visual(root,names[0]),*open=visual(root,names[1]),*path=visual(root,names[3]);
+            QVERIFY(title&&open&&path);
+            QVERIFY(qAbs(rect(title).center().y()-rect(open).center().y())<1);
+            QVERIFY(rect(title).right()<rect(open).left());
+            QVERIFY(rect(path).top()>=rect(open).bottom());
+            if(!names[2].isEmpty()){
+                auto *change=visual(root,names[2]);QVERIFY(change);
+                QVERIFY(qAbs(rect(change).center().y()-rect(open).center().y())<1);
+                QVERIFY(rect(open).right()<rect(change).left());
+            }
+        }
+        c4c5_fixture::reveal(visual(root,"dataRootRow"));
+        shot(w,"settings-directory-narrow");
+        auto *discovery=visual(root,"settingsDiscoveryCard");
+        auto *markerChoice=visual(root,"cloudPlaylistMarkMode");
+        auto *songMarkerChoice=visual(root,"cloudSongMarkMode");
+        auto *cloudResources=visual(root,"settingsCloudResourcesGroup");
+        QVERIFY(discovery&&markerChoice&&songMarkerChoice&&cloudResources);
+        QVERIFY(cloudResources->isAncestorOf(markerChoice)&&cloudResources->isAncestorOf(songMarkerChoice));
+        QVERIFY(rect(songMarkerChoice).bottom()<rect(markerChoice).top());
+        for (int index : {0,1,2}) {
+            auto *scope=visual(cloudResources,QString("cloudSongMarkScope-%1").arg(index));
+            QVERIFY(scope&&scope->property("checked").toBool());
+        }
+        auto *scope=visual(cloudResources,"cloudSongMarkScope-1");
+        QVERIFY(click(w,scope)); QCOMPARE(settings->values().value("cloudSongMarkScopes").toInt(),5);
+        QVERIFY(click(w,scope)); QCOMPARE(settings->values().value("cloudSongMarkScopes").toInt(),7);
+        auto *cloudSongOption=visual(songMarkerChoice,"cloudSongMarkModeOption-1");
+        QVERIFY(click(w,cloudSongOption));
+        QCOMPARE(settings->values().value("cloudSongMarkMode").toInt(),1);
+        QVERIFY(markerChoice->property("optionsInline").toBool());
+        auto *cloudOption=visual(markerChoice,"cloudPlaylistMarkModeOption-1");
+        auto *logoOption=visual(markerChoice,"cloudPlaylistMarkModeOption-2");
+        QVERIFY(cloudOption&&logoOption);
+        QVERIFY(cloudOption->property("primary").toBool());
+        QVERIFY(!logoOption->property("primary").toBool());
+        QVERIFY(click(w,logoOption));
+        QCOMPARE(f.library.setting("cloudPlaylistMarkMode").toInt(),2);
+        QVERIFY(!cloudOption->property("primary").toBool());
+        QVERIFY(logoOption->property("primary").toBool());
         auto *favoriteDisplay=visual(root,"favoriteDisplayScopeControl");QVERIFY(favoriteDisplay);
         const auto tiledWidth=favoriteDisplay->property("tiledWidth").toReal();
         QVERIFY(qCeil(tiledWidth)<=qFloor(favoriteDisplay->width()));
@@ -1404,10 +1607,25 @@ private slots:
     void navigationFitsItsRowsAndKeepsTheSameVerticalPositions() {
         Fixture f;QVERIFY(prepare(f));auto *w=f.shell->window();auto *root=w->contentItem();
         w->resize(414,790);QTest::qWait(420);QVERIFY(click(w,visual(root,"compactNavigation")));QTest::qWait(310);
+        auto *logo=visual(root,"compactSidebarLogo");QVERIFY(logo&&logo->isVisible());
+        const auto compactSize=w->size();const auto condensed=w->property("sidebarCondensed");
+        QVERIFY(click(w,logo));QCOMPARE(w->size(),compactSize);QCOMPARE(w->property("sidebarCondensed"),condensed);
         auto *emptyList=visual(root,"compactPlaylistNavigation");QVERIFY(emptyList);QCOMPARE(emptyList->property("count").toInt(),0);QVERIFY(emptyList->height()>0);QVERIFY(visual(root,"compactNavigate-0")->isVisible());QVERIFY(rect(visual(root,"compactNavigate-0")).top()>=rect(emptyList).top());
         auto *emptyPopup=w->findChild<QObject *>("compactNavigationPanel");QVERIFY(emptyPopup);QVERIFY(emptyPopup->property("height").toReal()<w->height()-visual(root,"playerBar")->height()-50);shot(w,"navigation-empty");
         QVERIFY(QMetaObject::invokeMethod(emptyPopup,"close"));QTest::qWait(250);w->resize(1240,790);QTest::qWait(420);
         const auto key=f.shell->libraryBridge()->createPlaylist("侧栏高度");QVERIFY(key!="0");
+        const auto cloudKey=QString::number(f.library.pinCloudPlaylist("bilibili","476","云端标记","",0));
+        QVERIFY(cloudKey!="0");
+        auto *cloudRow=visual(root,"sidebarPlaylist-"+cloudKey);
+        QTRY_VERIFY((cloudRow=visual(root,"sidebarPlaylist-"+cloudKey)));
+        auto *cloud=visual(cloudRow,"cloudPlaylistMarker"),*platform=visual(cloudRow,"cloudPlaylistPlatformLogo");
+        QVERIFY(cloud&&platform);
+        QVERIFY(cloud->isVisible()&&!platform->isVisible());
+        QVERIFY(f.shell->settingsBridge()->setPreference("cloudPlaylistMarkMode",0));
+        QTRY_VERIFY(!cloud->isVisible()&&!platform->isVisible());
+        QVERIFY(f.shell->settingsBridge()->setPreference("cloudPlaylistMarkMode",2));
+        QTRY_VERIFY(!cloud->isVisible()&&platform->isVisible());
+        QCOMPARE(platform->property("source").toUrl(),QUrl("qrc:/music-platforms/bilibili.ico"));
         auto *playlist=visual(root,"sidebarPlaylist-"+key);QTRY_VERIFY((playlist=visual(root,"sidebarPlaylist-"+key)));
         QTest::qWait(160);
         QList<qreal> positions;
@@ -1422,6 +1640,12 @@ private slots:
         auto *popup=w->findChild<QObject *>("compactNavigationPanel");QVERIFY(popup);
         auto *list=visual(root,"compactPlaylistNavigation");QVERIFY(list);
         QTRY_VERIFY(list->property("count").toInt()>0);
+        auto *compactCloud=visual(list,"compactSidebarPlaylist-"+cloudKey);
+        QTRY_VERIFY((compactCloud=visual(list,"compactSidebarPlaylist-"+cloudKey)));
+        auto *compactPlatform=visual(compactCloud,"cloudPlaylistPlatformLogo");
+        auto *compactMarker=visual(compactCloud,"cloudPlaylistMarker");
+        QVERIFY(compactPlatform&&compactMarker);
+        QVERIFY(compactPlatform->isVisible()&&!compactMarker->isVisible());
         QCOMPARE(list->height(),qreal(qCeil(list->property("contentHeight").toReal())));
         const auto shortHeight=popup->property("height").toReal();QVERIFY(shortHeight<500);
         shot(w,"navigation-content-height");
@@ -1549,6 +1773,42 @@ private slots:
             }
         }
         QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
+    }
+    void headerCollapseSettingsExplainBothModesInWideAndNarrowWindows() {
+        Fixture f;
+        QVERIFY(prepare(f));
+        auto *w = f.shell->window();
+        auto *root = w->contentItem();
+        QVERIFY(f.shell->appBridge()->navigate(3));
+        QTRY_VERIFY(visual(root, "headerCollapseHelp"));
+        auto *help = visual(root, "headerCollapseHelp");
+        auto *label = visual(root, "headerCollapseSettingLabelText");
+        auto *playlist = visual(root, "playlistHeaderAnimationSetting");
+        auto *profile = visual(root, "profileHeaderAnimationSetting");
+        auto *popup = w->findChild<QObject *>("headerCollapseHelpPopup");
+        QVERIFY(label && playlist && profile && popup);
+        QCOMPARE(label->property("text").toString(), QString("页头独立收起"));
+        for (const int width : {1240, 414}) {
+            w->resize(width, 790);
+            QTest::qWait(420);
+            QVERIFY(qAbs(rect(help).center().y() - rect(profile).center().y()) < 1);
+            const auto playlistChecked = playlist->property("checked");
+            const auto profileChecked = profile->property("checked");
+            QVERIFY(click(w, help));
+            QTRY_VERIFY(popup->property("opened").toBool());
+            auto *message = popup->property("contentItem").value<QQuickItem *>();
+            QVERIFY(message);
+            QVERIFY(message->property("text").toString().contains("页头随列表一起滚动"));
+            QVERIFY(message->width() > 0 && message->height() > 0);
+            QTRY_VERIFY(message->hasActiveFocus());
+            QVERIFY(rect(message).left() >= 0 && rect(message).right() <= w->width());
+            QVERIFY(rect(message).top() >= 0 && rect(message).bottom() <= w->height());
+            QCOMPARE(playlist->property("checked"), playlistChecked);
+            QCOMPARE(profile->property("checked"), profileChecked);
+            QTest::keyClick(w, Qt::Key_Escape);
+            QTRY_VERIFY(!popup->property("visible").toBool());
+        }
+        QVERIFY2(f.shell->warnings().isEmpty(), qPrintable(f.shell->warnings().join('\n')));
     }
     void playlistCoverIsPassiveAndMarkerDraftsAreSaved() {
         Fixture f;QVERIFY(prepare(f));auto *w=f.shell->window();auto *root=w->contentItem();auto *bridge=f.shell->libraryBridge();
@@ -1725,6 +1985,81 @@ private slots:
         QVERIFY(f.shell->appBridge()->navigate(4));QTest::qWait(150);const auto discoveryGap=rect(visual(root,"onlineFeatured")).top()-rect(visual(root,"discoverHeading")).bottom();shot(w,"heading-gap-discovery");
         qInfo()<<"Heading gaps: local"<<localGap<<"playlist"<<playlistGap<<"discovery"<<discoveryGap;QVERIFY(qAbs(localGap-14)<.1);QVERIFY(qAbs(playlistGap-14)<.1);QVERIFY(qAbs(discoveryGap-14)<.1);QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
     }
+    void upcomingHeaderOwnsPointerInputAboveTheTrackList() {
+        Fixture f;
+        QVERIFY(prepare(f));
+        auto *w = f.shell->window();
+        auto *root = w->contentItem();
+        QVERIFY(f.shell->settingsBridge()->setPreference("reduceMotion", true));
+        for (int i = 0; i < 20; ++i) {
+            auto track = f.a;
+            track.id = 0;
+            track.hash = QString("track-under-queue-%1").arg(i);
+            track.title = QString("Background track %1").arg(i);
+            QVERIFY(f.library.insert(track));
+        }
+        QVERIFY(f.shell->libraryBridge()->openPlaylist("0"));
+        QTRY_VERIFY(f.shell->libraryModel()->count() >= 20);
+        auto *table = visual(root, "libraryListContainer");
+        auto *panel = visual(root, "nextQueuePanel");
+        QVERIFY(table && panel);
+        auto *list = visual(table, "trackListView");
+        QVERIFY(list);
+        auto *content = list->property("contentItem").value<QQuickItem *>();
+        auto *heading = visual(panel, "nextQueueHeading");
+        auto *arrow = visual(panel, "upcomingToggle");
+        auto *edit = visual(panel, "upcomingEditButton");
+        QVERIFY(content && heading && arrow && edit);
+        const auto trackUnder = [&](QPoint point) -> QQuickItem * {
+            for (auto *row : content->childItems())
+                if (row->objectName() == "trackDelegate" && rect(row).contains(point)) return row;
+            return nullptr;
+        };
+        QVERIFY(click(w, arrow));
+        QTRY_VERIFY(panel->property("panelExpanded").toBool());
+        const auto normalPoint = rect(heading).center().toPoint();
+        auto *backgroundRow = trackUnder(normalPoint);
+        QVERIFY(backgroundRow && rect(list).contains(normalPoint));
+        QTest::mouseMove(w, normalPoint);
+        QVERIFY(!backgroundRow->property("hovered").toBool());
+        const auto key = f.shell->facade()->current().id;
+        const auto selected = f.shell->libraryModel()->selectedId();
+        QVERIFY(click(w, heading));
+        QTRY_VERIFY(!panel->property("panelExpanded").toBool());
+        QCOMPARE(f.shell->facade()->current().id, key);
+        QCOMPARE(f.shell->libraryModel()->selectedId(), selected);
+        QTest::mouseMove(w, normalPoint + QPoint(-1, 0));
+        QTRY_VERIFY(backgroundRow->property("hovered").toBool());
+
+        QVERIFY(click(w, arrow));
+        QVERIFY(click(w, edit));
+        QTRY_VERIFY(panel->property("selectionMode").toBool());
+        const auto editingPoint = rect(heading).center().toPoint();
+        backgroundRow = trackUnder(editingPoint);
+        QVERIFY(backgroundRow && rect(list).contains(editingPoint));
+        QTest::mouseMove(w, editingPoint);
+        QVERIFY(!backgroundRow->property("hovered").toBool());
+        QVERIFY(click(w, heading));
+        QVERIFY(panel->property("selectionMode").toBool());
+        QVERIFY(panel->property("panelExpanded").toBool());
+        QCOMPARE(f.shell->libraryModel()->selectedId(), selected);
+        QVERIFY(click(w, edit));
+        QTRY_VERIFY(!panel->property("selectionMode").toBool());
+        QVERIFY(click(w, arrow));
+        QTRY_VERIFY(!panel->property("panelExpanded").toBool());
+
+        auto *previewTitle = visual(panel, "nextCompactTitle");
+        QVERIFY(previewTitle && previewTitle->isVisible());
+        auto *hint = panel->findChild<QObject *>("upcomingHeaderHint");
+        QVERIFY(hint);
+        QTest::mouseMove(w, rect(previewTitle).center().toPoint());
+        QTRY_VERIFY(hint->property("opened").toBool());
+        QCOMPARE(hint->property("text").toString(), QString("播放下一首"));
+        const auto next = f.shell->upcomingModel()->firstTrackKey();
+        QVERIFY(click(w, previewTitle));
+        QTRY_COMPARE(f.shell->playbackBridge()->trackId(), next);
+        QVERIFY2(f.shell->warnings().isEmpty(), qPrintable(f.shell->warnings().join('\n')));
+    }
     void upcomingPanelsCloseOnBlankPressAndKeepControlsWorking(){
         Fixture f;QVERIFY(prepare(f));auto *w=f.shell->window();auto *root=w->contentItem();auto *panel=visual(root,"nextQueuePanel");QVERIFY(panel);
         for(bool expanded:{false,true}){
@@ -1742,16 +2077,19 @@ private slots:
         auto *nativeImage=avatar->property("imageItem").value<QQuickItem *>();QVERIFY(nativeImage);QTRY_COMPARE(nativeImage->property("status").toInt(),1);const auto decode=qBound(64,qCeil(512*w->devicePixelRatio()),960);QCOMPARE(nativeImage->property("sourceSize").toSize(),QSize(decode,decode));
         QVERIFY(!visual(root,"profileEdit"));auto *identity=visual(root,"profileIdentityMouse");QVERIFY(identity);auto *editor=w->findChild<QObject *>("profileEditDialog");QVERIFY(editor);
         for(const auto size:{QSize(1240,790),QSize(800,790),QSize(414,540)}){
-            w->resize(size);QTest::qWait(450);auto *recent=visual(root,"profileRecent"),*longest=visual(root,"profileFrequent");QVERIFY(recent&&longest);QVERIFY(rect(longest).top()>rect(recent).bottom());QVERIFY(rect(longest).right()<=w->width());
-            auto *card=visual(root,"profileIdentity"),*tabs=visual(root,"profileTabs"),*header=visual(root,"profileHeader");QVERIFY(card&&tabs&&header);QCOMPARE(recent->height(),36.);QCOMPARE(longest->height(),36.);QVERIFY(qAbs(rect(card).center().y()-rect(tabs).center().y())<.1);
-            if(visual(root,"profilePage")->property("compactHeader").toBool()){QCOMPARE(card->height(),62.);QVERIFY(qAbs(rect(tabs).top()-(rect(card).top()-8))<.1);QCOMPARE(header->height(),118.);}
-            QTest::mouseMove(w,rect(identity).center().toPoint());QTest::qWait(80);shot(w,QString("profile-aligned-%1").arg(size.width()));
-            QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,rect(identity).center().toPoint());QVERIFY(!editor->property("visible").toBool());QTest::mouseDClick(w,Qt::LeftButton,Qt::NoModifier,rect(identity).center().toPoint());QTRY_VERIFY(editor->property("opened").toBool());QTest::qWait(300);
+            w->resize(size);QTest::qWait(450);auto *recent=visual(root,"profileRecent"),*most=visual(root,"profileFrequent");QVERIFY(recent&&most);QVERIFY(rect(most).right()<=w->width());
+            auto *card=visual(root,"profileIdentity"),*tabs=visual(root,"profileTabs"),*header=visual(root,"profileHeader");QVERIFY(card&&tabs&&header);QCOMPARE(recent->height(),36.);QCOMPARE(most->height(),36.);
+            QCOMPARE(most->property("text").toString(),QString("最多播放"));
+            QVERIFY(rect(most).top()>rect(recent).bottom());
+            QVERIFY(qAbs(rect(card).center().y()-rect(tabs).center().y())<.1);
+            if(visual(root,"profilePage")->property("compactHeader").toBool()) QCOMPARE(header->height(),118.);
+            QTest::mouseMove(w,rect(avatar).center().toPoint());QTest::qWait(80);shot(w,QString("profile-aligned-%1").arg(size.width()));
+            QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,rect(avatar).center().toPoint());QVERIFY(!editor->property("visible").toBool());QTest::mouseDClick(w,Qt::LeftButton,Qt::NoModifier,rect(avatar).center().toPoint());QTRY_VERIFY(editor->property("opened").toBool());QTest::qWait(300);
             auto *left=visual(root,"profileEditorAvatarRegion"),*name=visual(root,"profileEditorNameRegion"),*bio=visual(root,"profileEditorDescriptionRegion");QVERIFY(left&&name&&bio);QVERIFY(qAbs(left->width()/left->parentItem()->width()-.35)<.001);QVERIFY(qAbs(name->height()/left->height()-.35)<.001);QVERIFY(qAbs(bio->height()/left->height()-.65)<.001);
             auto *nickname=visual(root,"profileNicknameEdit"),*description=visual(root,"profileDescriptionEdit");QVERIFY(nickname&&description);QCOMPARE(nickname->property("placeholderText").toString(),QString("用户名"));QCOMPARE(description->property("placeholderText").toString(),QString("简介"));
             shot(w,size.width()>500?"profile-editor-wide":"profile-editor-narrow");nickname->setProperty("text","Cancelled draft");QVERIFY(click(w,visual(root,"profileCancel")));QTRY_VERIFY(!editor->property("visible").toBool());QCOMPARE(bridge->profile().value("nickname").toString(),QString("Saved listener"));
         }
-        QTest::mouseDClick(w,Qt::LeftButton,Qt::NoModifier,rect(identity).center().toPoint());QTRY_VERIFY(editor->property("opened").toBool());visual(root,"profileNicknameEdit")->setProperty("text","Updated listener");visual(root,"profileDescriptionEdit")->setProperty("text","Updated biography");QVERIFY(click(w,visual(root,"profileSave")));QTRY_VERIFY(!editor->property("visible").toBool());QCOMPARE(bridge->profile().value("nickname").toString(),QString("Updated listener"));QCOMPARE(bridge->profile().value("description").toString(),QString("Updated biography"));
+        QTest::mouseDClick(w,Qt::LeftButton,Qt::NoModifier,rect(avatar).center().toPoint());QTRY_VERIFY(editor->property("opened").toBool());visual(root,"profileNicknameEdit")->setProperty("text","Updated listener");visual(root,"profileDescriptionEdit")->setProperty("text","Updated biography");QVERIFY(click(w,visual(root,"profileSave")));QTRY_VERIFY(!editor->property("visible").toBool());QCOMPARE(bridge->profile().value("nickname").toString(),QString("Updated listener"));QCOMPARE(bridge->profile().value("description").toString(),QString("Updated biography"));
         QVERIFY(click(w,visual(root,"profileFrequent")));QCOMPARE(f.shell->libraryModel()->sortKey(),0);QVERIFY(!f.shell->libraryModel()->descending());QVERIFY(click(w,visual(root,"profileRecent")));QCOMPARE(f.shell->libraryModel()->sortKey(),0);QVERIFY(!f.shell->libraryModel()->descending());QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
     }
     void instrumentalLyricsAreFixedAndExpandedQueueFitsTheFooter(){
@@ -1797,12 +2135,214 @@ private slots:
         }
         QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
     }
+    void profileIncludesCurrentAndLegacyCloudListening() {
+        Fixture f; QVERIFY(prepare(f));
+        constexpr qint64 neteaseId = 1000000000123LL;
+        constexpr qint64 qqId = 2000000000456LL;
+        Track online; online.id = neteaseId; online.hash = "netease:123";
+        online.title = "Current cloud song"; online.artist = "Online artist"; online.duration = 60000;
+        online.cover = f.dir.filePath("cover.png"); online.onlineMetadata["id"] = "123";
+        const auto onlineSession = f.library.startOnlineSession(online); QVERIFY(onlineSession.id);
+        auto played = onlineSession; QVERIFY(f.library.saveOnlineSession(played, 58000, 90));
+        Track legacy; legacy.hash = "qqmusic:profile-mid"; legacy.title = "Legacy cloud song";
+        legacy.artist = "Saved artist"; legacy.duration = 23000;
+        for (int i=0;i<2;++i) {
+            auto legacySession = f.library.startOnlineSession(legacy); QVERIFY(legacySession.id);
+            QVERIFY(f.library.saveOnlineSession(legacySession, 21000, 90, true));
+        }
+        legacy.id = qqId; legacy.onlineMetadata["mid"] = "profile-mid";
+        QVERIFY(f.library.recordPlaybackHistory(legacy));
+        auto *root = f.shell->window()->contentItem();
+        auto *bridge = f.shell->libraryBridge();
+        auto *settings = f.shell->settingsBridge();
+        QVERIFY(f.shell->appBridge()->navigate(2));
+        QVERIFY(bridge->openPlaylist("-2"));
+        QTRY_VERIFY(bridge->visibleTrackKeys().contains(QString::number(neteaseId)));
+        QTRY_VERIFY(bridge->visibleTrackKeys().contains(QString::number(qqId)));
+        const auto logoName="trackTitlePlatformLogo-"+QString::number(neteaseId);
+        QTRY_VERIFY(visual(root,"recentTable")&&visual(root,"recentTable")->isVisible());
+        auto *profileTable=visual(root,"recentTable");
+        QTRY_VERIFY(visual(profileTable,logoName)&&visual(profileTable,logoName)->isVisible());
+        auto *logo=visual(profileTable,logoName);
+        QVERIFY(settings->setPreference("cloudSongMarkScopes",6));
+        QTRY_VERIFY(!logo->isVisible());
+        QVERIFY(bridge->visibleTrackKeys().contains(QString::number(neteaseId)));
+        QVERIFY(settings->setPreference("cloudSongMarkScopes",7));
+        QTRY_VERIFY(logo->isVisible());
+        QVERIFY(bridge->openPlaylist("-3"));
+        const auto mostPlayed = bridge->visibleTrackKeys();
+        QVERIFY(mostPlayed.size() >= 2);
+        QCOMPARE(mostPlayed.at(0), QString::number(qqId));
+        QCOMPARE(mostPlayed.at(1), QString::number(neteaseId));
+        const auto ranked = f.library.profileTracks(false);
+        QCOMPARE(ranked[1].cover, online.cover);
+        QCOMPARE(ranked[0].onlineMetadata.value("mid").toString(), QString("profile-mid"));
+        QCOMPARE(ranked[0].plays, 2);
+        QCOMPARE(ranked[0].heard, 42000);
+        auto *heading=visual(profileTable,"trackHeading-2");
+        QVERIFY(heading&&heading->isVisible());
+        QTest::mouseMove(f.shell->window(),rect(heading).center().toPoint());
+        QTest::qWait(80);
+        QVERIFY(!visual(heading,"trackSort-2")->isVisible());
+        QVERIFY(click(f.shell->window(),heading));
+        QCOMPARE(bridge->visibleTrackKeys(),mostPlayed);
+        auto *facade=f.shell->facade();
+        QObject::disconnect(facade,&PlaybackFacade::onlineSourceRequested,f.shell->qqMusicBridge(),nullptr);
+        QSignalSpy requests(facade,&PlaybackFacade::onlineSourceRequested);
+        bridge->play(QString::number(qqId));
+        QCOMPARE(facade->current().id,qqId);
+        QCOMPARE(facade->current().onlineMetadata.value("mid").toString(),QString("profile-mid"));
+        QCOMPARE(requests.size(),1);
+        QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
+    }
+    void profileWidthToggleAnchorsTheHeaderAndMovesStatisticsWithTheWindow() {
+        Fixture f;
+        QVERIFY(prepare(f));
+        auto *w = f.shell->window();
+        const int wideWidth = 1004;
+        w->resize(wideWidth, w->height());
+        auto *root = w->contentItem();
+        auto *settings = f.shell->settingsBridge();
+        QVERIFY(settings->setPreference("animationMode", 0));
+        QVERIFY(settings->setPreference("profileHeaderAnimation", false));
+        QVERIFY(f.shell->libraryBridge()->saveProfile("Listening profile",
+            "The biography stays readable while the statistics move beside the playlist tabs."));
+        for (int i = 0; i < 30; ++i) {
+            Track track;
+            track.file = QString("Music/profile-width-%1.wav").arg(i);
+            track.hash = track.title = track.file;
+            track.duration = 60000;
+            const auto id = f.library.insert(track);
+            QVERIFY(id);
+            auto session = f.library.startSession(id, track.duration);
+            QVERIFY(f.library.saveSession(session, track.duration, 80, true));
+        }
+        QVERIFY(f.shell->appBridge()->navigate(2));
+        QTRY_VERIFY(f.shell->libraryModel()->count() >= 30);
+        QTRY_VERIFY(visual(root, "profileHeader"));
+        auto *page = visual(root, "profilePage");
+        auto *header = visual(root, "profileHeader");
+        auto *table = visual(page, "recentTable");
+        QVERIFY(table);
+        auto *list = visual(table, "trackListView");
+        auto *heading = visual(table, "trackHeading-2");
+        auto *stat = visual(header, "profileStatisticCell-0");
+        auto *bio = visual(header, "profileDescription");
+        auto *toggle = visual(root, "playbackWidthButton");
+        QVERIFY(page && list && heading && stat && bio && toggle);
+        QTRY_VERIFY(page->property("firstFramePresented").toBool());
+        QTRY_VERIFY(qAbs(rect(header).top() - rect(list).top()) < 1);
+        const auto wideHeading = rect(heading).top();
+        const auto wideStat = rect(stat);
+        shot(w, "profile-width-wide");
+        for (const int target : {414, wideWidth}) {
+            const auto start = page->property("headerProgress").toReal();
+            const auto end = target == 414 ? 1. : 0.;
+            const auto startStat = rect(stat);
+            bool intermediate = false;
+            bool earlyStatisticMotion = false;
+            qreal progressDrift = 0;
+            qreal anchorError = 0;
+            qreal biographyOverlap = 0;
+            QList<QQuickItem *> captions;
+            for (int i = 0; i < 3; ++i) {
+                auto *caption = visual(header, "profileStatisticCaption-" + QString::number(i));
+                QVERIFY(caption);
+                captions.append(caption);
+            }
+            const auto measure = [&] {
+                if (!w->property("widthSwitchActive").toBool()) return;
+                const auto p = w->property("widthSwitchProgress").toReal();
+                const auto headerProgress = page->property("headerProgress").toReal();
+                if (p > .10 && p < .90) {
+                    intermediate = true;
+                    progressDrift = qMax(progressDrift, qAbs(headerProgress - (start + (end - start) * p)));
+                }
+                if (p > .12 && p < .60)
+                    earlyStatisticMotion |= qAbs(rect(stat).top() - startStat.top()) > 2;
+                anchorError = qMax(anchorError, qAbs(rect(header).top() - rect(list).top()));
+                for (auto *caption : captions)
+                    biographyOverlap = qMax(biographyOverlap, rect(bio).intersected(rect(caption)).width());
+            };
+            w->grabWindow();
+            const auto observer = connect(w, &QWindow::widthChanged, this, measure);
+            const auto disconnectObserver = qScopeGuard([&] { disconnect(observer); });
+            QSignalSpy transition(w, SIGNAL(widthSwitchActiveChanged()));
+            QVERIFY(QMetaObject::invokeMethod(toggle, "clicked"));
+            QTRY_VERIFY(transition.count() > 0);
+            int nextPhoto = 1;
+            QElapsedTimer timer;
+            timer.start();
+            while (w->property("widthSwitchActive").toBool() && timer.elapsed() < 1500) {
+                QTest::qWait(12);
+                measure();
+                const auto p = w->property("widthSwitchProgress").toReal();
+                if (nextPhoto <= 3 && p >= nextPhoto * .22 && p < .95) {
+                    shot(w, QString("profile-width-toward-%1-%2").arg(target).arg(nextPhoto));
+                    ++nextPhoto;
+                }
+            }
+            QCOMPARE(w->width(), target);
+            QCOMPARE(page->property("headerProgress").toReal(), end);
+            const auto statAtEnd = rect(stat);
+            shot(w, QString("profile-width-settled-%1").arg(target));
+            QTest::qWait(350);
+            qInfo() << "Profile width" << target << "maximum progress difference" << progressDrift
+                    << "maximum top offset" << anchorError << "biography overlap" << biographyOverlap
+                    << "statistics at end" << statAtEnd << "settled" << rect(stat);
+            QVERIFY(intermediate);
+            QVERIFY(earlyStatisticMotion);
+            QVERIFY(anchorError < 1);
+            QVERIFY(progressDrift < .02);
+            QVERIFY(biographyOverlap < 1);
+            QCOMPARE(statAtEnd, rect(stat));
+            if (target == 414) {
+                QVERIFY(rect(heading).top() > wideHeading + 20);
+                QVERIFY(statAtEnd.top() > wideStat.top() + 35);
+            } else {
+                QVERIFY(qAbs(rect(heading).top() - wideHeading) < 1);
+                QCOMPARE(statAtEnd, wideStat);
+            }
+        }
+        for (int i = 0; i < 5; ++i) wheel(w, QPoint(800, 450), -120);
+        QTRY_VERIFY(rect(header).bottom() < rect(list).top());
+        QTest::qWait(220);
+        auto *content = list->property("contentItem").value<QQuickItem *>();
+        QVERIFY(content);
+        QPointer<QQuickItem> song;
+        for (auto *item : content->childItems()) {
+            if (item->objectName() == "trackDelegate" && rect(item).top() >= rect(list).top() + 30) {
+                song = item;
+                break;
+            }
+        }
+        QVERIFY(song);
+        const auto songIndex = song->property("index").toInt();
+        const auto songY = rect(song).top();
+        QVERIFY(QMetaObject::invokeMethod(toggle, "clicked"));
+        QTRY_COMPARE(w->width(), 414);
+        QTRY_VERIFY(!w->property("widthSwitchActive").toBool());
+        QVERIFY(rect(header).bottom() < rect(list).top());
+        QVERIFY(song);
+        QCOMPARE(song->property("index").toInt(), songIndex);
+        QVERIFY(qAbs(rect(song).top() - songY) < 1);
+        // Restoring a wide window can still leave too little room for a wide profile header.
+        QVERIFY(settings->setPreference("wideWindowWidth", 760));
+        QVERIFY(QMetaObject::invokeMethod(table, "scrollToStart"));
+        QVERIFY(QMetaObject::invokeMethod(toggle, "clicked"));
+        QTRY_COMPARE(w->width(), 760);
+        QTRY_VERIFY(!w->property("widthSwitchActive").toBool());
+        QCOMPARE(page->property("headerProgress").toReal(), 1.);
+        QVERIFY(qAbs(rect(header).top() - rect(list).top()) < 1);
+        QVERIFY2(f.shell->warnings().isEmpty(), qPrintable(f.shell->warnings().join('\n')));
+    }
+
     void profileStartsCollapsedAndRequiresAnExplicitPull() {
         Fixture f;QVERIFY(prepare(f));auto *w=f.shell->window();auto *root=w->contentItem();
         QVERIFY(f.shell->appBridge()->navigate(2));QTest::qWait(250);
         auto *page=visual(root,"profilePage");QVERIFY(page);QVERIFY(!page->property("statisticsExpanded").toBool());
         wheel(w,QPoint(600,450),120);QTest::qWait(300);QVERIFY(page->property("statisticsExpanded").toBool());shot(w,"profile-wide-expanded");
-        w->resize(460,790);QTest::qWait(420);QVERIFY(!page->property("statisticsExpanded").toBool());
+        w->resize(414,790);QTest::qWait(420);QVERIFY(!page->property("statisticsExpanded").toBool());
         wheel(w,QPoint(300,450),120);QTest::qWait(250);QVERIFY(!page->property("statisticsExpanded").toBool());
         const QStringList labels{"歌曲数量：","累计循环：","累计时长："};
         for(int index=0;index<3;++index) {
@@ -1811,8 +2351,97 @@ private slots:
             QVERIFY(qAbs(rect(cell).top()-rect(visual(root,"profileStatisticCell-0")).top())<1);
             if(index)QVERIFY(rect(cell).left()>rect(visual(root,"profileStatisticCell-"+QString::number(index-1))).right());
         }
-        shot(w,"profile-460");
+        shot(w,"profile-tabs-expanded-414");
+        auto *header=visual(root,"profileHeader");QVERIFY(header);
+        auto *recent=visual(header,"profileRecent"),*most=visual(header,"profileFrequent");
+        auto *name=visual(header,"profileName"),*avatar=visual(header,"profileAvatar");
+        QVERIFY(recent&&most&&name&&avatar);
+        QVERIFY(rect(most).top()>rect(recent).bottom());
+        struct TabFrame { qreal progress; QPointF recent; QPointF most; };
+        const auto sampleTabs=[&]{
+            return TabFrame{header->property("tabsProgress").toReal(),rect(recent).center(),rect(most).center()};
+        };
+        const auto captureMotion=[&](int delta) {
+            QVector<TabFrame> frames;
+            wheel(w,QPoint(300,450),delta);
+            for (int i=0;i<14;++i) {
+                QTest::qWait(16);
+                frames.append(sampleTabs());
+            }
+            return frames;
+        };
+        const auto expanded=sampleTabs();
+        const auto expandedHeight=header->height();
+        const auto collapseFrames=captureMotion(-120);
+        QTRY_COMPARE(header->property("tabsProgress").toReal(),1.);
+        const auto collapsed=sampleTabs();
+        const auto verifyMotion=[&](const QVector<TabFrame> &frames) {
+            bool moved=false;
+            for (const auto &frame:frames) {
+                if (frame.progress<=.01||frame.progress>=.99) continue;
+                moved=true;
+                const auto recentTarget=expanded.recent+(collapsed.recent-expanded.recent)*frame.progress;
+                const auto mostTarget=expanded.most+(collapsed.most-expanded.most)*frame.progress;
+                QVERIFY(QLineF(frame.recent,recentTarget).length()<1.);
+                QVERIFY(QLineF(frame.most,mostTarget).length()<1.);
+            }
+            QVERIFY(moved);
+        };
+        verifyMotion(collapseFrames);
+        QVERIFY(header->height()<expandedHeight);
+        QVERIFY(!visual(root,"profileStatisticCell-0")->isVisible());
+        QCOMPARE(rect(recent).center().y(),rect(most).center().y());
+        QVERIFY(qAbs(rect(name).center().y()-rect(recent).center().y())<.1);
+        QVERIFY(qAbs(rect(avatar).center().y()-rect(recent).center().y())<.1);
+        QVERIFY(rect(avatar).right()<rect(name).left()&&rect(name).right()<rect(recent).left());
+        QVERIFY(rect(recent).right()<rect(most).left());
+        shot(w,"profile-tabs-collapsed-414");
+        const auto expandFrames=captureMotion(120);
+        QTRY_COMPARE(header->property("tabsProgress").toReal(),0.);
+        verifyMotion(expandFrames);
+        QVERIFY(rect(most).top()>rect(recent).bottom());
+        QTRY_COMPARE(header->height(),expandedHeight);
+        auto *settings=f.shell->settingsBridge();
+        QVERIFY(settings->setPreference("profileHeaderAnimation",false));
+        QTRY_COMPARE(page->property("compactCollapse").toReal(),0.);
+        auto *recentTable=visual(root,"recentTable");QVERIFY(recentTable);
+        auto *list=visual(recentTable,"trackListView");QVERIFY(list->isAncestorOf(header));
+        auto *bio=visual(header,"profileDescription"),*duration=visual(header,"profileStatisticCell-2");
+        QVERIFY(bio&&bio->isVisible()&&duration&&duration->isVisible());
+        QVERIFY(rect(duration).bottom()<rect(list).top()+header->height());
+        QVERIFY(settings->values().value("playlistHeaderAnimation").toBool());
+        QVERIFY(settings->setPreference("profileHeaderAnimation",true));
+        QTRY_VERIFY(!list->isAncestorOf(header));
         w->resize(1240,790);QTest::qWait(420);QVERIFY(!page->property("statisticsExpanded").toBool());
+        for (int i=0;i<20;++i) {
+            Track track;
+            track.file=QString("Music/profile-listening-%1.wav").arg(i);
+            track.hash=track.file;
+            track.title=QString("Playback fixture %1").arg(i);
+            track.duration=60000;
+            const auto id=f.library.insert(track);
+            QVERIFY(id);
+            auto session=f.library.startSession(id,track.duration);
+            QVERIFY(f.library.saveSession(session,1000,80));
+        }
+        QVERIFY(settings->setPreference("profileHeaderAnimation",false));
+        QTRY_COMPARE(page->property("collapseProgress").toReal(),1.);
+        QTRY_VERIFY(list->isAncestorOf(header));
+        QTRY_VERIFY(bio->isVisible()&&visual(header,"profileStatisticCell-2")&&visual(header,"profileStatisticCell-2")->isVisible());
+        QVERIFY(rect(visual(header,"profileStatisticCell-0")).top()<rect(visual(header,"profileStatisticCell-2")).top());
+        QTRY_VERIFY(f.shell->libraryModel()->count()>=20);
+        auto *heading=visual(recentTable,"trackHeading-2");
+        QVERIFY(heading);
+        QTRY_VERIFY(qAbs(rect(header).top()-rect(list).top())<1);
+        const auto initialHeadingY=rect(heading).top();
+        shot(w,"profile-scroll-top");
+        for(int i=0;i<4;++i) wheel(w,QPoint(600,450),-120);
+        QTRY_VERIFY(rect(header).bottom()<=rect(list).top()+1);
+        QTRY_VERIFY(qAbs(rect(heading).top()-rect(list).top())<1);
+        QVERIFY(rect(heading).top()<initialHeadingY);
+        shot(w,"profile-scroll-away");
+        for(int i=0;i<8;++i) wheel(w,QPoint(600,450),120);
+        QTRY_VERIFY(qAbs(rect(heading).top()-initialHeadingY)<1);
         QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
     }
     void transitionsStayInsideAndNavigationSlidesFromTheLeft() {

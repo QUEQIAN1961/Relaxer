@@ -209,9 +209,15 @@ void UiIntegration::setWindowGeometry(qreal x,qreal y,qreal width,qreal height){
                 left=m_resizeEdges&Qt::LeftEdge?m_nativeResizeAnchor.x()-w:m_resizeEdges&Qt::RightEdge?m_nativeResizeAnchor.x():m_nativeResizeAnchor.x()-w/2;
                 top=m_resizeEdges&Qt::TopEdge?m_nativeResizeAnchor.y()-h:m_nativeResizeAnchor.y();
             }
-            if((current.left==left&&current.top==top&&current.right-current.left==w&&current.bottom-current.top==h)||
-               SetWindowPos(handle,nullptr,left,top,w,h,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER|(m_window->property("widthSwitchActive").toBool()?SWP_NOCOPYBITS:0))){
-                m_window->requestUpdate();return;
+            const bool widthSwitch = m_window->property("widthSwitchActive").toBool();
+            // Retain the native resize notifications and invalidation. Qt's
+            // scene-graph update alone can't refresh the DWM window edge.
+            const auto flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+                | (widthSwitch ? SWP_NOCOPYBITS : 0);
+            if ((current.left == left && current.top == top && current.right - current.left == w && current.bottom - current.top == h)
+                || SetWindowPos(handle, nullptr, left, top, w, h, flags)) {
+                m_window->requestUpdate();
+                return;
             }
         }
         endResizeAnchor();

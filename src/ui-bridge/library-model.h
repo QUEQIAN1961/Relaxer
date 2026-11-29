@@ -35,6 +35,7 @@ class TrackListModel final : public QAbstractListModel {
     void updateCloudTrack(const Track &track);
     void refresh();
     void refreshStatistics(qint64 trackId = 0);
+    void refreshStatistics(const Track &current);
   private:
     QPointer<Library> m_library;
     QVector<Track> m_tracks;

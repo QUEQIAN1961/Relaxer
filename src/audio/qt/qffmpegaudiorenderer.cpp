@@ -11,6 +11,9 @@
 
 #include <QtCore/qloggingcategory.h>
 #include "audio/peq-api.h"
+#include "audio/vst3-preview.h"
+
+#include <atomic>
 #include <QVariant>
 
 #include <QtFFmpegMediaPluginImpl/private/qffmpegaudioframeconverter_p.h>
@@ -38,6 +41,21 @@ constexpr auto BufferLoadingMeasureTime = 400ms;
 
 constexpr auto DurationBias = 2ms; // avoids extra timer events
 
+std::atomic<std::uint64_t> nextDspGeneration{0};
+
+struct RendererDsp
+{
+    void *peq = relaxer::audio::relaxer_peq_create();
+    std::uint64_t generation = ++nextDspGeneration;
+
+    ~RendererDsp() { relaxer::audio::relaxer_peq_destroy(peq); }
+};
+
+RendererDsp *rendererDsp(const QObject &renderer)
+{
+    return reinterpret_cast<RendererDsp *>(renderer.property("relaxerDsp").value<quintptr>());
+}
+
 QAudioFormat audioFormatFromFrame(const Frame &frame)
 {
     return QFFmpegMediaFormatInfo::audioFormatFromCodecParameters(
@@ -54,7 +72,8 @@ AudioRenderer::AudioRenderer(const PlaybackEngineObjectID &id, const TimeControl
       m_bufferOutput(bufferOutput),
       m_pitchCompensation(pitchCompensation)
 {
-    setProperty("relaxerPeq",QVariant::fromValue<quintptr>(reinterpret_cast<quintptr>(relaxer::audio::relaxer_peq_create())));
+    // Keep the private Qt AudioRenderer class layout used by the installed archive.
+    setProperty("relaxerDsp", QVariant::fromValue(reinterpret_cast<quintptr>(new RendererDsp)));
     if (output) {
         // TODO: implement the signals in QPlatformAudioOutput and connect to them, QTBUG-112294
         connect(output, &QAudioOutput::deviceChanged, this, &AudioRenderer::onDeviceChanged);
@@ -87,7 +106,7 @@ void AudioRenderer::setPitchCompensation(bool enabled)
 
 AudioRenderer::~AudioRenderer()
 {
-    relaxer::audio::relaxer_peq_destroy(reinterpret_cast<void *>(property("relaxerPeq").value<quintptr>()));
+    delete rendererDsp(*this);
     freeOutput();
 }
 
@@ -104,28 +123,23 @@ void AudioRenderer::onDeviceChanged()
 
 void AudioRenderer::seekInternal()
 {
-    relaxer::audio::relaxer_peq_reset(reinterpret_cast<void *>(property("relaxerPeq").value<quintptr>()));
-    // TODO: play with what to clean: we may find better config.
-    // If we reset sink and converters, move m_ioDevice, m_ioDevice,
-    // m_audioFrameConverter, m_bufferOutputResampler to m_sessionCtx.
-    constexpr bool shouldResetSink = true;
-    constexpr bool shouldResetConverters = true;
-
-    if constexpr (shouldResetSink) {
+    auto &dsp = *rendererDsp(*this);
+    relaxer::audio::relaxer_peq_reset(dsp.peq);
+    dsp.generation = ++nextDspGeneration;
+    // Let already submitted samples drain across a live seek. Resetting an
+    // active WASAPI sink tears down its stream before the decoder can refill it.
+    const bool keepOutput = !isPaused() && !m_deviceChanged && m_ioDevice && m_sink
+            && m_sink->state() == QAudio::ActiveState;
+    if (!keepOutput) {
         if (m_sink)
             m_sink->reset();
         m_ioDevice = nullptr;
-        m_bufferLoadingInfo = {};
     }
-
-    if constexpr (shouldResetConverters) {
-        m_audioFrameConverter.reset();
-        m_bufferOutputResampler.reset();
-    }
-
-    // change AudioRenderer caches
+    m_firstFrameToSink = true;
+    m_bufferLoadingInfo = {};
+    m_audioFrameConverter.reset();
+    m_bufferOutputResampler.reset();
     m_sessionCtx = {};
-    //  don't touch m_deviceChanged here
 }
 
 Renderer::RenderingResult AudioRenderer::renderInternal(Frame frame)
@@ -176,10 +190,18 @@ AudioRenderer::RenderingResult AudioRenderer::pushFrameToOutput(const Frame &fra
         // Process each converted buffer once. Partial sink writes keep this
         // processed buffer and offset, with the original Qt clock and sink.
         auto &pcm=m_sessionCtx.bufferedData.buffer;
-        if(pcm.isValid())relaxer::audio::relaxer_peq_process(
-            reinterpret_cast<void *>(property("relaxerPeq").value<quintptr>()),
-            pcm.data<char>(),pcm.frameCount(),pcm.format().channelCount(),
-            pcm.format().sampleRate(),int(pcm.format().sampleFormat()));
+        if (pcm.isValid()) {
+            const auto &dsp = *rendererDsp(*this);
+            const auto format = pcm.format();
+            const int rate = format.sampleRate();
+            auto *samples = pcm.data<char>();
+            const qint64 position = pcm.startTime() < 0 ? 0
+                : qint64(double(pcm.startTime()) * rate / 1000000.0);
+            relaxer::audio::relaxer_vst3_render(
+                dsp.peq, m_output.data(), dsp.generation, samples, pcm.frameCount(), format.channelCount(), rate,
+                int(format.sampleFormat()), format.channelConfig() == QAudioFormat::ChannelConfigStereo,
+                position);
+        }
     }
 
     if (m_sessionCtx.bufferedData.isValid()) {
@@ -224,6 +246,7 @@ void AudioRenderer::pushFrameToBufferOutput(const Frame &frame)
 
 void AudioRenderer::onPlaybackRateChanged()
 {
+    rendererDsp(*this)->generation = ++nextDspGeneration;
     m_audioFrameConverter.reset();
 }
 
@@ -288,6 +311,7 @@ void AudioRenderer::freeOutput()
 void AudioRenderer::updateOutputs(const Frame &frame)
 {
     if (m_deviceChanged) {
+        rendererDsp(*this)->generation = ++nextDspGeneration;
         freeOutput();
         m_audioFrameConverter.reset();
     }

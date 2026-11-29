@@ -8,7 +8,7 @@
   <file>theme/qmldir</file><file>theme/Theme.qml</file>
   <file>components/ShellButton.qml</file><file>components/ToggleButton.qml</file><file>components/MorphCheck.qml</file><file>components/NextSongButton.qml</file><file>components/ListScrollBar.qml</file><file>components/MembershipBadge.qml</file><file>components/NextMorphFrames.js</file><file>components/MorphCheckBox.qml</file><file>components/CheckMorphFrames.js</file><file>components/ColorSwatch.qml</file><file>components/NavigationButton.qml</file>
   <file>components/EmptyState.qml</file><file>components/PlayerBar.qml</file><file>components/PlayModeButton.qml</file><file>components/GlassSearch.qml</file><file>components/EqualizerSongSearch.qml</file>
-  <file>components/TrackList.qml</file><file>pages/PlaylistsPage.qml</file>
+  <file>components/TrackList.qml</file><file>components/CloudSongMarker.qml</file><file>pages/PlaylistsPage.qml</file>
   <file>components/SmoothWheelHandler.qml</file>
   <file>pages/QueuePage.qml</file>
   <file>components/LyricsList.qml</file><file>pages/LyricsPage.qml</file>
@@ -17,6 +17,12 @@
   <file>components/SettingsTabButton.qml</file>
   <file>pages/HistoryPage.qml</file><file>pages/SettingsPage.qml</file><file>components/SettingsGroup.qml</file><file>components/SettingsCard.qml</file><file>components/SettingsNumber.qml</file><file>components/DiscoveryActionsDialog.qml</file><file>components/SettingsRow.qml</file><file>components/MidiSettings.qml</file><file>pages/EqualizerPage.qml</file><file>pages/ImportPage.qml</file>
   <file>pages/AiPage.qml</file><file>pages/TranslationPage.qml</file>
+  <file>pages/AudioSettingsPage.qml</file><file>components/AudioSettingsHeader.qml</file><file>components/SettingsChoices.qml</file><file>components/Vst3Settings.qml</file>
+  <file>pages/PrivateFormatConversionPage.qml</file>
+  <file alias="legal/music-key-MIT.txt">../../docs/third-party/music-platforms/music-key-MIT.txt</file>
+  <file alias="legal/qishui-decrypt-MIT.txt">../../docs/third-party/music-platforms/qishui-decrypt-MIT.txt</file>
+  <file alias="private-audio/kugou-key.xz">../../resources/private-audio/kugou-key.xz</file>
+  <file>pages/EqualizerPresetsPage.qml</file><file>components/EqualizerResponseChart.qml</file><file>components/EqualizerBandEditor.qml</file><file>components/EqualizerValue.qml</file>
   <file>pages/LocalPage.qml</file><file>pages/TransitionPage.qml</file>
   <file>components/Symbol.qml</file><file>components/EntryField.qml</file><file>components/EntryArea.qml</file><file>components/EditingMenu.qml</file><file>components/ChoiceBox.qml</file>
   <file>components/IconButton.qml</file>

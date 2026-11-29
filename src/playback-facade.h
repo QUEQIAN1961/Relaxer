@@ -9,11 +9,17 @@
 #include <QMediaTimeRange>
 #include <QMediaDevices>
 #include <QVariantList>
+#include <functional>
+#include <optional>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
 #include <QAudioBufferOutput>
 #endif
 
 namespace relaxer {
+struct OnlinePreview {
+    qint64 startMs = 0;
+    qint64 durationMs = 0;
+};
 // A value read from the authoritative engine. Reading never forecasts shuffle bags.
 struct PlaybackSnapshot {
     quint64 revision = 0;
@@ -40,7 +46,7 @@ class PlaybackFacade final : public QObject {
     Track track(qint64 id) const { return m_onlineTracks.contains(id) ? m_onlineTracks.value(id) : m_library->track(id); }
     bool onlineActive() const { return m_onlineActive; }
     qint64 position() const { return m_onlineActive ? (m_onlineResumePosition>=0?m_onlineResumePosition:m_onlinePlayer ? m_onlinePlayer->position() : 0) : m_playback->position(); }
-    qint64 duration() const { return m_onlineActive ? (m_onlinePlayer && m_onlinePlayer->duration() > 0 ? m_onlinePlayer->duration() : current().duration) : m_playback->duration(); }
+    qint64 duration() const;
     bool playing() const { return m_onlineActive ? (m_onlineSeekWaiting ? m_onlineSeekAutoplay : m_onlinePlayer && m_onlinePlayer->playbackState() == QMediaPlayer::PlayingState) : m_playback->playing(); }
     bool seekable() const { return m_onlineActive ? !m_onlinePending && m_onlineResumePosition<0 && m_onlinePlayer && m_onlinePlayer->isSeekable() : m_playback->seekable(); }
     int volume() const { return m_playback->volume(); }
@@ -52,9 +58,9 @@ class PlaybackFacade final : public QObject {
         return (hash.startsWith("qqmusic:")?QStringLiteral("QQ 音乐"):hash.startsWith("kugou:")?QStringLiteral("酷狗音乐"):hash.startsWith("qishui:")?QStringLiteral("汽水音乐"):hash.startsWith("bilibili:")?QStringLiteral("哔哩哔哩"):QStringLiteral("网易云"))+QStringLiteral("在线播放");
     }
     QVector<qint64> upcoming();
-    void play(const QVector<qint64> &ids, qint64 start = 0,const QVariantMap &origin = {});
-    void playOnline(const QVector<Track> &tracks, qint64 start);
-    void playMixedPlaylist(const QVector<Track> &tracks,qint64 start,const QVariantMap &origin);
+    void play(const QVector<qint64> &ids, qint64 start = 0,const QVariantMap &origin = {},bool keepPlaying=false);
+    void playOnline(const QVector<Track> &tracks,qint64 start,bool keepPlaying=false);
+    void playMixedPlaylist(const QVector<Track> &tracks,qint64 start,const QVariantMap &origin,bool keepPlaying=false);
     bool batchOnline(const QVector<Track> &tracks,const QString &action);
     bool enqueueTracks(const QVector<Track> &tracks,bool next);
     void setOnlineSource(qint64 id, const QUrl &url, const QMap<QByteArray,QByteArray> &headers={}, const QList<QUrl> &backups={});
@@ -63,17 +69,20 @@ class PlaybackFacade final : public QObject {
     bool onlineVideoVisible()const{return m_onlineVideoVisible;}
     bool wantsOnlineVideo()const{return m_onlineVideoVisible&&m_library->setting("onlineVideoMode",0).toInt()==0;}
     bool selectOnlinePart(int page,bool automatic=false);
+    void setOnlineCombinedVideoSource(qint64 id,const QList<QUrl> &urls,const QMap<QByteArray,QByteArray> &headers={});
     void setOnlineDashSource(qint64 id,const QJsonObject &video,const QJsonObject &audio,const QMap<QByteArray,QByteArray> &headers={});
     void setVideoSink(QVideoSink *sink);
     void updateOnlineTrack(const Track &track);
-    void failOnlineSource(qint64 id, const QString &message, bool transient=false);
+    void setOnlineQualityFallback(qint64 id,std::function<void()> audio,std::function<void()> video={});
+    void setOnlinePreview(qint64 id,std::optional<OnlinePreview> preview);
+    void failOnlineSource(qint64 id, const QString &message, bool transient=false, bool keepCurrent=false);
     void stopOnline();
     void toggle();
     void pause();
     void next();
     void previous();
     void playUpcoming(int index);
-    bool editUpcoming(const QVector<qint64> &order);
+    bool editUpcoming(const QVector<qint64> &order, bool rewind = false);
     QVector<qint64> editableUpcoming() const;
     void rememberQueueOrigin(const QVector<qint64> &ids,const QVariantMap &origin);
     QVariantMap queueOrigin(qint64 id) const;
@@ -166,16 +175,23 @@ class PlaybackFacade final : public QObject {
     void clearOnlineSource();
     void ensureOnlinePlayer();
     void applyOnlineResume();
+    void startOnlineVideoStreams(qint64 id,std::unique_ptr<DashStream> stream);
     bool saveOnlineState();
     void requestOnlineCurrent(bool resume=false,bool retry=false,bool autoplay=true);
+    std::function<void()> m_onlineQualityFallback,m_onlineVideoQualityFallback;
+    void retryOnlineQuality(std::function<void()> fallback);
+    bool m_onlineQualityRetryPending=false;
+    bool m_keepOnlineQualityFailure=false;
     static bool isOnline(const Track &track){return isOnlineTrack(track);}
     void activateQueuedCurrent();
+    bool replacePlayingQueue(const QVector<Track> &tracks,qint64 start,const QVariantMap &origin={});
     void advanceShared(bool manual);
     void skipUnavailableCurrent(const QString &message);
     void stopUnavailableCurrent(const QString &message);
     void sampleOnline(bool finishing=false,bool flush=false);
     void beginOnlineSession();
     void finishOnlineSession();
+    void rewindOnlineForQueueClear();
     Session m_onlineSession;
     Track m_onlineHistoryTrack;
     qint64 m_onlineHistoryHeard=0;

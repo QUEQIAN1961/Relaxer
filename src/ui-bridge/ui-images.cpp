@@ -1,5 +1,8 @@
 #include "continuous-corner.h"
 #include "ui-images.h"
+#include "settings-symbol.h"
+#include "online-artwork-cache.h"
+#include <QQmlEngine>
 #include "artwork-recovery.h"
 #include "appearance-image.h"
 #include <QPainter>
@@ -77,15 +80,7 @@ static QImage iconImage(const QString &name, const QColor &c) {
         p.drawEllipse(QRectF(11, 5, 10, 10));
         p.drawArc(QRectF(5, 17, 22, 18), 0, 180 * 16);
     } else if (name == "settings") {
-        p.drawEllipse(QRectF(9, 9, 14, 14));
-        p.drawEllipse(QRectF(13, 13, 6, 6));
-        for (int i = 0; i < 8; ++i) {
-            p.save();
-            p.translate(16, 16);
-            p.rotate(i * 45);
-            p.drawLine(0, -10, 0, -13);
-            p.restore();
-        }
+        paintSettingsSymbol(p, QRectF(0, 0, 32, 32), c);
     } else if (name=="sort-default"||name=="sort-ascending"||name=="sort-descending") {
         p.setPen(QPen(c,1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
         p.setBrush(name=="sort-ascending"?QBrush(c):Qt::NoBrush);p.drawPolygon(QPolygonF{{16,3},{7,13},{25,13}});
@@ -225,6 +220,60 @@ static QImage iconImage(const QString &name, const QColor &c) {
     return pm;
 }
 
+namespace {
+int artworkDecodeSize(const QUrlQuery &query,const QSize &requested) {
+    const int preferred=query.queryItemValue("resolution").toInt();
+    const int explicitSize=qMax(query.queryItemValue("w").toInt(),query.queryItemValue("h").toInt());
+    return qBound(64,explicitSize>0?explicitSize:requested.isValid()?qMax(requested.width(),requested.height()):(preferred>0?preferred:640),960);
+}
+QString artworkCacheKey(const QUrl &url,int size) {
+    const QUrlQuery query(url);
+    const auto path=QUrl(query.queryItemValue("file",QUrl::FullyDecoded)).toLocalFile();
+    return url.toString(QUrl::FullyEncoded)+'\n'+QString::number(size)+'\n'+artworkVersionKey(artworkFileVersion(path));
+}
+}
+
+QImage UiImages::decodedArtwork(const QUrl &url,const QSize &requested) {
+    if(url.scheme()!="image"||url.host()!="relaxer"||url.path()!="/artwork")return {};
+    const auto key=artworkCacheKey(url,artworkDecodeSize(QUrlQuery(url),requested));
+    QMutexLocker lock(&m_mutex);
+    if(const auto *image=m_cache.object(key))return *image;
+    return {};
+}
+
+CachedArtworkItem::CachedArtworkItem(QQuickItem *parent):QQuickPaintedItem(parent){
+    connect(this,&CachedArtworkItem::geometryStyleChanged,this,[this]{update();});
+}
+bool CachedArtworkItem::reuse(const QUrl &url,const QSize &size,QObject *onlineCache){
+    m_image={};
+    if(url.host()=="online-cover") {
+        if(auto *cache=qobject_cast<OnlineArtworkCache *>(onlineCache))m_image=cache->decodedCover(url,size);
+    } else if(auto *engine=qmlEngine(this)) {
+        if(auto *images=dynamic_cast<UiImages *>(engine->imageProvider("relaxer")))m_image=images->decodedArtwork(url,size);
+    }
+    update();
+    return !m_image.isNull();
+}
+void CachedArtworkItem::release(){
+    if(m_image.isNull())return;
+    m_image={};
+    update();
+}
+void CachedArtworkItem::paint(QPainter *painter){
+    if(m_image.isNull()||width()<=0||height()<=0)return;
+    const auto bounds=boundingRect();
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->setRenderHint(QPainter::SmoothPixmapTransform);
+    if(m_radius>0)painter->setClipPath(continuousCornerPath(bounds,m_radius));
+    QRectF source(m_image.rect());
+    if(m_crop){
+        const auto scale=qMax(bounds.width()/source.width(),bounds.height()/source.height());
+        const QSizeF size=bounds.size()/scale;
+        source=QRectF((source.width()-size.width())/2,(source.height()-size.height())/2,size.width(),size.height());
+    }
+    painter->drawImage(bounds,m_image,source);
+}
+
 QImage UiImages::requestImage(const QString &id,QSize *resultSize,const QSize &requested) {
     const QUrl url("image://relaxer/"+id);const QUrlQuery query(url);
     if(url.path().startsWith("/icon/")) {
@@ -233,10 +282,9 @@ QImage UiImages::requestImage(const QString &id,QSize *resultSize,const QSize &r
     }
     const bool blur=url.path()=="/blur";
     const int preferred=query.queryItemValue("resolution").toInt();
-    const int size=qBound(64,requested.isValid()?qMax(requested.width(),requested.height()):(preferred>0?preferred:640),960);
-    const QFileInfo info(QUrl(query.queryItemValue("file",QUrl::FullyDecoded)).toLocalFile());
+    const int size=artworkDecodeSize(query,requested);
     const int backgroundSize=requested.isValid()?qBound(64,qMax(requested.width(),requested.height()),1600):preferred>0?qBound(64,preferred,1600):1600;
-    const QString cacheKey=id+QString::number(url.path()=="/background"?backgroundSize:size)+QString::number(info.size())+artworkVersionKey(artworkFileVersion(info.absoluteFilePath()));
+    const auto cacheKey=artworkCacheKey(url,url.path()=="/background"?backgroundSize:size);
     {QMutexLocker lock(&m_mutex);if(auto *cached=m_cache.object(cacheKey)){if(resultSize)*resultSize=cached->size();return *cached;}}
     const auto seed=query.queryItemValue("seed",QUrl::FullyDecoded);const auto file=QUrl(query.queryItemValue("file",QUrl::FullyDecoded));QImage out;
     if(url.path()=="/background"){

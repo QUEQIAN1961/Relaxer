@@ -707,7 +707,7 @@ QWidget *Window::buildSettings() {
     kv->addWidget(status);
     connect(m_shortcuts, &PlayerShortcuts::statusChanged, status, &QLabel::setText);
     auto *keyActions = new QHBoxLayout;
-    auto *keyHint=label("录入后点击保存；输入文字时不触发应用内播放快捷键。","muted");keyHint->setWordWrap(true);keyHint->setMinimumWidth(0);keyHint->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);keyActions->addWidget(keyHint,1);
+    auto *keyHint=label("录入后点击保存。","muted");keyHint->setWordWrap(true);keyHint->setMinimumWidth(0);keyHint->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);keyActions->addWidget(keyHint,1);
     auto *reset = button("恢复默认");
     reset->setObjectName("shortcutsReset");
     auto *save = button("保存快捷键");

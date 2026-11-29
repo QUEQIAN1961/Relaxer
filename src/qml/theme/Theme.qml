@@ -5,7 +5,9 @@ QtObject {
     property bool dark: false
     property bool compact: false
     property real layoutProgress: 0
-    readonly property real pageMargin: 34 - 16 * layoutProgress
+    readonly property real compactPageMargin: 18
+    readonly property real widePageMargin: 34
+    readonly property real pageMargin: widePageMargin + (compactPageMargin - widePageMargin) * layoutProgress
     property var custom: ({})
     property bool customHighlights: false
     property Item sidebarBackdrop

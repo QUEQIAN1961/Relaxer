@@ -90,11 +90,22 @@ template<class T> void writeSample(T *p,int index,double value){
     else if constexpr(std::is_same_v<T,std::uint8_t>)p[index]=std::uint8_t(std::clamp(std::round(value*128+128),0.,255.));
     else p[index]=T(std::clamp(std::round(value*-double(std::numeric_limits<T>::min())),double(std::numeric_limits<T>::min()),double(std::numeric_limits<T>::max())));
 }
-template<class T> void processSamples(Processor &p,T *data,int frames){
+template<class Read,class Write> void processFrames(Processor &p,int frames,Read read,Write write){
     for(int f=0;f<frames;++f){const double blend=p.fade?1-double(p.fade)/p.fadeLength:0;
-        for(int ch=0;ch<p.channels;++ch){const int i=f*p.channels+ch;const double x=finite(readSample(data,i),0);double y=p.current.sample(x,ch);if(p.fade)y+=(p.next.sample(x,ch)-y)*blend;writeSample(data,i,y);}
+        for(int ch=0;ch<p.channels;++ch){const double x=finite(read(f,ch),0);double y=p.current.sample(x,ch);if(p.fade)y+=(p.next.sample(x,ch)-y)*blend;write(f,ch,y);}
         if(p.fade&&!--p.fade){p.current=p.next;p.revision=p.nextRevision;}
     }
+}
+template<class T> void processSamples(Processor &p,T *data,int frames){
+    processFrames(p,frames,
+        [&](int f,int ch){return readSample(data,f*p.channels+ch);},
+        [&](int f,int ch,double value){writeSample(data,f*p.channels+ch,value);});
+}
+bool prepareProcessor(Processor &p,int channels,int rate,int format){
+    PeqConfig config=p.config;std::uint64_t revision=p.revision;snapshot(config,revision);
+    if(p.rate!=rate||p.channels!=channels||p.format!=format){p.rate=rate;p.channels=channels;p.format=format;p.config=config;p.current.setup(config,rate);p.revision=revision;p.fade=0;p.fadeLength=std::max(1,rate/50);lastRate.store(rate);}
+    else if(!p.fade&&revision!=p.revision){p.next.setup(config,rate);p.nextRevision=revision;p.config=config;p.fade=p.fadeLength;}
+    return p.fade||!p.current.bypass;
 }
 }
 extern "C" void relaxer_peq_publish(const PeqConfig *value){
@@ -108,12 +119,18 @@ extern "C" void relaxer_peq_destroy(void *p){delete static_cast<Processor *>(p);
 extern "C" void relaxer_peq_reset(void *p){if(p)static_cast<Processor *>(p)->reset();}
 extern "C" void relaxer_peq_process(void *instance,void *samples,int frames,int channels,int rate,int format){
     if(!instance||!samples||frames<=0||channels<1||channels>MaxChannels||rate<8000||rate>384000||format<1||format>4)return;
-    auto &p=*static_cast<Processor *>(instance);PeqConfig config=p.config;std::uint64_t revision=p.revision;snapshot(config,revision);
-    if(p.rate!=rate||p.channels!=channels||p.format!=format){p.rate=rate;p.channels=channels;p.format=format;p.config=config;p.current.setup(config,rate);p.revision=revision;p.fade=0;p.fadeLength=std::max(1,rate/50);lastRate.store(rate);}
-    else if(!p.fade&&revision!=p.revision){p.next.setup(config,rate);p.nextRevision=revision;p.config=config;p.fade=p.fadeLength;}
+    auto &p=*static_cast<Processor *>(instance);
     // Settled bypass is byte-for-byte transparent, including floating headroom.
-    if(!p.fade&&p.current.bypass)return;
+    if(!prepareProcessor(p,channels,rate,format))return;
     switch(format){case 1:processSamples(p,static_cast<std::uint8_t *>(samples),frames);break;case 2:processSamples(p,static_cast<std::int16_t *>(samples),frames);break;case 3:processSamples(p,static_cast<std::int32_t *>(samples),frames);break;case 4:processSamples(p,static_cast<float *>(samples),frames);break;}
+}
+void processPeqStereoPlanar(void *instance,float **samples,int frames,int rate,int sourceFormat){
+    if(!instance)return;
+    auto &p=*static_cast<Processor *>(instance);
+    if(!prepareProcessor(p,2,rate,sourceFormat))return;
+    processFrames(p,frames,
+        [&](int f,int ch){return samples[ch][f];},
+        [&](int f,int ch,double value){writeSample(samples[ch],f,value);});
 }
 extern "C" double relaxer_peq_response(const PeqConfig *c,double hz,int rate,int includeHeadroom){
     if(!c||rate<8000||hz<=0)return 0;const auto config=sane(*c);if(!config.enabled)return 0;return rawResponse(config,hz,rate)+config.preamp-(includeHeadroom?headroom(config,rate):0);

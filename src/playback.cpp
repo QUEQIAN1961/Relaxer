@@ -251,6 +251,15 @@ void Playback::play(const QVector<qint64> &ids, qint64 id) {
     if (m_queue.current())
         load(m_queue.current(), true);
 }
+bool Playback::replacePlayingQueue(const QVector<qint64> &ids,qint64 start){
+    if(m_shutdown||!playing()||start!=m_queue.current()||!ids.contains(start))return false;
+    if(ids!=m_queue.items){
+        m_queue.set(ids,start);
+        emit stateChanged();
+        saveQueue();
+    }
+    return true;
+}
 void Playback::toggle() {
     if (m_shutdown) return;
     if (!m_queue.current()) {
@@ -272,16 +281,16 @@ void Playback::toggle() {
         }
         if (!m_decodeOnly && !qEnvironmentVariableIsSet("RELAXER_SKIP_AUDIO_DEVICE_TESTS"))
             m_player.setAudioOutput(audioOutput());
-        if (m_midi) {
+        if (!m_session.id || (!m_midi && m_player.mediaStatus() == QMediaPlayer::EndOfMedia)) {
+            m_restorePosition = -1;
+            load(m_queue.current(), true);
+        } else if (m_midi) {
             if (!m_midiBackend->play()) { onError(m_midiBackend->error()); return; }
             m_midiPlaying = true;
             m_fader.to(1,m_library->setting("playbackFade",false).toBool());
             m_lastPosition = position();
             m_lastWall = m_elapsed.elapsed();
             emit stateChanged();
-        } else if (m_player.mediaStatus() == QMediaPlayer::EndOfMedia || !m_session.id) {
-            m_restorePosition = -1;
-            load(m_queue.current(), true);
         } else
             m_player.play();
     }
@@ -301,12 +310,37 @@ void Playback::pause() {
     });
 }
 void Playback::pauseForQueue(){
+    m_autoStart=false;
     sample();m_fader.reset(0);
     if(m_midi){if(m_midiPlaying)m_midiBackend->pause();m_midiPlaying=false;}
     else m_player.pause();
     sample(false,true);finishHistory();emit stateChanged();save();
 }
 void Playback::stopForQueue(){sample();finish();haltTransport();emit stateChanged();save();}
+void Playback::rewindForQueueClear() {
+    sample(false, true);
+    finishHistory();
+    m_session = {};
+    m_autoStart = false;
+    m_fader.reset(0);
+    m_restorePosition = m_loading ? 0 : -1;
+    if (m_midi) {
+        if ((m_midiPlaying && !m_midiBackend->pause()) || !m_midiBackend->seek(0)) {
+            stopMidi();
+        }
+        m_midiPlaying = false;
+    } else if (m_loading || m_player.isSeekable()) {
+        if (!m_transcode && !m_player.source().isEmpty()) m_player.pause();
+        if (!m_loading) m_player.setPosition(0);
+    } else {
+        m_player.stop();
+    }
+    m_lastPosition = position();
+    m_lastWall = m_elapsed.elapsed();
+    emit positionChanged(position(), duration());
+    emit stateChanged();
+    saveQueue();
+}
 void Playback::restoreQueued(qint64 id,qint64 position){
     if(m_shutdown||!m_library->track(id).id)return;
     haltTransport();m_queue.set({id},id);
@@ -333,10 +367,11 @@ void Playback::playUpcoming(int index){
     else for(int i=0;i<=index;++i)id=m_queue.next(true);
     if(id)load(id,true);else saveQueue();
 }
-bool Playback::editUpcoming(const QVector<qint64> &order){
+bool Playback::editUpcoming(const QVector<qint64> &order, bool rewind){
     if(m_shutdown||!m_queue.editUpcoming(order))return false;
-    // No finish/load/seek/source assignment: queue editing must be inaudible.
-    emit stateChanged();saveQueue();return true;
+    if (rewind) rewindForQueueClear();
+    else { emit stateChanged(); saveQueue(); }
+    return true;
 }
 void Playback::previous() {
     if (m_shutdown) return;
@@ -370,17 +405,14 @@ void Playback::seek(qint64 pos) {
     }
     if (!m_session.id || !m_player.isSeekable())
         return;
-    bool resume = playing();
     sample();
     m_session.sought = true;
     m_library->saveSession(m_session, 0, m_threshold);
-    if (resume)
-        m_player.pause();
+    // QMediaPlayer seeks in either state. A pause/play round trip also stalls
+    // the audio renderer and emits an unrelated transport state change.
     m_player.setPosition(qBound<qint64>(0, pos, m_player.duration()));
     m_lastPosition = m_player.position();
     m_lastWall = m_elapsed.elapsed();
-    if (resume)
-        m_player.play();
     emit stateChanged();
     saveQueue();
 }
@@ -636,7 +668,7 @@ bool Playback::ensurePlayable(const Track &track, bool autoplay) {
     m_transcode = process;
     process->setProgram(exe);
     process->setArguments({"-y", "-v", "error", "-i", path, "-map", "0:a:0", "-c:a", "flac", flac});
-    connect(process, &QProcess::finished, this, [this, process, flac, autoplay, generation, id = track.id](int code, QProcess::ExitStatus status) {
+    connect(process, &QProcess::finished, this, [this, process, flac, generation, id = track.id](int code, QProcess::ExitStatus status) {
         if (m_transcode == process)
             m_transcode.clear();
         process->deleteLater();
@@ -649,7 +681,7 @@ bool Playback::ensurePlayable(const Track &track, bool autoplay) {
             return;
         }
         m_player.setSource(QUrl::fromLocalFile(flac));
-        if (autoplay)
+        if (m_autoStart)
             m_player.play();
         DiskCache::markActive(flac);DiskCache::trim(m_library,{flac});
     });

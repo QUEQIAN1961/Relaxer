@@ -4,6 +4,7 @@
 #include "account-membership.h"
 #include "online-recommendation.h"
 #include "online-artwork-cache.h"
+#include "online-download-quality.h"
 #include "../../third_party/qrcodegen/qrcodegen.hpp"
 #include <QBuffer>
 #include <QDir>
@@ -40,6 +41,64 @@ QString artworkUrl(const QString &source,int edge){
     if(pictureHost.match(url.host()).hasMatch()){url.setScheme("https");url.setHost("p1.music.126.net");}
     QUrlQuery query(url);query.removeAllQueryItems("param");
     query.addQueryItem("param",QString("%1y%1").arg(edge));url.setQuery(query);return url.toString();
+}
+QString firstTag(std::initializer_list<QString> choices){
+    for(const auto &choice:choices)if(!choice.trimmed().isEmpty())return choice.trimmed();
+    return {};
+}
+QStringList videoPersonNames(const QJsonValue &value){
+    QStringList names;
+    const auto entries=value.isArray()?value.toArray():QJsonArray{value};
+    for(const auto &entry:entries){
+        const auto person=entry.toObject();
+        const auto name=firstTag({entry.toString(),person.value("nickname").toString(),
+                                  person.value("userName").toString(),person.value("name").toString()});
+        if(!name.isEmpty()&&!names.contains(name))names.append(name);
+    }
+    return names;
+}
+QString videoArtist(const QJsonObject &item){
+    return firstTag({item.value("artistName").toString(),videoPersonNames(item.value("artists")).join(" / "),
+                    videoPersonNames(item.value("ar")).join(" / ")});
+}
+QString videoUploader(const QJsonObject &item){
+    for(const auto &field:{"creator","uploader","userProfile","profile","author","user"}){
+        const auto names=videoPersonNames(item.value(field));
+        if(!names.isEmpty())return names.first();
+    }
+    return firstTag({item.value("uploaderName").toString(),item.value("creatorName").toString(),
+                     item.value("nickname").toString(),item.value("userName").toString()});
+}
+QString videoAlbum(const QJsonObject &item){
+    return firstTag({item.value("albumName").toString(),item.value("album").toString(),
+        item.value("album").toObject().value("name").toString(),item.value("al").toObject().value("name").toString()});
+}
+QString associatedAlbum(const QJsonObject &item){
+    return firstTag({videoAlbum(item),videoAlbum(item.value("song").toObject()),
+                    videoAlbum(item.value("relatedSong").toObject()),videoAlbum(item.value("music").toObject())});
+}
+QVariantMap videoSong(const QJsonObject &item){
+    // The playlist API wraps entries in mlogBaseData. Search returns a flat video row.
+    const auto base=item.value("mlogBaseData").toObject();
+    const bool fromPlaylist=!base.isEmpty();
+    const auto remoteId=stringId(fromPlaylist?base.value("id"):item.value("vid"));
+    const auto type=base.value("type").toInt();
+    const auto kind=fromPlaylist?(type==1?"video":type==2?"mlog":type==3?"mv":""):
+        (remoteId.toLongLong()>0?"mv":"video");
+    if(!*kind)return {};
+    const auto key=QString::fromLatin1(kind)+":"+remoteId;
+    const auto internalId=neteaseVideoTrackId(key);
+    if(!internalId)return {};
+    const auto extra=item.value("mlogExtVO").toObject();
+    const auto author=firstTag({videoArtist(extra),videoArtist(base),videoArtist(item),
+                                videoUploader(item),videoUploader(base),videoUploader(extra)});
+    const auto album=firstTag({associatedAlbum(extra),associatedAlbum(base),associatedAlbum(item)});
+    const auto cover=(fromPlaylist?base:item).value("coverUrl").toString();
+    return {{"id",key},{"internalId",QString::number(internalId)},{"video",true},
+        {"title",fromPlaylist?base.value("text").toString():item.value("title").toString()},
+        {"artist",author},{"album",album},{"reason",QString()},
+        {"cover",artworkUrl(cover,1024)},{"thumbnail",artworkUrl(cover,128)},
+        {"duration",(fromPlaylist?base.value("duration"):item.value("durationms")).toVariant()}};
 }
 // NetEase's desktop QR endpoints use eapi, including the client header in the
 // encrypted payload. The legacy plain /api path can return 8821 after approval.
@@ -113,8 +172,15 @@ OnlineMusicBridge::OnlineMusicBridge(Library *library,PlaybackFacade *facade,Lyr
     });
     const auto restoreQuality=[this]{auto saved=m_library->setting("online.quality","hires").toString();if(!QStringList{"standard","exhigh","lossless","hires"}.contains(saved))saved="hires";if(m_quality!=saved){m_quality=saved;emit changed();}};
     restoreQuality();connect(library,&Library::settingsUpdated,this,[restoreQuality](const QStringList &keys){if(keys.contains("online.quality"))restoreQuality();});
+    const auto savedVideoQuality=m_library->setting("netease.videoQuality","1080").toString();
+    if(videoQualities().contains(savedVideoQuality))m_videoQuality=savedVideoQuality;
+    connect(facade,&PlaybackFacade::trackChanged,this,&OnlineMusicBridge::videoPlaybackChanged);
+    connect(facade,&PlaybackFacade::onlineTrackUpdated,this,[this](qint64 id){
+        if(currentVideo()&&m_facade->current().id==id)emit videoPlaybackChanged();
+    });
     connect(&m_poll,&QTimer::timeout,this,&OnlineMusicBridge::pollLogin);
     connect(facade,&PlaybackFacade::onlineSourceRequested,this,&OnlineMusicBridge::requestSource);
+    connect(lyrics,&LyricsModel::onlineLyricsRequested,this,&OnlineMusicBridge::requestLyrics);
     connect(m_ai->requests(),&ai::AiRequestCoordinator::completionFinished,this,[this](quint64 task,const QString &,const ai::ChatCompletionResult &result){
         if(task!=m_aiTask)return;m_aiTask=0;emit changed();if(m_aiRevision!=m_listRevision)return;
         if(!result.ok()){setStatus("AI 推荐失败："+result.error.message);return;}
@@ -132,7 +198,7 @@ OnlineMusicBridge::OnlineMusicBridge(Library *library,PlaybackFacade *facade,Lyr
         setStatus(QString("AI 已结合本地收听偏好推荐 %1 首歌曲").arg(m_songs.size()));
     });
 }
-OnlineMusicBridge::~OnlineMusicBridge(){m_poll.stop();cancelRecommendation();for(auto *reply:m_requests){reply->disconnect(this);reply->abort();}}
+OnlineMusicBridge::~OnlineMusicBridge(){m_poll.stop();cancelRecommendation();for(auto *reply:(m_requests|m_videoTagRequests)){reply->disconnect(this);reply->abort();}}
 QString OnlineMusicBridge::onlinePath(const QString &file) const {
     const auto folder=QDir(m_library->root()).filePath("Online");QDir().mkpath(folder);return QDir(folder).filePath(file);
 }
@@ -142,20 +208,20 @@ bool OnlineMusicBridge::beginPage(const QString &key){
     if(!snapshot.isEmpty()){
         const bool changedSongs=m_songs!=snapshot.value("songs").toList()||m_currentPlaylist!=snapshot.value("playlist").toMap();
         m_songs=snapshot.value("songs").toList();m_playlists=snapshot.value("playlists").toList();m_searchResults=snapshot.value("searchResults").toList();m_currentPlaylist=snapshot.value("playlist").toMap();m_status=snapshot.value("status").toString();
-        for(const auto &v:m_songs){const auto row=v.toMap();m_catalog.insert(row.value("id").toLongLong(),row);}if(changedSongs||key.startsWith("playlist:"))emit songsChanged();emit this->changed();
+        for(const auto &v:m_songs){const auto row=v.toMap();m_catalog.insert(row.value("id").toString(),row);}if(changedSongs||key.startsWith("playlist:"))emit songsChanged();emit this->changed();
     }
     if(action==OnlinePageCache::Cached){trimCatalog();++m_listRevision;return true;}return action==OnlinePageCache::Pending;
 }
 void OnlineMusicBridge::showPage(const QString &kind,const QString &argument,bool refresh){
     m_forcePage=refresh;
-    if(kind=="featured")recommendedPlaylists();else if(kind=="mine")loadPlaylists();else if(kind=="daily")dailyRecommendations();else if(kind=="ai")recommend();else if(kind=="search")search(argument);else if(kind=="search-artists")search(argument,1);else if(kind=="search-albums")search(argument,2);else if(kind=="search-playlists")search(argument,3);else if(kind=="artist"||kind=="album")openCollection(kind,argument);else if(kind=="playlist")openPlaylist(argument);m_forcePage=false;
+    if(kind=="featured")recommendedPlaylists();else if(kind=="mine")loadPlaylists();else if(kind=="daily")dailyRecommendations();else if(kind=="ai")recommend();else if(kind=="search")search(argument);else if(kind=="search-artists")search(argument,1);else if(kind=="search-albums")search(argument,2);else if(kind=="search-playlists")search(argument,3);else if(kind=="search-videos")search(argument,4);else if(kind=="artist"||kind=="album")openCollection(kind,argument);else if(kind=="playlist")openPlaylist(argument);m_forcePage=false;
 }
 void OnlineMusicBridge::traceLogin(const QString &message) const {
     if(!qEnvironmentVariableIsSet("RELAXER_NETEASE_LOGIN_TRACE"))return;
     QFile file(onlinePath("login-trace.txt"));if(file.open(QIODevice::WriteOnly|QIODevice::Append))
         file.write((QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)+" "+message+"\n").toUtf8());
 }
-QNetworkReply *OnlineMusicBridge::post(const QString &path,const QJsonObject &data,std::function<void(const QJsonObject &)> done){
+QNetworkReply *OnlineMusicBridge::post(const QString &path,const QJsonObject &data,std::function<void(const QJsonObject &)> done,bool background){
     const bool desktopLogin=path.startsWith("/api/login/qrcode/")||path=="/api/song/enhance/download/url/v1";
     QNetworkRequest request(QUrl(desktopLogin?"https://interfacepc.music.163.com/eapi/"+path.mid(5):"https://music.163.com"+path));request.setTransferTimeout(15000);request.setAttribute(QNetworkRequest::Http2AllowedAttribute,false);
     request.setRawHeader("User-Agent","Mozilla/5.0");request.setRawHeader("Referer","https://music.163.com/");
@@ -181,19 +247,22 @@ QNetworkReply *OnlineMusicBridge::post(const QString &path,const QJsonObject &da
         form=desktopLoginForm(path,data,header);
         if(form.isEmpty()){setStatus("网易云登录请求生成失败，请重试");done({});return nullptr;}
     }
-    auto *reply=m_transport->post(request,form);m_requests.insert(reply);emit changed();
-    connect(reply,&QNetworkReply::finished,this,[this,reply,path,done=std::move(done)]{
-        m_requests.remove(reply);const auto object=QJsonDocument::fromJson(reply->readAll()).object();const bool ok=reply->error()==QNetworkReply::NoError;
+    auto *reply=m_transport->post(request,form);
+    (background?m_videoTagRequests:m_requests).insert(reply);
+    if(!background)emit changed();
+    connect(reply,&QNetworkReply::finished,this,[this,reply,path,done=std::move(done),background]{
+        (background?m_videoTagRequests:m_requests).remove(reply);const auto object=QJsonDocument::fromJson(reply->readAll()).object();const bool ok=reply->error()==QNetworkReply::NoError;
         if(path.contains("/login/qrcode/")||path=="/api/w/nuser/account/get")
             traceLogin(QString("response %1 http=%2 network=%3 code=%4 session=%5").arg(path).arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()).arg(int(reply->error())).arg(object.value("code").toInt()).arg(m_cookies->hasSession()));
-        reply->deleteLater();emit changed();if(!ok||object.isEmpty()){setStatus("网易云连接失败，请稍后重试");done({});return;}
+        reply->deleteLater();if(!background)emit changed();
+        if(!ok||object.isEmpty()){if(!background)setStatus("网易云连接失败，请稍后重试");done({});return;}
         done(object);
     });
     return reply;
 }
 void OnlineMusicBridge::activate(){
     if(m_activated)return;m_activated=true;restoreSession();
-    QFile cache(QDir(DiskCache::online(m_library)).filePath("recommendations.json"));if(!cache.exists())cache.setFileName(onlinePath("recommendations.json"));if(cache.open(QIODevice::ReadOnly)){m_songs=QJsonDocument::fromJson(cache.readAll()).array().toVariantList();for(auto &v:m_songs){auto row=v.toMap();const auto cover=row.value("cover").toString();row["cover"]=artworkUrl(cover,1024);row["thumbnail"]=artworkUrl(cover,128);v=row;m_catalog.insert(row.value("id").toLongLong(),row);}emit songsChanged();}
+    QFile cache(QDir(DiskCache::online(m_library)).filePath("recommendations.json"));if(!cache.exists())cache.setFileName(onlinePath("recommendations.json"));if(cache.open(QIODevice::ReadOnly)){m_songs=QJsonDocument::fromJson(cache.readAll()).array().toVariantList();for(auto &v:m_songs){auto row=v.toMap();const auto cover=row.value("cover").toString();row["cover"]=artworkUrl(cover,1024);row["thumbnail"]=artworkUrl(cover,128);v=row;m_catalog.insert(row.value("id").toString(),row);}emit songsChanged();}
     if(m_cookies->hasSession())refreshAccount();
 }
 void OnlineMusicBridge::saveSession(){
@@ -256,25 +325,31 @@ QVariantMap OnlineMusicBridge::song(const QJsonObject &object) const {
             {"thumbnail",artworkUrl(album.value("picUrl").toString(),128)},
             {"duration",value.value(value.contains("dt")?"dt":"duration").toVariant()},{"reason",QString()}};
 }
-void OnlineMusicBridge::setSongs(const QJsonArray &songs){
-    QVariantList next;QSet<QString> ids;for(const auto &value:songs){auto row=song(value.toObject());const auto id=row.value("id").toString();
-        if(id.isEmpty()||ids.contains(id))continue;ids.insert(id);m_catalog.insert(id.toLongLong(),row);next.append(row);}
+void OnlineMusicBridge::setSongs(const QJsonArray &songs,bool video){
+    QVariantList next;QSet<QString> ids;for(const auto &value:songs){const auto item=value.toObject();auto row=video?videoSong(item):song(item);const auto id=row.value("id").toString();
+        if(id.isEmpty()||ids.contains(id))continue;ids.insert(id);m_catalog.insert(id,row);next.append(row);}
     if(next==m_songs)return;m_songs=next;emit songsChanged();
 }
 void OnlineMusicBridge::search(const QString &query,int category){
-    if(category<0||category>3||query.trimmed().isEmpty()||beginPage("search:"+QString::number(category)+":"+query.trimmed()))return;
+    if(category<0||category>4||query.trimmed().isEmpty()||beginPage("search:"+QString::number(category)+":"+query.trimmed()))return;
     if(query.trimmed().isEmpty())return;m_currentPlaylist.clear();cancelRecommendation();const auto revision=++m_listRevision;setStatus("正在搜索网易云…");
     m_searchResults.clear();emit changed();
-    const int types[]{1,100,10,1000};
-    post("/api/search/get/web",{{"s",query.trimmed()},{"type",types[category]},{"limit",50},{"offset",0}},[this,revision,category](const QJsonObject &object){
+    const int types[]{1,100,10,1000,1014};
+    const auto path=category==4?"/api/cloudsearch/pc":"/api/search/get/web";
+    post(path,{{"s",query.trimmed()},{"type",types[category]},{"limit",50},{"offset",0}},[this,revision,category](const QJsonObject &object){
         if(revision!=m_listRevision)return;if(object.value("code").toInt()!=200)return;
+        if(category==4){
+            setSongs(object.value("result").toObject().value("videos").toArray(),true);
+            setStatus(QString("找到 %1 个视频").arg(m_songs.size()));return;
+        }
         if(category>0){
             const QString keys[]{"","artists","albums","playlists"},kinds[]{"","artist","album","playlist"};
             for(const auto &value:object.value("result").toObject().value(keys[category]).toArray()){
                 const auto item=value.toObject();const auto id=stringId(item.value("id"));
                 const auto cover=item.value(category==3?"coverImgUrl":"picUrl").toString();
                 const QVariantMap row{{"id",id},{"name",item.value("name").toString()},{"cover",artworkUrl(cover,400)},
-                    {"count",item.value(category==3?"trackCount":"musicSize").toInt()},{"provider","netease"},{"kind",kinds[category]}};
+                    {"count",item.value(category==3?"trackCount":"musicSize").toInt()},{"provider","netease"},{"kind",kinds[category]},
+                    {"videoPlaylist",category==3&&item.value("specialType").toInt()==200}};
                 if(id.isEmpty())continue;m_searchResults.append(row);m_collections.insert(kinds[category]+":"+id,row);
             }
             setStatus(QString("找到 %1 个%2").arg(m_searchResults.size()).arg(category==1?"歌手":category==2?"专辑":"歌单"));return;
@@ -318,9 +393,9 @@ void OnlineMusicBridge::dailyRecommendations(){
 void OnlineMusicBridge::loadPlaylists(){
     if(!m_loggedIn){setStatus("请先登录网易云账号");return;}
     if(beginPage("mine"))return;cancelRecommendation();const auto revision=++m_listRevision;m_currentPlaylist.clear();setSongs({});
-    post("/api/user/playlist",{{"uid",m_userId},{"limit",100},{"offset",0}},[this,revision](const QJsonObject &object){
+    post("/api/user/playlist",{{"uid",m_userId},{"limit",100},{"offset",0},{"includeVideo",true}},[this,revision](const QJsonObject &object){
         if(revision!=m_listRevision)return;
-        m_playlists.clear();for(const auto &value:object.value("playlist").toArray()){const auto p=value.toObject();m_playlists.append(QVariantMap{{"id",stringId(p.value("id"))},{"name",p.value("name").toString()},{"cover",artworkUrl(p.value("coverImgUrl").toString(),300)},{"count",p.value("trackCount").toInt()},{"provider","netease"}});}
+        m_playlists.clear();for(const auto &value:object.value("playlist").toArray()){const auto p=value.toObject();m_playlists.append(QVariantMap{{"id",stringId(p.value("id"))},{"name",p.value("name").toString()},{"cover",artworkUrl(p.value("coverImgUrl").toString(),300)},{"count",p.value("trackCount").toInt()},{"provider","netease"},{"videoPlaylist",p.value("specialType").toInt()==200}});}
         setStatus(QString("读取到 %1 个网易云歌单").arg(m_playlists.size()));
     });
 }
@@ -331,12 +406,33 @@ void OnlineMusicBridge::recommendedPlaylists(){
         if(revision!=m_listRevision)return;m_playlists.clear();for(const auto &value:object.value("result").toArray()){const auto p=value.toObject();m_playlists.append(QVariantMap{{"id",stringId(p.value("id"))},{"name",p.value("name").toString()},{"cover",artworkUrl(p.value("picUrl").toString(),300)},{"count",p.value("trackCount").toInt()},{"provider","netease"}});}setStatus(m_playlists.isEmpty()?"暂未取得推荐歌单，请重试":"网易云推荐歌单");
     });
 }
-void OnlineMusicBridge::downloadSong(const QString &id){auto row=m_catalog.value(id.toLongLong());row["provider"]="netease";if(!row.value("id").toString().isEmpty())resolveDownload(row,m_quality);}
+void OnlineMusicBridge::downloadSong(const QString &id){auto row=m_catalog.value(id);row["provider"]="netease";if(!row.value("id").toString().isEmpty())resolveDownload(row,m_quality);}
 void OnlineMusicBridge::resolveDownload(const QVariantMap &song,const QString &quality){
-    post("/api/song/enhance/download/url/v1",{{"id",song.value("id").toString()},{"level",quality},{"immerseType","c51"}},[this,row=song](const QJsonObject &object)mutable{
+    activate();
+    if(neteaseVideoTrackId(song.value("id").toString())){
+        resolveVideoDownload(song,videoQualities().contains(quality)?quality:m_videoQuality);
+        return;
+    }
+    auto request=song;
+    if(!request.contains("_requestedDownloadQuality"))request["_requestedDownloadQuality"]=quality;
+    post("/api/song/enhance/download/url/v1",{{"id",song.value("id").toString()},{"level",quality},{"immerseType","c51"}},[this,row=std::move(request),quality](const QJsonObject &object)mutable{
         const auto data=object.value("data").toObject();const QUrl url(data.value("url").toString());
-        if(url.isEmpty()||data.value("freeTrialInfo").isObject()){const QString error=object.isEmpty()?"网易云连接失败，请稍后重试":"当前网易云账号未取得这首歌的完整下载权限";if(!row.contains("_downloadTask"))setStatus(error);emit downloadFailed(row,error);return;}
-        row["provider"]="netease";row["key"]="netease:"+row.value("id").toString();auto type=data.value("type").toString();if(type.isEmpty())type="mp3";emit downloadReady(row,url,type);
+        const auto lower=lowerOnlineQuality(quality);
+        if(url.host().isEmpty()||(url.scheme()!="https"&&url.scheme()!="http")||data.value("freeTrialInfo").isObject()){
+            const auto code=object.value("code").toInt();
+            const bool temporary=object.isEmpty()||code==429||(code>=500&&code<600);
+            if(!temporary&&!lower.isEmpty()){resolveDownload(row,lower);return;}
+            const QString error=temporary?"网易云连接失败，请稍后重试":"当前网易云账号未取得这首歌的完整下载权限";
+            if(!row.contains("_downloadTask"))setStatus(error);
+            emit downloadFailed(row,error);return;
+        }
+        row["provider"]="netease";row["key"]="netease:"+row.value("id").toString();
+        auto type=data.value("type").toString();
+        if(type.isEmpty())type="mp3";
+        row["_downloadQuality"]=quality;
+        row["_downloadCheckDuration"]=true;
+        row["_downloadLossless"]=quality=="lossless"||quality=="hires";
+        emit downloadReady(row,url,type);
     });
 }
 struct OnlineMusicBridge::PlaylistLoad {
@@ -349,7 +445,19 @@ void OnlineMusicBridge::openPlaylist(const QString &id){
         if(revision!=m_listRevision)return;
         if(object.value("code").toInt()==404||playlistReportedMissing(object)){setStatus("网易云歌单已不存在");emit playlistMissing(id);return;}
         if(object.value("code").toInt()!=200){setStatus("网易云歌单读取失败，请稍后重试");return;}
-        const auto playlist=object.value("playlist").toObject();auto load=std::make_shared<PlaylistLoad>();load->revision=revision;load->expected=playlist.value("trackCount").toInt();
+        const auto playlist=object.value("playlist").toObject();
+        if(playlist.value("specialType").toInt()==200){
+            const auto count=qMax(playlist.value("trackCount").toInteger(),qint64(playlist.value("videoIds").toArray().size()));
+            if(count>playlist.value("videos").toArray().size()){
+                post("/api/v6/playlist/detail",{{"id",id},{"n",100000},{"s",0}},[this,revision,playlist](const QJsonObject &full){
+                    if(revision!=m_listRevision)return;
+                    const auto details=full.value("playlist").toObject();
+                    finishVideoPlaylist(revision,details.value("videos").toArray().size()>playlist.value("videos").toArray().size()?details:playlist);
+                });
+            }else finishVideoPlaylist(revision,playlist);
+            return;
+        }
+        auto load=std::make_shared<PlaylistLoad>();load->revision=revision;load->expected=playlist.value("trackCount").toInt();
         m_currentPlaylist={{"id",stringId(playlist.value("id"))},{"provider","netease"},{"name",playlist.value("name").toString()},{"cover",artworkUrl(playlist.value("coverImgUrl").toString(),300)},{"count",load->expected}};
         QSet<QString> seen;
         for(const auto &value:playlist.value("trackIds").toArray()){
@@ -362,6 +470,19 @@ void OnlineMusicBridge::openPlaylist(const QString &id){
         }
         fetchPlaylistBatch(load);
     });
+}
+void OnlineMusicBridge::finishVideoPlaylist(quint64 revision,const QJsonObject &playlist){
+    if(revision!=m_listRevision)return;
+    const auto entries=playlist.value("videos").toArray();
+    const auto count=qMax(playlist.value("trackCount").toInteger(),
+                         qint64(qMax(entries.size(),playlist.value("videoIds").toArray().size())));
+    m_currentPlaylist={{"id",stringId(playlist.value("id"))},{"provider","netease"},
+        {"name",playlist.value("name").toString()},{"cover",artworkUrl(playlist.value("coverImgUrl").toString(),300)},
+        {"count",count},{"videoPlaylist",true}};
+    setSongs(entries,true);
+    auto message=QString("视频歌单 · %1 个视频").arg(m_songs.size());
+    if(count>m_songs.size())message+=QString(" · %1 个视频暂不可读取").arg(count-m_songs.size());
+    setStatus(message);
 }
 void OnlineMusicBridge::fetchPlaylistBatch(const std::shared_ptr<PlaylistLoad> &load){
     if(load->revision!=m_listRevision)return;QJsonArray batch;
@@ -389,28 +510,43 @@ void OnlineMusicBridge::finishPlaylist(const std::shared_ptr<PlaylistLoad> &load
 void OnlineMusicBridge::setQuality(const QString &quality){
     if(quality==m_quality||!QStringList{"standard","exhigh","lossless","hires"}.contains(quality))return;if(!m_library->setSetting("online.quality",quality))setStatus("音质设置未能保存，请重试");
 }
-void OnlineMusicBridge::playSong(const QString &id){
-    if(id.toLongLong()<=0)return;
-    if(!m_catalog.contains(id.toLongLong())){
+QStringList OnlineMusicBridge::videoQualities() const {return neteaseVideoQualities();}
+bool OnlineMusicBridge::currentVideo() const {
+    return m_facade->onlineActive()&&isNeteaseVideoTrack(m_facade->current());
+}
+QString OnlineMusicBridge::actualVideoQuality() const {
+    return currentVideo()?m_facade->current().onlineMetadata.value("videoQuality").toString():QString();
+}
+void OnlineMusicBridge::setVideoQuality(const QString &quality){
+    if(quality==m_videoQuality||!videoQualities().contains(quality))return;
+    if(!m_library->setSetting("netease.videoQuality",quality)){setStatus("视频画质设置未能保存");return;}
+    m_videoQuality=quality;
+    emit videoQualityChanged();
+    if(currentVideo())m_facade->refreshOnlineSource();
+}
+void OnlineMusicBridge::playSong(const QString &id,bool keepPlaying){
+    if(!m_catalog.contains(id)){
+        if(id.toLongLong()<=0)return;
         const auto revision=++m_listRevision;
         post("/api/v3/song/detail",{{"c",QString("[{\"id\":%1}]").arg(id.toLongLong())}},[this,id,revision](const QJsonObject &object){
             if(revision!=m_listRevision)return;const auto list=object.value("songs").toArray();
             if(list.isEmpty()){setStatus("未找到这首网易云歌曲");return;}setSongs(list);playSong(id);
         });return;
     }
-    QStringList ids;for(const auto &value:m_songs)ids.append(value.toMap().value("id").toString());playSongs(ids,id);
+    QStringList ids;for(const auto &value:m_songs)ids.append(value.toMap().value("id").toString());playSongs(ids,id,keepPlaying);
 }
 QVector<Track> OnlineMusicBridge::tracksFor(const QStringList &ids){
     QVector<Track> tracks;
-    for(const auto &id:ids){const auto row=m_catalog.value(id.toLongLong());if(row.isEmpty())continue;Track track;track.id=TrackBase+row.value("id").toLongLong();track.title=row.value("title").toString();track.artist=row.value("artist").toString();track.requiresSubscription=row.value("requiresSubscription").toBool();track.album=row.value("album").toString();track.duration=row.value("duration").toLongLong();track.hash="netease:"+row.value("id").toString();track.onlineMetadata=QJsonObject::fromVariantMap(row);
-        const auto cover=row.value("cover").toString();m_artwork->prepare(track,QUrl(artworkUrl(cover,128)),QUrl(artworkUrl(cover,1024)),QDir(DiskCache::online(m_library)).filePath(QString("cover-%1.png").arg(row.value("id").toString())));if(!m_currentPlaylist.value("id").toString().isEmpty())track.onlineMetadata["queueOrigin"]=QJsonObject{{"provider","netease"},{"kind",m_currentPlaylist.value("kind","playlist").toString()},{"id",m_currentPlaylist.value("id").toString()},{"name",m_currentPlaylist.value("name").toString()}};tracks.append(track);}
+    for(const auto &id:ids){const auto row=m_catalog.value(id);if(row.isEmpty())continue;Track track;
+        track.id=row.value("video").toBool()?neteaseVideoTrackId(id):TrackBase+id.toLongLong();track.title=row.value("title").toString();track.artist=row.value("artist").toString();track.requiresSubscription=row.value("requiresSubscription").toBool();track.album=row.value("album").toString();track.duration=row.value("duration").toLongLong();track.hash="netease:"+row.value("id").toString();track.onlineMetadata=QJsonObject::fromVariantMap(row);
+        const auto cover=row.value("cover").toString();m_artwork->prepare(track,QUrl(artworkUrl(cover,128)),QUrl(artworkUrl(cover,1024)),QDir(DiskCache::online(m_library)).filePath(QString("cover-%1.png").arg(row.value("video").toBool()?QString::number(track.id):id)));if(!m_currentPlaylist.value("id").toString().isEmpty())track.onlineMetadata["queueOrigin"]=QJsonObject{{"provider","netease"},{"kind",m_currentPlaylist.value("kind","playlist").toString()},{"id",m_currentPlaylist.value("id").toString()},{"name",m_currentPlaylist.value("name").toString()}};tracks.append(track);}
     return tracks;
 }
-void OnlineMusicBridge::playSongs(const QStringList &ids,const QString &start){
+void OnlineMusicBridge::playSongs(const QStringList &ids,const QString &start,bool keepPlaying){
     const auto tracks=tracksFor(ids);if(tracks.isEmpty())return;
     qint64 first=tracks.first().id;
-    for(const auto &track:tracks)if(track.hash.endsWith(":"+start)||track.id==TrackBase+start.toLongLong())first=track.id;
-    m_facade->playOnline(tracks,first);
+    for(const auto &track:tracks)if(track.hash=="netease:"+start||QString::number(track.id)==start)first=track.id;
+    m_facade->playOnline(tracks,first,keepPlaying);
 }
 bool OnlineMusicBridge::batchSongs(const QStringList &ids,const QString &action){
     const bool ok=m_facade->batchOnline(tracksFor(ids),action);
@@ -419,24 +555,236 @@ bool OnlineMusicBridge::batchSongs(const QStringList &ids,const QString &action)
 }
 
 void OnlineMusicBridge::requestSource(qint64 internalId){
+    const auto track=m_facade->track(internalId);
+    if(isNeteaseVideoTrack(track)){
+        activate();
+        const auto revision=++m_playRevision;
+        setStatus("正在获取网易云视频地址…");
+        requestVideoSource(internalId,revision,track.hash.mid(8),m_videoQuality,{});
+        return;
+    }
     if(internalId<TrackBase||internalId>=TrackBase*2)return;activate();
-    const auto revision=++m_playRevision;const auto id=QString::number(internalId-TrackBase);setStatus("正在获取网易云播放地址…");
-    post("/api/song/enhance/player/url/v1",{{"ids","["+id+"]"},{"level",m_quality},{"encodeType","flac"}},[this,internalId,revision](const QJsonObject &object){
-        if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=internalId)return;
-        const auto data=object.value("data").toArray();const auto entry=data.isEmpty()?QJsonObject():data.first().toObject();const QUrl url(entry.value("url").toString());
-        if(url.isEmpty()){
-            const auto code=object.value("code").toInt();const bool temporary=object.isEmpty()||code==429||code>=500||(code==200&&data.isEmpty());
-            const QString message=temporary?QStringLiteral("网易云音源暂时连接失败，请稍后重试"):QStringLiteral("当前账号暂不能播放这首歌，请检查登录状态或歌曲权限");
-            setStatus(message);m_facade->failOnlineSource(internalId,message,temporary);return;
+    const auto revision=++m_playRevision;
+    setStatus("正在获取网易云播放地址…");
+    requestPlaybackQuality(internalId,revision,m_quality);
+}
+void OnlineMusicBridge::requestVideoResource(const QString &key,const QString &quality,
+                                                std::function<void(const VideoResource &)> done){
+    const auto resolution=quality.toInt();
+    const auto kind=key.section(':',0,0);
+    const auto remoteId=key.section(':',1);
+    QString path;
+    QJsonObject parameters;
+    if(kind=="mv"){
+        path="/api/song/enhance/play/mv/url";
+        parameters={{"id",remoteId},{"r",resolution}};
+    }else if(kind=="mlog"){
+        path="/api/mlog/detail/v1";
+        parameters={{"id",remoteId},{"type",1},{"resolution",resolution}};
+    }else{
+        path="/api/cloudvideo/playurl";
+        parameters={{"ids",QString::fromUtf8(QJsonDocument(QJsonArray{remoteId}).toJson(QJsonDocument::Compact))},
+                    {"resolution",resolution}};
+    }
+    post(path,parameters,[done=std::move(done),remoteId,kind,quality,resolution](const QJsonObject &response){
+        const auto code=response.value("code").toInt();
+        const auto data=response.value("data").toObject();
+        QJsonObject media;
+        if(kind=="mv")media=data;
+        else if(kind=="mlog")media=data.value("resource").toObject().value("content").toObject()
+            .value("video").toObject().value("urlInfo").toObject();
+        else for(const auto &entry:response.value("urls").toArray()){
+            const auto video=entry.toObject();
+            if(stringId(video.value("id")).compare(remoteId,Qt::CaseInsensitive)==0){media=video;break;}
         }
-        const bool trial=entry.value("freeTrialInfo").isObject();setStatus(trial?"当前账号获得的是试听片段":"正在播放 · 网易云音乐");
-        m_facade->setOnlineSource(internalId,url);loadExtras(internalId);
+        const QUrl url(media.value("url").toString());
+        const auto actual=media.value("r").toVariant().toInt();
+        VideoResource resource;
+        const bool valid=code==200&&media.value("code").toInt(200)==200&&actual<=resolution&&
+            (url.scheme()=="https"||url.scheme()=="http")&&!url.host().isEmpty()&&url.userInfo().isEmpty();
+        if(valid)resource.url=url;
+        if(actual>0&&valid)resource.resolution=QString::number(actual);
+        resource.next=lowerNeteaseVideoQuality(quality);
+        if(valid&&actual>0){
+            while(!resource.next.isEmpty()&&resource.next.toInt()>=actual)
+                resource.next=lowerNeteaseVideoQuality(resource.next);
+        }
+        resource.temporary=response.isEmpty()||code==429||(code>=500&&code<600);
+        resource.preview=media.value("isPreview").toVariant().toBool()||media.value("isTrial").toVariant().toBool()||
+            media.value("freeTrialInfo").isObject();
+        done(resource);
     });
 }
-void OnlineMusicBridge::loadExtras(qint64 internalId){
+void OnlineMusicBridge::requestVideoSource(qint64 id,quint64 revision,const QString &key,const QString &quality,
+                                            const VideoResource &preview){
+    requestVideoResource(key,quality,[this,id,revision,key,preview](const VideoResource &media){
+        if(revision!=m_playRevision||!currentVideo()||m_facade->current().id!=id)return;
+        const auto available=preview.url.isEmpty()&&media.preview?media:preview;
+        if(media.url.isEmpty()||media.preview){
+            if(!media.temporary&&!media.next.isEmpty()){requestVideoSource(id,revision,key,media.next,available);return;}
+            if(!available.url.isEmpty()){playVideoResource(id,available);return;}
+            const QString message=media.temporary?"网易云视频连接失败，请稍后重试":"当前账号未取得可播放的网易云视频地址";
+            setStatus(message);m_facade->failOnlineSource(id,message,media.temporary,true);
+            return;
+        }
+        std::function<void()> fallback;
+        if(!media.next.isEmpty())fallback=[this,id,revision,key,next=media.next,available]{
+            requestVideoSource(id,revision,key,next,available);
+        };
+        else if(!available.url.isEmpty())fallback=[this,id,available]{playVideoResource(id,available);};
+        playVideoResource(id,media,std::move(fallback));
+    });
+}
+void OnlineMusicBridge::playVideoResource(qint64 id,const VideoResource &resource,std::function<void()> fallback){
+    m_facade->setOnlineQualityFallback(id,std::move(fallback));
+    m_facade->setOnlinePreview(id,resource.preview?std::optional<OnlinePreview>(OnlinePreview{}):std::nullopt);
+    auto track=m_facade->current();
+    track.onlineMetadata["videoQuality"]=resource.resolution;
+    m_facade->updateOnlineTrack(track);
+    m_facade->setOnlineCombinedVideoSource(id,{resource.url},{{"Referer","https://music.163.com/"}});
+    setStatus(resource.preview?"正在试听 · 网易云视频":"正在播放 · 网易云视频");
+}
+void OnlineMusicBridge::enrichVideoTags(const QVariantMap &row){
+    const auto key=row.value("id").toString();
+    if(!neteaseVideoTrackId(key)||(!row.value("artist").toString().isEmpty()&&!row.value("album").toString().isEmpty())
+        ||m_requestedVideoTags.contains(key)||m_videoTagQueue.size()>=32)return;
+    if(m_requestedVideoTags.size()>=1024)m_requestedVideoTags.clear();
+    m_requestedVideoTags.insert(key);
+    m_videoTagQueue.append(row);
+    if(!m_enrichingVideoTags)QTimer::singleShot(0,this,&OnlineMusicBridge::fetchNextVideoTags);
+}
+void OnlineMusicBridge::fetchNextVideoTags(){
+    if(m_enrichingVideoTags||m_videoTagQueue.isEmpty())return;
+    activate();
+    m_enrichingVideoTags=true;
+    const auto row=m_videoTagQueue.takeFirst();
+    const auto key=row.value("id").toString();
+    const auto kind=key.section(':',0,0);
+    const auto remoteId=key.section(':',1);
+    const auto finish=[this,key](const QString &artist,const QString &album){
+        storeVideoTags(key,artist,album);
+        m_enrichingVideoTags=false;
+        fetchNextVideoTags();
+    };
+    const auto path=kind=="mv"?"/api/v1/mv/detail":kind=="mlog"?"/api/mlog/detail/v1":"/api/cloudvideo/v1/video/detail";
+    QJsonObject args{{"id",remoteId}};
+    if(kind=="mlog")args["type"]=1;
+    post(path,args,[this,row,kind,remoteId,finish](const QJsonObject &response){
+        if(response.value("code").toInt()!=200){finish({},{});return;}
+        const auto data=response.value("data").toObject();
+        const auto resource=data.value("resource").toObject();
+        const auto item=kind=="mlog"?resource.value("content").toObject():data;
+        const auto artist=firstTag({videoArtist(item),videoArtist(resource),videoArtist(data),
+                                    videoUploader(resource),videoUploader(data),videoUploader(item)});
+        const auto album=associatedAlbum(item);
+        if(!album.isEmpty()||kind!="mv"||!row.value("album").toString().isEmpty()){
+            finish(artist,album);return;
+        }
+        const auto title=firstTag({item.value("name").toString(),row.value("title").toString()});
+        if(title.isEmpty()){finish(artist,{});return;}
+        post("/api/search/get/web",{{"s",title+" "+firstTag({artist,row.value("artist").toString()})},
+            {"type",1},{"limit",20},{"offset",0}},[remoteId,artist,finish](const QJsonObject &result){
+            for(const auto &value:result.value("result").toObject().value("songs").toArray()){
+                const auto song=value.toObject();
+                if(stringId(song.value("mvid"))!=remoteId&&stringId(song.value("mv"))!=remoteId)continue;
+                const auto album=videoAlbum(song);
+                if(!album.isEmpty()){finish(artist,album);return;}
+            }
+            finish(artist,{});
+        },true);
+    },true);
+}
+void OnlineMusicBridge::storeVideoTags(const QString &key,const QString &artist,const QString &album){
+    if(artist.isEmpty()&&album.isEmpty())return;
+    const auto fill=[&](QVariantMap &row){
+        if(row.value("artist").toString().isEmpty()&&!artist.isEmpty())row["artist"]=artist;
+        if(row.value("album").toString().isEmpty()&&!album.isEmpty())row["album"]=album;
+    };
+    if(auto it=m_catalog.find(key);it!=m_catalog.end())fill(it.value());
+    for(auto &value:m_songs){
+        auto row=value.toMap();
+        if(row.value("id").toString()!=key)continue;
+        const auto before=row;
+        fill(row);
+        if(row!=before){value=row;emit songsChanged();}
+        break;
+    }
+    auto track=m_facade->track(neteaseVideoTrackId(key));
+    if(track.id&&isNeteaseVideoTrack(track)){
+        const auto oldArtist=track.artist,oldAlbum=track.album;
+        if(track.artist.isEmpty())track.artist=artist;
+        if(track.album.isEmpty())track.album=album;
+        if(track.artist!=oldArtist||track.album!=oldAlbum)m_facade->updateOnlineTrack(track);
+    }
+    m_library->fillOnlineVideoTags("netease:"+key,artist,album);
+}
+void OnlineMusicBridge::resolveVideoDownload(const QVariantMap &song,const QString &quality){
+    requestVideoResource(song.value("id").toString(),quality,[this,song,quality](const VideoResource &media){
+        if(media.url.isEmpty()||media.preview){
+            if(!media.temporary&&!media.next.isEmpty()){resolveVideoDownload(song,media.next);return;}
+            const QString message=media.temporary?"网易云视频下载地址请求失败，请稍后重试":
+                media.preview?"网易云只提供了试听片段":"当前账号未取得完整的网易云视频下载资源";
+            emit downloadFailed(song,message);return;
+        }
+        auto row=song;
+        row["provider"]="netease";
+        row["_downloadReferer"]=QByteArray("https://music.163.com/");
+        row["_downloadCheckDuration"]=true;
+        row["_downloadQuality"]=media.resolution;
+        row["_nextDownloadVideoQuality"]=media.next;
+        const bool withVideo=row.value("_downloadVideo",m_library->setting("videoDownloadMode",0).toInt()==1).toBool();
+        row["_downloadVideo"]=withVideo;
+        emit downloadReady(row,media.url,withVideo?"mp4":"m4a");
+    });
+}
+void OnlineMusicBridge::requestPlaybackQuality(qint64 internalId,quint64 revision,const QString &quality,
+                                               const std::optional<PreviewSource> &preview){
+    const auto id=QString::number(internalId-TrackBase);
+    const auto encode=quality=="lossless"||quality=="hires"?"flac":"mp3";
+    post("/api/song/enhance/player/url/v1",{{"ids","["+id+"]"},{"level",quality},{"encodeType",encode}},[this,internalId,revision,quality,preview](const QJsonObject &object){
+        if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=internalId)return;
+        const auto data=object.value("data").toArray();const auto entry=data.isEmpty()?QJsonObject():data.first().toObject();const QUrl url(entry.value("url").toString());
+        const auto lower=lowerOnlineQuality(quality);
+        const bool valid=!url.host().isEmpty()&&(url.scheme()=="https"||url.scheme()=="http");
+        const auto trialInfo=entry.value("freeTrialInfo");
+        const bool trial=valid&&trialInfo.isObject();
+        auto available=preview;
+        if(trial&&!available){
+            const auto seconds=trialInfo.toObject().value("start").toDouble();
+            available=PreviewSource{url,{qRound64(seconds*1000),0}};
+        }
+        if(!valid||trial){
+            const auto code=object.value("code").toInt();const bool temporary=object.isEmpty()||code==429||(code>=500&&code<600);
+            if(!temporary&&!lower.isEmpty()){requestPlaybackQuality(internalId,revision,lower,available);return;}
+            if(available){playPreview(internalId,*available);return;}
+            const QString message=temporary?QStringLiteral("网易云音源暂时连接失败，请稍后重试"):QStringLiteral("当前账号暂不能播放这首歌，请检查登录状态或歌曲权限");
+            setStatus(message);m_facade->failOnlineSource(internalId,message,temporary,true);return;
+        }
+        std::function<void()> fallback;
+        if(!lower.isEmpty())fallback=[this,internalId,revision,lower,available]{requestPlaybackQuality(internalId,revision,lower,available);};
+        else if(available)fallback=[this,internalId,available]{playPreview(internalId,*available);};
+        m_facade->setOnlineQualityFallback(internalId,std::move(fallback));
+        m_facade->setOnlinePreview(internalId,std::nullopt);
+        setStatus("正在播放 · 网易云音乐");
+        m_facade->setOnlineSource(internalId,url);
+    });
+}
+void OnlineMusicBridge::playPreview(qint64 id,const PreviewSource &source){
+    m_facade->setOnlineQualityFallback(id,{});
+    m_facade->setOnlinePreview(id,source.timing);
+    setStatus("正在试听 · 网易云音乐");
+    m_facade->setOnlineSource(id,source.url);
+}
+void OnlineMusicBridge::requestLyrics(qint64 internalId){
+    if(internalId<TrackBase||internalId>=TrackBase*2||!m_facade->current().hash.startsWith("netease:"))return;
+    const auto request=m_lyrics->beginOnlineLyrics(internalId);
+    if(!request)return;
+    activate();
     const auto id=internalId-TrackBase;
-    post("/api/song/lyric",{{"id",QString::number(id)},{"lv",-1},{"tv",-1}},[this,internalId](const QJsonObject &object){
-        m_lyrics->setOnlineLyrics(internalId,object.value("lrc").toObject().value("lyric").toString().toUtf8()+"\n"+object.value("tlyric").toObject().value("lyric").toString().toUtf8());
+    post("/api/song/lyric",{{"id",QString::number(id)},{"lv",-1},{"tv",-1}},[this,internalId,request](const QJsonObject &object){
+        const auto original=object.value("lrc").toObject().value("lyric").toString();
+        const auto translation=object.value("tlyric").toObject().value("lyric").toString();
+        m_lyrics->finishOnlineLyrics(internalId,request,(original+"\n"+translation).toUtf8(),object.value("code").toInt()==200);
     });
 }
 void OnlineMusicBridge::toggleFavorite(qint64 internalId){
@@ -466,7 +814,7 @@ void OnlineMusicBridge::rankWithAi(){
     m_aiRevision=m_listRevision;m_aiTask=m_ai->requests()->complete(config.providerId,request);setStatus("AI 正在结合本地收听记录挑选歌曲…");
 }
 void OnlineMusicBridge::trimCatalog(){
-    QSet<qint64> songs;for(const auto &v:m_songs)songs.insert(v.toMap().value("id").toLongLong());
+    QSet<QString> songs;for(const auto &v:m_songs)songs.insert(v.toMap().value("id").toString());
     trimCatalogMap(m_catalog,songs);
     QSet<QString> collections;
     for(const auto &v:m_searchResults){const auto row=v.toMap();const auto key=row.value("kind").toString()+":"+row.value("id").toString();m_collections.insert(key,row);collections.insert(key);}

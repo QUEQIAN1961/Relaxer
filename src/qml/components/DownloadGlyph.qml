@@ -47,9 +47,10 @@ Item {
     }
     Item {
         anchors.centerIn:parent;width:24;height:24;scale:Math.min(glyph.width,glyph.height)/24;clip:true
-        // Keep the arrow clipped and antialiased. GeometryRenderer recreates its nodes
-        // when the window releases graphics resources; CurveRenderer leaves idle paths blank.
-        layer.enabled:true;layer.smooth:true;layer.samples:4
+        // The software scene graph shifts and crops this scaled, multisampled layer.
+        // Render the clipped shapes directly on that backend.
+        layer.enabled:GraphicsInfo.api!==GraphicsInfo.Software
+        layer.smooth:true;layer.samples:4
         layer.textureSize:Qt.size(Math.ceil(glyph.width*Screen.devicePixelRatio),Math.ceil(glyph.height*Screen.devicePixelRatio))
         Shape {
             anchors.fill:parent;preferredRendererType:Shape.GeometryRenderer

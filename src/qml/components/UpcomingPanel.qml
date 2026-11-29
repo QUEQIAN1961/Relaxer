@@ -21,7 +21,7 @@ Item {
     property string contextKey:"0"
     property int contextEpoch:0
     property int selectionAnchor:-1
-    readonly property bool menuOpen:rowMenu.visible||editMenu.visible
+    readonly property bool menuOpen:rowMenu.visible
     readonly property var selectableTrackKeys:{const revision=contextEpoch;return upcomingModel.selectableKeys()}
     readonly property bool allSelected:selectableTrackKeys.length>0&&selectedKeys.length===selectableTrackKeys.length
     // One progress value keeps toolbar, row insets and popup geometry in step.
@@ -40,8 +40,8 @@ Item {
     function finishSelection(){resetEditing();forceActiveFocus()}
     function selectAll(){selectedKeys=allSelected?[]:upcomingModel.selectableKeys();forceActiveFocus()}
     function dismissPanel(){resetEditing();if(popupPresentation)dismissRequested();else panelExpanded=false}
-    function handleEscape(){if(menuOpen){rowMenu.dismiss();editMenu.dismiss()}else if(selectionMode)finishSelection();else dismissPanel()}
-    function resetEditing(){selectionMode=false;selectedKeys=[];selectionAnchor=-1;rowMenu.dismiss();editMenu.dismiss()}
+    function handleEscape(){if(menuOpen){rowMenu.dismiss()}else if(selectionMode)finishSelection();else dismissPanel()}
+    function resetEditing(){selectionMode=false;selectedKeys=[];selectionAnchor=-1;rowMenu.dismiss()}
     function toggleSelection(key,index,modifiers){
         if(key===playbackBridge.trackId)return
         let next=selectedKeys.slice(),allowed=upcomingModel.selectableKeys()
@@ -110,10 +110,6 @@ Item {
         RoundMenuItem{objectName:"upcomingLocate";text:"定位到来源歌单";onTriggered:if(upcomingModel.locateTrack(panel.contextKey))panel.dismissPanel()}
         RoundMenuItem{objectName:"upcomingSelectMany";text:panel.selectionMode?(panel.selectedKeys.indexOf(panel.contextKey)>=0?"取消选择":"选择此歌曲"):"多选歌曲";enabled:panel.contextKey!==playbackBridge.trackId;onTriggered:{if(!panel.selectionMode)panel.beginSelection(panel.contextKey);else panel.toggleSelection(panel.contextKey,-1,Qt.NoModifier)}}
         RoundMenuItem{objectName:"upcomingRemove";text:"移出下一首列表";destructive:true;enabled:panel.contextKey!==playbackBridge.trackId;onTriggered:upcomingModel.removeTracks([panel.contextKey])}
-    }
-    RoundMenu {
-        id:editMenu;objectName:"upcomingEditMenu";popupType:Popup.Item;margins:panel.detachedMenus?4:8
-        RoundMenuItem{objectName:"upcomingBeginSelection";text:"多选歌曲";onTriggered:panel.beginSelection("")}
         RoundMenuItem{objectName:"upcomingClear";text:"清空下一首列表";destructive:true;enabled:upcomingModel.count>0;onTriggered:upcomingModel.clearPending()}
     }
     component QueueActionGlass:GlassSurface {
@@ -151,7 +147,7 @@ Item {
     }
     MouseArea {
         objectName:"queueInputBarrier";anchors.fill:parent;enabled:panel.panelExpanded||panel.expandedPlayer
-        acceptedButtons:Qt.AllButtons
+        acceptedButtons:Qt.AllButtons;hoverEnabled:true
         onWheel:wheel=>{wheel.accepted=true}
     }
     Rectangle {
@@ -172,8 +168,11 @@ Item {
         width: parent.width; height: panel.headerHeight
         Rectangle {
             x:0; y: 1
-            width: parent.width - arrow.width - (editButton.visible?editButton.width:0); height: parent.height - 2; radius: 7
-            color: headerMouse.containsMouse ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.08) : "transparent"
+            width: headerButton.width; height: parent.height - 2; radius: 7
+            color: headerButton.down ? Theme.pressed
+                : headerButton.hovered ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.08) : "transparent"
+            border.width: headerButton.activeFocus ? 1 : 0
+            border.color: Theme.accent
         }
         UiText { fontRegion: "next";
             objectName:"nextQueueHeading";visible:!panel.inlinePreview;x:12
@@ -205,19 +204,32 @@ Item {
             visible:false
             text:" — "+upcomingModel.firstArtist; textFormat: Text.PlainText; color: Theme.secondary; basePixelSize: 15; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter;horizontalAlignment:Text.AlignRight
         }
-        MouseArea {
-            id: headerMouse
-            enabled:!panel.panelExpanded&&upcomingModel.count>0
-            x:0
-            width: parent.width - arrow.width - (editButton.visible?editButton.width:0); height: parent.height; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-            onClicked: if (upcomingModel.count) panel.activate(0)
+        AbstractButton {
+            id: headerButton
+            objectName: "upcomingHeaderButton"
+            enabled: !panel.selectionMode && upcomingModel.count > 0
+            width: Math.max(0, editButton.visible ? editButton.x : arrow.x)
+            height: parent.height
+            hoverEnabled: true
+            focusPolicy: Qt.TabFocus
+            Accessible.name: panel.panelExpanded ? "收起下一首列表" : "播放下一首 " + upcomingModel.firstTitle
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
+            HintBubble {
+                objectName: "upcomingHeaderHint"
+                visible: headerButton.hovered && headerButton.enabled
+                text: panel.panelExpanded ? "收起下一首列表" : "播放下一首"
+            }
+            onClicked: {
+                if (panel.panelExpanded) panel.dismissPanel()
+                else panel.activate(0)
+            }
         }
         IconButton {
             id:editButton;objectName:"upcomingEditButton";visible:panel.panelExpanded&&upcomingModel.count>0
             x:arrow.x-width;width:52;height:parent.height;padding:5;text:panel.selectionMode?"完成编辑":"编辑下一首列表";showTooltip:true
             contentItem:UiText{text:panel.selectionMode?"完成":"编辑";basePixelSize:12;color:panel.selectionMode?Theme.accent:Theme.text;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
             background:QueueActionGlass{anchors.fill:parent;anchors.margins:2;highlighted:editButton.hovered;pressed:editButton.down;focused:editButton.activeFocus}
-            onClicked:if(panel.selectionMode)panel.finishSelection();else editMenu.popup(editButton,editButton.width-editMenu.width,editButton.height)
+            onClicked:if(panel.selectionMode)panel.finishSelection();else panel.beginSelection("")
         }
         IconButton {
             id:arrow;objectName:"upcomingToggle";x:parent.width-width

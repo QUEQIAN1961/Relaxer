@@ -51,6 +51,7 @@ class UpcomingModel final : public QAbstractListModel {
     void locateRequested(const QString &trackKey);
     void operationFailed(const QString &message);
     void countChanged();
+    void pendingCleared();
     void firstChanged();
     void aboutToActivate(int row, const QString &trackKey, const QUrl &coverUrl);
   private:

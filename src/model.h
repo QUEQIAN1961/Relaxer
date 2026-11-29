@@ -39,11 +39,22 @@ inline qint64 stableAdditionalTrackId(const QString &key) {
 inline qint64 bilibiliTrackId(const QString &bvid) {
     return 5000000000000LL+trackIdentityHash48(bvid);
 }
+inline qint64 neteaseVideoTrackId(const QString &key) {
+    const auto type=key.section(':',0,0);
+    const auto id=key.section(':',1);
+    if(id.isEmpty()||id.size()>128||id.contains(':'))return 0;
+    if(type=="mv"?id.toLongLong()<=0:type!="video"&&type!="mlog")return 0;
+    return (4LL<<48)|trackIdentityHash48(key);
+}
+inline bool isNeteaseVideoTrack(const Track &track) {
+    return track.hash.startsWith("netease:mv:")||track.hash.startsWith("netease:video:")||
+        track.hash.startsWith("netease:mlog:");
+}
 inline bool isVideoFile(const QString &path){
     const auto suffix=path.section('.',-1).toLower();
     return QStringList{"mp4","mkv","webm","mov","m4v","avi","mpeg","mpg","ts","m2ts","wmv"}.contains(suffix);
 }
-inline bool isVideoTrack(const Track &track){return track.hash.startsWith("bilibili:")||isVideoFile(track.file);}
+inline bool isVideoTrack(const Track &track){return track.hash.startsWith("bilibili:")||isNeteaseVideoTrack(track)||isVideoFile(track.file);}
 struct Playlist {
     qint64 id = 0;
     QString name, cover;

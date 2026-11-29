@@ -32,7 +32,7 @@ class LibraryBridge final : public QObject {
     Q_INVOKABLE bool setPlaylistMarker(const QString &id, const QString &marker);
     Q_INVOKABLE bool setPlaylistOrder(const QStringList &ids);
     Q_INVOKABLE bool openPlaylist(const QString &id);
-    Q_INVOKABLE void play(const QString &id);
+    Q_INVOKABLE void play(const QString &id,bool keepPlaying=false);
     Q_INVOKABLE void playAll();
     Q_INVOKABLE void shuffleAll();
     Q_INVOKABLE bool enqueueNext(const QStringList &keys);
@@ -66,6 +66,7 @@ class LibraryBridge final : public QObject {
                                        const QVariantList &songs,const QVariantMap &origin);
     Q_INVOKABLE bool createPlaylistWithDiscoveryTracks(const QString &name,const QString &provider,
                                                       const QVariantList &songs,const QVariantMap &origin);
+    Q_INVOKABLE QVariantMap neteaseVideoEntry(const QString &key) const;
     Q_INVOKABLE QString trackSourceLabel(const QString &key) const;
     Q_INVOKABLE bool hasOnlineSelection(const QStringList &keys) const;
     Q_INVOKABLE bool removeTracksFromPlaylist(const QStringList &tracks);
@@ -79,7 +80,7 @@ class LibraryBridge final : public QObject {
   signals:
     void cloudPlaylistRequested(const QString &provider,const QString &id);
     void cloudPlaylistPinned(const QString &provider,const QString &id);
-    void cloudPlayRequested(const QString &provider,const QStringList &ids,const QString &start);
+    void cloudPlayRequested(const QString &provider,const QStringList &ids,const QString &start,bool keepPlaying);
     void playlistChanged();
     void playlistMarkersChanged();
     void errorChanged();

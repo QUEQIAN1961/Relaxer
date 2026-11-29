@@ -9,6 +9,7 @@ Item {
     id: page
     objectName: "localPage"
     property Item backdropSource:page
+    signal expandPlayingRequested()
     signal lyricsRequested(var keys, bool missingOnly)
     signal importRequested(var anchor)
     signal bulkChanged(bool active, var keys)
@@ -48,6 +49,10 @@ Item {
     readonly property bool scrollPlaylistHeader:page.isPlaylist&&!settingsBridge.values.playlistHeaderAnimation
     readonly property var cloudSource:({qq:qqMusic,netease:onlineMusic,qishui:sodaMusic,kugou:kugouMusic,bilibili:bilibili})[details.provider]||onlineMusic
     function cloudSong(key){if(!isCloud)return ({});const id=String(Number(key)-(details.provider==="qq"?2000000000000:1000000000000));for(const value of cloudSource.songs)if(String(value.internalId||"")===String(key)||String(value.id)===id)return value;return ({})}
+    function downloadableSong(key){
+        const saved=libraryBridge.neteaseVideoEntry(key)
+        return saved.id?saved:cloudSong(key)
+    }
     readonly property string shownPlaylist: libraryBridge.playlistId
     onShownPlaylistChanged: { playlistHeader.collapsed=page.scrollPlaylistHeader;optionsExpanded=false;search.close();if(trackList)trackList.scrollToStart() }
     onScrollPlaylistHeaderChanged:{playlistHeader.collapsed=page.scrollPlaylistHeader;Qt.callLater(trackList.scrollToStart)}
@@ -157,10 +162,21 @@ Item {
             id:trackList;objectName:"libraryListContainer"
             Layout.fillWidth:true;Layout.fillHeight:true
             trackModel:libraryModel;selectedKey:libraryModel.selectedId;currentKey:playbackBridge.trackId
-            cloudMode:page.isCloud;playlistMode:page.isPlaylist;allowDownload:page.details.provider!=="bilibili"
+            cloudMode:page.isCloud;playlistMode:page.isPlaylist
+            cloudProvider: page.isCloud ? page.details.provider || "" : ""
+            showCloudSongMarkers: page.isPlaylist && (settingsBridge.values.cloudSongMarkScopes & (page.isCloud ? 2 : 4)) !== 0
+            downloadAllowed:key=>page.isCloud||!!libraryBridge.neteaseVideoEntry(key).id
             scrollingHeader:page.scrollPlaylistHeader?playlistExtras:null
-            downloadState:key=>onlineDownloads.isDownloaded(page.details.provider,page.cloudSong(key))
-            onDownloadRequested:key=>{const song=page.cloudSong(key);if(song.id)page.cloudSource.downloadSong(String(song.id))}
+            downloadState:key=>{
+                const song=page.downloadableSong(key)
+                return !!song.id&&onlineDownloads.isDownloaded(song.provider||page.details.provider,song)
+            }
+            onDownloadRequested:key=>{
+                const song=page.downloadableSong(key)
+                if(!song.id)return
+                const provider=song.provider||page.details.provider
+                onlineDownloads.enqueue(provider,song,provider==="netease"&&song.video?onlineMusic.videoQuality:page.cloudSource.quality)
+            }
             onEndReached:Qt.callLater(function(){if(page.visible&&page.isCloud&&page.details.provider==="bilibili")bilibili.loadMore()})
             statisticsMode:page.isPlaylist
             sourceColumn:page.isFavorites
@@ -170,7 +186,10 @@ Item {
             emptyHeading:page.isCloud?"没有找到歌曲":appBridge.trackCount===0?"音乐，从这里开始":"没有找到歌曲"
             emptyDescription:page.isCloud?"可调整筛选，或稍后重新打开歌单。":"导入你喜欢的音乐，开始慢慢听。"
             onSelected:key=>libraryModel.selectedId=key
-            onPlayRequested:key=>libraryBridge.play(key)
+            onPlayRequested:(key,keepPlaying)=>{
+                libraryBridge.play(key,keepPlaying)
+                if(keepPlaying)page.expandPlayingRequested()
+            }
             onFavoriteRequested:key=>libraryBridge.toggleFavorite(key)
             onLyricsRequested:keys=>page.lyricsRequested(keys,false)
             onBulkChanged:(active,keys)=>page.bulkChanged(active,keys)

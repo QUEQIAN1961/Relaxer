@@ -1,5 +1,6 @@
 #include "continuous-corner.h"
 #include "widgets.h"
+#include "settings-symbol.h"
 #include "artwork-recovery.h"
 #include <QScrollBar>
 #include <QTextLayout>
@@ -154,15 +155,7 @@ QIcon symbol(const QString &name, const QColor &c) {
         p.drawEllipse(QRectF(11, 5, 10, 10));
         p.drawArc(QRectF(5, 17, 22, 18), 0, 180 * 16);
     } else if (name == "settings") {
-        p.drawEllipse(QRectF(9, 9, 14, 14));
-        p.drawEllipse(QRectF(13, 13, 6, 6));
-        for (int i = 0; i < 8; ++i) {
-            p.save();
-            p.translate(16, 16);
-            p.rotate(i * 45);
-            p.drawLine(0, -10, 0, -13);
-            p.restore();
-        }
+        paintSettingsSymbol(p, QRectF(0, 0, 32, 32), c);
     } else if (name == "search") {
         p.drawEllipse(QRectF(6, 5, 15, 15));
         p.drawLine(20, 20, 27, 27);

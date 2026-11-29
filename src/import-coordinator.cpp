@@ -111,10 +111,15 @@ quint64 ImportCoordinator::activeTaskId() const{return d->task?d->task->summary.
 QString ImportCoordinator::lastError() const{return d->error;}
 Importer *ImportCoordinator::createImporter(const ImportRequest &request,const std::shared_ptr<std::atomic_bool> &cancel){
     auto *worker=new Importer(d->library->root(),request.sources);worker->setCancellationToken(cancel);
-    worker->setMaximumWorkers(request.maximumWorkers);return worker;
+    worker->setMaximumWorkers(request.maximumWorkers);
+    worker->setUseManagedSource(request.useManagedSource);
+    worker->setMusicStorage(d->library->musicStorage());
+    return worker;
 }
 ArtworkRepair *ImportCoordinator::createArtworkRepair(const QVector<Track> &tracks,const std::shared_ptr<std::atomic_bool> &cancel){
-    auto *worker=new ArtworkRepair(d->library->root(),tracks);worker->setCancellationToken(cancel);return worker;
+    auto *worker=new ArtworkRepair(d->library->root(),tracks);worker->setCancellationToken(cancel);
+    worker->setCustomMusicDirectories(d->library->musicStorage().customDirectories);
+    return worker;
 }
 quint64 ImportCoordinator::start(const ImportRequest &request){
     if(!ownerThread()){emit requestRejected(QStringLiteral("导入请求必须在服务归属线程发起"));return 0;}

@@ -1,5 +1,6 @@
 #include "library.h"
 #include "artwork-recovery.h"
+#include "kugou-track-metadata.h"
 #include "lyrics-replacement-policy.h"
 #include "lyric-text.h"
 #include "lyrics.h"
@@ -27,7 +28,7 @@ namespace relaxer {
 namespace {
 QVariantList onlineEntryValues(const Track &track) {
     QJsonObject metadata;
-    for(const auto &key:QStringList{"id","mid","mediaMid","songType","albumId","audioId","bvid"})
+    for(const auto &key:QStringList{"id","mid","mediaMid","songType","albumId","audioId","kugouHashes","bvid"})
         if(track.onlineMetadata.contains(key))metadata[key]=track.onlineMetadata.value(key);
     const auto origin=track.onlineMetadata.value("queueOrigin").toObject();
     if(!origin.isEmpty())metadata["queueOrigin"]=QJsonObject{
@@ -76,6 +77,36 @@ void Library::notifyChanged() {
 }
 QString Library::absolute(const QString &r) const {
     return r.isEmpty() ? QString() : QDir(m_root).filePath(r);
+}
+MusicStorage Library::musicStorage() const {
+    const auto saved=setting("library.musicStorage").toObject();
+    auto directory=saved.value("directory").toString();
+    if(directory.isEmpty())directory=absolute("Music");
+    MusicStorage storage{directory,{}};
+    for(const auto &value:saved.value("customDirectories").toArray())
+        if(value.isString())storage.customDirectories.append(value.toString());
+    return storage;
+}
+bool Library::setMusicDirectory(const QString &directory) {
+    const QFileInfo selected(directory);
+    if(!selected.isDir()||!selected.isWritable()){
+        m_error="无法写入所选本地音乐目录";
+        return false;
+    }
+    const auto canonical=selected.canonicalFilePath();
+    if(canonical.isEmpty()){
+        m_error="无法访问所选本地音乐目录";
+        return false;
+    }
+    auto storage=musicStorage();
+    const auto defaultDirectory=QFileInfo(absolute("Music")).canonicalFilePath();
+    if(!sameMusicPath(canonical,defaultDirectory)&&
+        std::none_of(storage.customDirectories.cbegin(),storage.customDirectories.cend(),
+            [&](const auto &path){return sameMusicPath(path,canonical);}))
+        storage.customDirectories.append(canonical);
+    const auto active=sameMusicPath(canonical,defaultDirectory)?QString{}:canonical;
+    return setSetting("library.musicStorage",QJsonObject{{"directory",active},
+        {"customDirectories",QJsonArray::fromStringList(storage.customDirectories)}});
 }
 bool Library::exec(const QString &s, const QVariantList &a) const {
     QSqlQuery q(m_db);
@@ -163,7 +194,7 @@ bool Library::open(QString *error) {
         (!playlistColumns.contains("remote_id")&&!exec("ALTER TABLE playlists ADD COLUMN remote_id TEXT NOT NULL DEFAULT ''")) ||
         (!playlistColumns.contains("remote_count")&&!exec("ALTER TABLE playlists ADD COLUMN remote_count INTEGER NOT NULL DEFAULT 0")) ||
         !exec("CREATE UNIQUE INDEX IF NOT EXISTS cloud_playlist_source ON playlists(provider,remote_id) WHERE provider<>''") ||
-        !exec("CREATE TABLE IF NOT EXISTS online_tracks(id INTEGER PRIMARY KEY,provider_key TEXT UNIQUE NOT NULL,title TEXT,artist TEXT,album TEXT,duration INTEGER DEFAULT 0,plays INTEGER DEFAULT 0,heard INTEGER DEFAULT 0)") ||
+        !exec("CREATE TABLE IF NOT EXISTS online_tracks(id INTEGER PRIMARY KEY,provider_key TEXT UNIQUE NOT NULL,title TEXT,artist TEXT,album TEXT,duration INTEGER DEFAULT 0,plays INTEGER DEFAULT 0,heard INTEGER DEFAULT 0,replay TEXT NOT NULL DEFAULT '')") ||
         !exec("CREATE TABLE IF NOT EXISTS playlist_online_entries("
               "playlist INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,"
               "track INTEGER NOT NULL,provider_key TEXT NOT NULL,position INTEGER NOT NULL,"
@@ -176,8 +207,16 @@ bool Library::open(QString *error) {
               "subscription INTEGER NOT NULL,metadata TEXT NOT NULL,added TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)") ||
         !exec("CREATE TABLE IF NOT EXISTS favorite_download_links("
               "provider_key TEXT NOT NULL PRIMARY KEY,track INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE)") ||
-        !exec("CREATE TABLE IF NOT EXISTS online_sessions(id INTEGER PRIMARY KEY,track INTEGER REFERENCES online_tracks(id) ON DELETE CASCADE,heard INTEGER DEFAULT 0,duration INTEGER DEFAULT 0,sought INTEGER DEFAULT 0,counted INTEGER DEFAULT 0,finished INTEGER DEFAULT 0,updated TEXT DEFAULT CURRENT_TIMESTAMP)") ||
-        !m_db.commit()) {
+        !exec("CREATE TABLE IF NOT EXISTS online_sessions(id INTEGER PRIMARY KEY,track INTEGER REFERENCES online_tracks(id) ON DELETE CASCADE,heard INTEGER DEFAULT 0,duration INTEGER DEFAULT 0,sought INTEGER DEFAULT 0,counted INTEGER DEFAULT 0,finished INTEGER DEFAULT 0,updated TEXT DEFAULT CURRENT_TIMESTAMP)")) {
+        m_db.rollback();
+        if (error) *error = m_error;
+        return false;
+    }
+    bool hasReplay = false;
+    if (columns.exec("PRAGMA table_info(online_tracks)"))
+        while (columns.next()) hasReplay |= columns.value(1).toString() == "replay";
+    columns.finish();
+    if ((!hasReplay && !exec("ALTER TABLE online_tracks ADD COLUMN replay TEXT NOT NULL DEFAULT ''")) || !m_db.commit()) {
         if (m_error.isEmpty()) m_error = m_db.lastError().text();
         m_db.rollback();
         if (error) *error = m_error;
@@ -278,6 +317,8 @@ QVector<Track> Library::playlistEntries(qint64 playlist) const {
         auto track=fromQuery(query);
         track.requiresSubscription=query.value(15).toBool();
         track.onlineMetadata=QJsonDocument::fromJson(query.value(16).toByteArray()).object();
+        if(track.hash.startsWith("kugou:")&&!track.onlineMetadata.contains("kugouHashes"))
+            splitKugouFileName(track.title,track.artist,true);
         result.append(std::move(track));
     }
     emit querySucceeded("playlistEntries");
@@ -399,6 +440,85 @@ QVector<Track> Library::recent() const {
         r.push_back(fromQuery(q));
     emit querySucceeded("recent");
     return r;
+}
+QVector<Track> Library::profileTracks(bool recent) const {
+    const QString local =
+        "SELECT t.id AS id,t.hash,t.file,t.title,t.artist,t.album,t.cover,t.lyrics,t.duration,t.plays,t.heard,"
+        "t.favorite,t.cover_origin,t.added,";
+    const QString online =
+        "SELECT t.id,t.provider_key,'',t.title,t.artist,t.album,'','',t.duration,t.plays,t.heard,0,'','',";
+    const QString played = " WHERE t.heard > 0 OR t.plays > 0";
+    const auto sql = recent
+        ? local + "s.latest AS recentAt,'' AS replay,s.sessionId AS sessionOrder FROM tracks t JOIN "
+                  "(SELECT track,MAX(updated) AS latest,MAX(id) AS sessionId FROM sessions WHERE heard>0 GROUP BY track) s ON s.track=t.id "
+          "UNION ALL " + online + "s.latest,t.replay,s.sessionId FROM online_tracks t JOIN "
+                  "(SELECT track,MAX(updated) AS latest,MAX(id) AS sessionId FROM online_sessions WHERE heard>0 GROUP BY track) s ON s.track=t.id"
+          + played + " ORDER BY recentAt DESC,sessionOrder DESC,id DESC"
+        : local + "'' AS recentAt,'' AS replay FROM tracks t UNION ALL " +
+          online + "'',t.replay FROM online_tracks t" + played + " ORDER BY plays DESC,added DESC,id DESC";
+    QSqlQuery query(m_db);
+    if (!query.exec(sql)) {
+        m_error = query.lastError().text();
+        emit queryFailed("profileTracks", m_error);
+        return {};
+    }
+
+    const auto applyReplay = [](Track &track, const QJsonObject &replay) {
+        track.id = replay.value("trackId").toString().toLongLong();
+        if (track.id <= 0) { track.id = 0; return; }
+        track.cover = replay.value("cover").toString();
+        track.onlineMetadata = replay.value("metadata").toObject();
+        track.requiresSubscription = replay.value("subscription").toBool();
+        if (track.hash.startsWith("qqmusic:") && !track.onlineMetadata.contains("mid"))
+            track.onlineMetadata["mid"] = track.hash.mid(8);
+        if (track.hash.startsWith("kugou:") && !track.onlineMetadata.contains("kugouHashes"))
+            splitKugouFileName(track.title, track.artist, true);
+    };
+    QVector<Track> result;
+    QHash<QString, qsizetype> legacy;
+    int playable = 0;
+    while (query.next()) {
+        auto track = fromQuery(query);
+        if (isOnlineTrack(track)) {
+            const auto replay = QJsonDocument::fromJson(query.value(15).toByteArray()).object();
+            applyReplay(track, replay);
+            if (!track.id) legacy.insert(track.hash, result.size());
+        }
+        if (track.id) ++playable;
+        result.append(std::move(track));
+        if (recent && playable >= 200) break;
+    }
+    query.finish();
+    if (!legacy.isEmpty() && query.exec("SELECT payload FROM playback_history ORDER BY id DESC")) {
+        // Older listening statistics predate stored replay identifiers. Recover
+        // the most recent playable snapshot per provider key from existing history.
+        while (!legacy.isEmpty() && query.next()) {
+            const auto replay = QJsonDocument::fromJson(query.value(0).toByteArray()).object();
+            const auto index = legacy.find(replay.value("hash").toString());
+            if (index == legacy.end()) continue;
+            auto &track = result[*index];
+            applyReplay(track, replay);
+            if (track.id) legacy.erase(index);
+        }
+    }
+    query.finish();
+    if (!legacy.isEmpty() && query.exec(
+        "SELECT provider_key,track,cover,subscription,metadata FROM online_favorites UNION ALL "
+        "SELECT provider_key,track,cover,subscription,metadata FROM playlist_online_entries")) {
+        while (!legacy.isEmpty() && query.next()) {
+            const auto index = legacy.find(query.value(0).toString());
+            if (index == legacy.end()) continue;
+            auto &track = result[*index];
+            applyReplay(track, {{"trackId", query.value(1).toString()}, {"cover", query.value(2).toString()},
+                                {"subscription", query.value(3).toBool()},
+                                {"metadata", QJsonDocument::fromJson(query.value(4).toByteArray()).object()}});
+            if (track.id) legacy.erase(index);
+        }
+    }
+    result.removeIf([](const Track &track) { return !track.id; });
+    if (recent && result.size() > 200) result.resize(200);
+    emit querySucceeded("profileTracks");
+    return result;
 }
 qint64 Library::insert(const Track &t) {return insertImportedTrack(t,nullptr);}
 qint64 Library::insertImportedTrack(const Track &t,bool *added) {
@@ -572,6 +692,23 @@ bool Library::finishPlaylistEdit(bool success) {
     if(success)m_error=m_db.lastError().text();
     m_db.rollback();
     return false;
+}
+bool Library::fillOnlineVideoTags(const QString &key,const QString &artist,const QString &album){
+    if(artist.isEmpty()&&album.isEmpty())return true;
+    if(!m_db.transaction()){m_error=m_db.lastError().text();return false;}
+    bool changed=false;
+    for(const auto &table:{"playlist_online_entries","online_favorites","online_tracks"}){
+        QSqlQuery query(m_db);
+        query.prepare(QString("UPDATE %1 SET artist=CASE WHEN COALESCE(artist,'')='' AND ?<>'' THEN ? ELSE artist END, "
+            "album=CASE WHEN COALESCE(album,'')='' AND ?<>'' THEN ? ELSE album END WHERE provider_key=? "
+            "AND ((COALESCE(artist,'')='' AND ?<>'') OR (COALESCE(album,'')='' AND ?<>''))").arg(table));
+        for(const auto &value:{artist,artist,album,album,key,artist,album})query.addBindValue(value);
+        if(!query.exec()){m_error=query.lastError().text();m_db.rollback();return false;}
+        changed|=query.numRowsAffected()>0;
+    }
+    if(!m_db.commit()){m_error=m_db.lastError().text();m_db.rollback();return false;}
+    if(changed)notifyChanged();
+    return true;
 }
 bool Library::addPlaylistEntries(qint64 p,const QVector<Track> &entries) {
     if(!writablePlaylist(p))return false;
@@ -762,28 +899,36 @@ bool Library::favorites(const QVector<qint64> &ids,bool value){
 bool Library::removeManaged(const QVector<qint64> &ids){
     m_error.clear();if(ids.isEmpty())return true;
     const QSet<qint64> selected(ids.begin(),ids.end());
-    const QString root=QFileInfo(m_root).canonicalFilePath();const QString music=QFileInfo(absolute("Music")).canonicalFilePath();
+    const auto directories=musicStorage().customDirectories;
+    const auto fileKey=[](QString path){
+        path=QDir::cleanPath(QDir::fromNativeSeparators(path));
 #ifdef Q_OS_WIN
-    const auto sensitivity=Qt::CaseInsensitive;
-#else
-    const auto sensitivity=Qt::CaseSensitive;
+        path=path.toCaseFolded();
 #endif
-    if(root.isEmpty()||music.isEmpty()||!music.startsWith(root+"/",sensitivity)){m_error="音乐管理目录无效，未删除文件";return false;}
-    QStringList files;
-    for(auto id:selected){const auto t=track(id);if(!t.id){m_error="歌曲记录不存在";return false;}
-        QString relative=t.file;relative.replace(QChar(92),QChar('/'));
-        if(QDir::isAbsolutePath(relative)||!relative.startsWith("Music/")||QDir::cleanPath(relative)!=relative){m_error="歌曲不在软件音乐管理目录中，未删除文件";return false;}
-        const QFileInfo info(absolute(relative));
-        if(info.exists()){
-            if(info.isSymLink()||!info.isFile()||!info.canonicalFilePath().startsWith(music+"/",sensitivity)){m_error="歌曲文件不在软件音乐管理目录中，未删除文件";return false;}
-            QSqlQuery refs(m_db);refs.prepare("SELECT id FROM tracks WHERE file=?");refs.addBindValue(t.file);if(!refs.exec()){m_error=refs.lastError().text();return false;}bool shared=false;while(refs.next())if(!selected.contains(refs.value(0).toLongLong()))shared=true;
-            if(!shared&&!files.contains(info.absoluteFilePath()))files<<info.absoluteFilePath();
+        return path;
+    };
+    QHash<QString,QString> files;
+    for(auto id:selected){
+        const auto t=track(id);
+        if(!t.id){m_error="歌曲记录不存在";return false;}
+        if(!isManagedMusicFile(m_root,t.file,directories,true)){
+            m_error="歌曲文件不在播放器管理的音乐目录中，未删除文件";
+            return false;
         }
+        const QFileInfo info(absolute(QDir::fromNativeSeparators(t.file)));
+        if(info.exists())files.insert(fileKey(info.absoluteFilePath()),info.absoluteFilePath());
+    }
+    if(!files.isEmpty()){
+        QSqlQuery refs(m_db);
+        if(!refs.exec("SELECT id,file FROM tracks")){m_error=refs.lastError().text();return false;}
+        while(!files.isEmpty()&&refs.next())
+            if(!selected.contains(refs.value(0).toLongLong()))files.remove(fileKey(absolute(refs.value(1).toString())));
+        if(refs.lastError().isValid()){m_error=refs.lastError().text();return false;}
     }
     if(!m_db.transaction())return false;
     QVector<QPair<QString,QString>> staged;
     auto undo=[&]{for(auto it=staged.rbegin();it!=staged.rend();++it)QFile::rename(it->second,it->first);m_db.rollback();};
-    for(const auto &file:files){const QString staging=QFileInfo(file).absolutePath()+"/.relaxer-delete-"+QUuid::createUuid().toString(QUuid::WithoutBraces)+"-"+QFileInfo(file).fileName();
+    for(const auto &file:files){const QString staging=QFileInfo(file).absolutePath()+"/.relaxer-delete-"+QUuid::createUuid().toString(QUuid::WithoutBraces);
         if(!QFile::rename(file,staging)){m_error="无法删除音乐副本，文件可能正在被其他程序使用";undo();return false;}staged<<qMakePair(file,staging);
     }
     for(auto id:selected)if(!exec("DELETE FROM tracks WHERE id=?",{id})||!exec("DELETE FROM settings WHERE key=?",{QString("lyrics.translationJudgment.v1.%1").arg(id)})){undo();return false;}
@@ -912,7 +1057,8 @@ bool Library::applyArtworkRepair(const ArtworkResult &result) {
     const auto previousOrigin=track(result.id).coverOrigin;
     // No source/invalid image is never permission to discard a valid old cover.
     if(result.outcome!=ArtworkOutcome::Recovered||!(result.origin=="embedded"||(isVideoFile(track(result.id).file)&&(result.origin=="video-frame"||result.origin=="sidecar")))||!result.error.isEmpty()||
-       decodeRecoveredArtwork(result.png).isNull()||!managedArtworkSource(m_root,track(result.id))) {
+       decodeRecoveredArtwork(result.png).isNull()||
+       !isManagedMusicFile(m_root,track(result.id).file,musicStorage().customDirectories)) {
         m_error="没有可安全提交的内嵌封面";return false;
     }
     // Keep the same guarded source open from the final streaming digest through
@@ -1066,11 +1212,30 @@ QVector<Track> Library::onlineTracks() const {
 Track Library::onlineTrack(const QString &key) const {
     Track track;QSqlQuery query(m_db);query.prepare("SELECT plays,heard FROM online_tracks WHERE provider_key=?");query.addBindValue(key);if(query.exec()&&query.next()){track.plays=query.value(0).toLongLong();track.heard=query.value(1).toLongLong();}return track;
 }
+static QJsonObject playbackReplay(const Track &track) {
+    QJsonObject metadata;
+    for (const auto *key : {"id", "mid", "mediaMid", "songType", "albumId", "audioId",
+                            "kugouHashes", "bvid", "cid", "page", "videoTitle", "provider"})
+        if (track.onlineMetadata.contains(key)) metadata[key] = track.onlineMetadata.value(key);
+    return {{"trackId", QString::number(track.id)}, {"hash", track.hash}, {"cover", track.cover},
+            {"metadata", metadata}, {"subscription", track.requiresSubscription}};
+}
 Session Library::startOnlineSession(const Track &track){
     if(track.hash.isEmpty())return {};
-    if(!exec("INSERT INTO online_tracks(provider_key,title,artist,album,duration) VALUES(?,?,?,?,?) ON CONFLICT(provider_key) DO UPDATE SET title=excluded.title,artist=excluded.artist,album=excluded.album,duration=excluded.duration",{track.hash,track.title,track.artist,track.album,track.duration}))return {};
-    QSqlQuery query(m_db);query.prepare("SELECT id FROM online_tracks WHERE provider_key=?");query.addBindValue(track.hash);if(!query.exec()||!query.next())return {};const auto id=query.value(0).toLongLong();query.finish();
-    if(!exec("INSERT INTO online_sessions(track,duration) VALUES(?,?)",{id,track.duration}))return {};query.exec("SELECT last_insert_rowid()");query.next();return {query.value(0).toLongLong(),id,0,track.duration,false,false};
+    const auto replay = QString::fromUtf8(QJsonDocument(playbackReplay(track)).toJson(QJsonDocument::Compact));
+    if (!exec("INSERT INTO online_tracks(provider_key,title,artist,album,duration,replay) VALUES(?,?,?,?,?,?) "
+              "ON CONFLICT(provider_key) DO UPDATE SET title=excluded.title,artist=excluded.artist,"
+              "album=excluded.album,duration=excluded.duration,replay=CASE WHEN ? THEN excluded.replay ELSE online_tracks.replay END",
+              {track.hash,track.title,track.artist,track.album,track.duration,replay,track.id>0})) return {};
+    QSqlQuery query(m_db);
+    query.prepare("SELECT id FROM online_tracks WHERE provider_key=?");
+    query.addBindValue(track.hash);
+    if (!query.exec() || !query.next()) return {};
+    const auto id = query.value(0).toLongLong();
+    query.finish();
+    if (!exec("INSERT INTO online_sessions(track,duration) VALUES(?,?)", {id, track.duration}) ||
+        !query.exec("SELECT last_insert_rowid()") || !query.next()) return {};
+    return {query.value(0).toLongLong(), id, 0, track.duration, false, false};
 }
 bool Library::saveOnlineSession(Session &session,qint64 delta,int threshold,bool finished){
     if(!session.id)return false;threshold=qBound(70,threshold,100);delta=qMax<qint64>(0,delta);
@@ -1082,7 +1247,7 @@ bool Library::saveOnlineSession(Session &session,qint64 delta,int threshold,bool
     const bool counted=!sought&&session.duration>0&&(heard>=(session.duration*threshold+99)/100||(finished&&threshold==100&&heard>=session.duration-250));
     if(!finished&&!delta&&session.duration==stored.duration&&sought==stored.sought&&counted==previous){session.heard=heard;session.sought=sought;session.counted=counted;m_onlineSessionCache.insert(session.id,new Session(session));return true;}
     if(!m_db.transaction())return false;
-    if(!exec("UPDATE online_sessions SET heard=?,duration=?,sought=?,counted=?,finished=?,updated=CURRENT_TIMESTAMP WHERE id=?",{heard,session.duration,sought,counted,finished,session.id})||!exec("UPDATE online_tracks SET heard=heard+?,plays=MAX(0,plays+?) WHERE id=?",{delta,int(counted)-int(previous),session.track})||!m_db.commit()){m_db.rollback();return false;}
+    if(!exec("UPDATE online_sessions SET heard=?,duration=?,sought=?,counted=?,finished=?,updated=STRFTIME('%Y-%m-%d %H:%M:%f','now') WHERE id=?",{heard,session.duration,sought,counted,finished,session.id})||!exec("UPDATE online_tracks SET heard=heard+?,plays=MAX(0,plays+?) WHERE id=?",{delta,int(counted)-int(previous),session.track})||!m_db.commit()){m_db.rollback();return false;}
     session.heard=heard;session.sought=sought;session.counted=counted;m_onlineSessionCache.insert(session.id,new Session(session));if(delta||counted!=previous){m_totalsValid=false;emit statsChanged();}return true;
 }
 bool Library::saveSession(Session &s, qint64 delta, int threshold, bool finished) {
@@ -1105,7 +1270,7 @@ bool Library::saveSession(Session &s, qint64 delta, int threshold, bool finished
     if (!m_db.transaction())
         return false;
     if (!exec("UPDATE sessions SET "
-              "heard=?,duration=?,sought=?,counted=?,finished=?,updated=CURRENT_TIMESTAMP WHERE id=?",
+              "heard=?,duration=?,sought=?,counted=?,finished=?,updated=STRFTIME('%Y-%m-%d %H:%M:%f','now') WHERE id=?",
               {s.heard, s.duration, s.sought, counted, finished, s.id}) ||
         !exec("UPDATE tracks SET heard=heard+?,plays=MAX(0,plays+?) WHERE id=?", {delta, change, s.track})) {
         m_db.rollback();
@@ -1124,9 +1289,14 @@ bool Library::recordPlaybackHistory(const Track &track){
     const QStringList prefixes{"netease:","qqmusic:","qishui:","kugou:","bilibili:"};
     const QStringList platforms{QStringLiteral("网易云音乐"),QStringLiteral("QQ 音乐"),QStringLiteral("汽水音乐"),QStringLiteral("酷狗音乐"),QStringLiteral("哔哩哔哩")};
     for(int i=0;i<prefixes.size();++i)if(track.hash.startsWith(prefixes[i])){source=QStringLiteral("云端 · ")+platforms[i];break;}
-    QJsonObject metadata;
-    for(const auto &key:QStringList{"id","mid","mediaMid","songType","albumId","audioId","bvid","cid","page","videoTitle","provider"})if(track.onlineMetadata.contains(key))metadata[key]=track.onlineMetadata.value(key);
-    const QJsonObject row{{"trackId",QString::number(track.id)},{"hash",track.hash},{"title",track.title},{"artist",track.artist},{"album",track.album},{"cover",track.cover},{"duration",double(track.duration)},{"source",source},{"cloud",source!=QStringLiteral("本地")},{"video",isVideoTrack(track)},{"metadata",metadata}};
+    auto row = playbackReplay(track);
+    row["title"] = track.title;
+    row["artist"] = track.artist;
+    row["album"] = track.album;
+    row["duration"] = double(track.duration);
+    row["source"] = source;
+    row["cloud"] = source != QStringLiteral("本地");
+    row["video"] = isVideoTrack(track);
     if(!exec("INSERT INTO playback_history(payload,ended) VALUES(?,?)",{QString::fromUtf8(QJsonDocument(row).toJson(QJsonDocument::Compact)),QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}))return false;
     emit playbackHistoryChanged();return true;
 }
@@ -1137,6 +1307,11 @@ QVariantList Library::playbackHistory(const QString &text,int offset,const QStri
     const auto needle=text.trimmed();
     while(query.next()){
         auto row=QJsonDocument::fromJson(query.value(1).toString().toUtf8()).object().toVariantMap();const auto ended=QDateTime::fromString(query.value(2).toString(),Qt::ISODateWithMs).toLocalTime();
+        if(row.value("hash").toString().startsWith("kugou:")&&!row.value("metadata").toMap().contains("kugouHashes")){
+            auto title=row.value("title").toString(),artist=row.value("artist").toString();
+            splitKugouFileName(title,artist,true);
+            row["title"]=title;row["artist"]=artist;
+        }
         row["endedAt"]=ended.toString("yyyy-MM-dd HH:mm");row["historyId"]=query.value(0).toString();row["endedUtc"]=query.value(2).toString();
         row["platform"]=row.value("source").toString().remove(QStringLiteral("云端 · "));
         const auto cover=row.value("cover").toString();row["coverUrl"]=cover.isEmpty()?QString():QUrl(cover).scheme().startsWith("http")?cover:QUrl::fromLocalFile(absolute(cover)).toString();

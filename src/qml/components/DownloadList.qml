@@ -27,6 +27,9 @@ Popup {
                 id:entry;required property var model;width:list.width;height:68
                 readonly property string taskState:model.state
                 readonly property bool pending:["queued","resolving","downloading","converting"].indexOf(taskState)>=0
+                readonly property string importText: model.importState === "imported" ? "已导入本地"
+                    : model.importState === "importing" ? "正在导入本地…" : model.importState === "pending" ? "等待导入本地"
+                    : model.importState === "failed" ? "导入失败" : ""
                 objectName:"downloadTask-"+model.taskId
                 RowLayout {
                     anchors.fill:parent;anchors.margins:6;spacing:10
@@ -36,7 +39,22 @@ Popup {
                         UiText {Layout.fillWidth:true;text:entry.model.title;textFormat:Text.PlainText;basePixelSize:13;elide:Text.ElideRight}
                         UiText {
                             objectName:"downloadBytes-"+entry.model.taskId;Layout.fillWidth:true;basePixelSize:11;color:Theme.secondary;elide:Text.ElideRight;textFormat:Text.PlainText
-                            text:entry.taskState==="queued"?"等待下载":entry.taskState==="resolving"?"正在获取资源…":entry.taskState==="converting"?"正在保存音频…":entry.taskState==="cancelled"?"已取消":entry.taskState==="failed"?entry.model.error:popup.byteText(entry.model.received)+"/"+(entry.model.total>0?popup.byteText(entry.model.total):"—")
+                            text: {
+                                switch (entry.taskState) {
+                                case "queued": return "等待下载"
+                                case "resolving": return "正在获取资源…"
+                                case "converting": return "正在处理文件…"
+                                case "cancelled": return "已取消"
+                                case "needsConversion": return entry.model.error ? "待转换 · " + entry.model.error : "已下载，待转换"
+                                case "failed": return entry.model.error
+                                case "completed":
+                                    return [entry.importText || "已下载", entry.model.qualityNote].filter(Boolean).join(" · ")
+                                default:
+                                    return popup.byteText(entry.model.received) + "/" + (entry.model.total > 0 ? popup.byteText(entry.model.total) : "—")
+                                }
+                            }
+                            HoverHandler {id:resultHover}
+                            HintBubble {visible:resultHover.hovered&&!!entry.model.error;text:entry.model.error||""}
                         }
                     }
                     DownloadGlyph {Layout.preferredWidth:20;Layout.preferredHeight:20;active:entry.pending;complete:entry.taskState==="completed";progress:entry.model.fraction;indeterminate:entry.taskState==="resolving"||entry.taskState==="converting"||entry.taskState==="downloading"&&!(entry.model.total>0)}

@@ -3,20 +3,21 @@
 #include <QJsonObject>
 #include <memory>
 namespace relaxer {
-// Keep DASH track downloads independent. Audio is the playback clock; the
-// optional picture reader can come and go without replacing the audio source.
+// Audio is the playback clock. DASH uses separate downloads, while a
+// combined file shares one cache between its audio and optional picture readers.
 class DashStream final:public QObject {
     Q_OBJECT
 public:
     DashStream(const QString &folder,qint64 duration,const QJsonObject &video,const QJsonObject &audio,
-               const QMap<QByteArray,QByteArray> &headers,QObject *parent=nullptr);
+               const QMap<QByteArray,QByteArray> &headers,bool combined=false,QObject *parent=nullptr);
     void start();
     void cancel();
     void closeReaders();
     void closeVideoReaders();
     void setVideoEnabled(bool enabled);
     bool videoEnabled()const{return m_videoEnabled;}
-    bool hasVideo()const{return !m_urls[0].isEmpty();}
+    bool hasVideo()const{return m_combined||!m_urls[0].isEmpty();}
+    bool combined()const{return m_combined;}
     QMediaTimeRange ranges()const;
 signals:
     void ready(const QUrl &source);
@@ -29,6 +30,7 @@ private:
     QList<QUrl> m_urls[2];int m_index[2]={0,0};
     std::unique_ptr<MediaPreload> m_cache[2];QUrl m_local[2];
     QMap<QByteArray,QByteArray> m_headers;
+    const bool m_combined;
     bool m_videoEnabled=true,m_started=false,m_cancelled=false;
     void begin(int index);
 };

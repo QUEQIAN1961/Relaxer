@@ -11,12 +11,30 @@
 #include <QCryptographicHash>
 #include <QPointer>
 #include <QQuickImageProvider>
+#include <QUrlQuery>
 #include <functional>
 #include <utility>
 
 namespace relaxer {
 namespace {
 constexpr qint64 CoverByteLimit=16*1024*1024;
+constexpr int DecodedCoverKiB=24*1024;
+
+QSize coverDecodeSize(const QSize &requested) {
+    const QSize cap(1600,1600);
+    return requested.isEmpty()?cap:requested.boundedTo(cap);
+}
+QByteArray decodedCoverKey(const QUrl &source,const QSize &size) {
+    return source.toEncoded(QUrl::RemoveFragment)+'\n'+QByteArray::number(size.width())+'x'+QByteArray::number(size.height());
+}
+QUrl coverSource(const QUrl &providerUrl){
+    return QUrl::fromEncoded(QByteArray::fromBase64(providerUrl.path().mid(1).toLatin1(),QByteArray::Base64UrlEncoding));
+}
+QSize providerCoverSize(const QUrl &providerUrl,const QSize &requested){
+    const QUrlQuery query(providerUrl);
+    const QSize explicitSize(query.queryItemValue("w").toInt(),query.queryItemValue("h").toInt());
+    return coverDecodeSize(explicitSize.isEmpty()?requested:explicitSize);
+}
 
 bool remoteCover(const QUrl &url) {
     return url.isValid()&&!url.host().isEmpty()&&url.userInfo().isEmpty()
@@ -87,8 +105,10 @@ public:
     QQuickImageResponse *requestImageResponse(const QString &id,const QSize &size) override {
         auto *response=new OnlineCoverResponse;
         response->moveToThread(m_thread);
-        const auto source=QUrl::fromEncoded(QByteArray::fromBase64(id.toLatin1(),QByteArray::Base64UrlEncoding));
-        QMetaObject::invokeMethod(response,[response,source,size,load=m_load]{load(source,size,response);},Qt::QueuedConnection);
+        const QUrl providerUrl("image://online-cover/"+id);
+        const auto source=coverSource(providerUrl);
+        const auto target=providerCoverSize(providerUrl,size);
+        QMetaObject::invokeMethod(response,[response,source,target,load=m_load]{load(source,target,response);},Qt::QueuedConnection);
         return response;
     }
 private:
@@ -98,7 +118,7 @@ private:
 }
 
 OnlineArtworkCache::OnlineArtworkCache(Library *library,PlaybackFacade *facade,QObject *parent)
-    :QObject(parent),m_library(library),m_facade(facade),m_network(this){
+    :QObject(parent),m_library(library),m_facade(facade),m_network(this),m_decodedCovers(DecodedCoverKiB){
     m_decodePool.setMaxThreadCount(1);m_decodePool.setExpiryTimeout(10000);
     m_trim.setSingleShot(true);m_trim.setInterval(2000);
     connect(&m_trim,&QTimer::timeout,this,[this]{
@@ -116,6 +136,9 @@ OnlineArtworkCache::OnlineArtworkCache(Library *library,PlaybackFacade *facade,Q
     connect(facade,&PlaybackFacade::trackChanged,this,schedule);
     connect(facade,&PlaybackFacade::trackChanged,this,&OnlineArtworkCache::thumbnailChanged);
     connect(facade,&PlaybackFacade::stateChanged,this,schedule);
+    connect(facade,&PlaybackFacade::onlineTrackUpdated,this,[this,schedule](qint64 id){
+        if(id==m_facade->current().id&&!m_entries.contains(id))schedule();
+    });
 }
 OnlineArtworkCache::~OnlineArtworkCache(){
     m_decodeTicket->store(false);for(auto &entry:m_entries)entry.valid->store(false);
@@ -138,23 +161,33 @@ QQuickAsyncImageProvider *OnlineArtworkCache::createImageProvider() {
     });
 }
 
+QImage OnlineArtworkCache::decodedCover(const QUrl &providerUrl,const QSize &requestedSize) {
+    Q_ASSERT(QThread::currentThread()==thread());
+    if(providerUrl.scheme()!="image"||providerUrl.host()!="online-cover")return {};
+    const auto source=coverSource(providerUrl);
+    const auto *image=m_decodedCovers.object(decodedCoverKey(source,providerCoverSize(providerUrl,requestedSize)));
+    return image?*image:QImage();
+}
+
 void OnlineArtworkCache::loadCover(const QUrl &source,const QSize &requestedSize,OnlineCoverResponse *response) {
     if(!remoteCover(source)){response->complete({});return;}
+    const auto size=coverDecodeSize(requestedSize);
+    const auto key=decodedCoverKey(source,size);
+    if(const auto *image=m_decodedCovers.object(key)){response->complete(*image);return;}
     m_coverResponses.insert(response);
     connect(response,&QObject::destroyed,this,[this,response]{m_coverResponses.remove(response);});
     const auto digest=QCryptographicHash::hash(source.toEncoded(),QCryptographicHash::Sha256).toHex();
     const auto path=QDir(DiskCache::online(m_library)).filePath("artwork-"+digest+".img");
-    const QSize cap(1600,1600);
-    const auto size=requestedSize.isEmpty()?cap:requestedSize.boundedTo(cap);
     const auto pending=QPointer<OnlineCoverResponse>(response);
-    m_decodePool.start([this,source,size,path,pending]{
+    m_decodePool.start([this,source,size,path,pending,key]{
         QImage image;
         const QFileInfo info(path);
         if(info.isFile()&&!info.isSymLink()&&info.size()<=CoverByteLimit){
             QImageReader reader(path);
             image=decodeCover(reader,size);
         }
-        QMetaObject::invokeMethod(this,[this,source,size,path,pending,image=std::move(image)]()mutable{
+        QMetaObject::invokeMethod(this,[this,source,size,path,pending,key,image=std::move(image)]()mutable{
+            if(!image.isNull())m_decodedCovers.insert(key,new QImage(image),qMax(1,int((image.sizeInBytes()+1023)/1024)));
             if(!pending)return;
             if(image.isNull())downloadCover(source,path,size,pending);
             else completeCover(pending,std::move(image));
@@ -166,7 +199,7 @@ void OnlineArtworkCache::downloadCover(const QUrl &source,const QString &path,co
     auto *reply=m_network.get(coverRequest(source));
     boundCoverReply(reply);
     const auto pending=QPointer<OnlineCoverResponse>(response);
-    connect(reply,&QNetworkReply::finished,this,[this,reply,path,size,pending]{
+    connect(reply,&QNetworkReply::finished,this,[this,reply,path,size,pending,key=decodedCoverKey(source,size)]{
         reply->deleteLater();
         if(reply->error()!=QNetworkReply::NoError||reply->bytesAvailable()>CoverByteLimit){
             if(pending)completeCover(pending,{});
@@ -174,7 +207,7 @@ void OnlineArtworkCache::downloadCover(const QUrl &source,const QString &path,co
         }
         // Validate the image before storing just its bytes. The filename hashes
         // the full source URL, keeping headers and URL query strings off disk.
-        m_decodePool.start([this,path,size,pending,bytes=reply->readAll()]{
+        m_decodePool.start([this,path,size,pending,key,bytes=reply->readAll()]{
             QBuffer input;
             input.setData(bytes);
             input.open(QIODevice::ReadOnly);
@@ -185,8 +218,9 @@ void OnlineArtworkCache::downloadCover(const QUrl &source,const QString &path,co
                 QSaveFile file(path);
                 saved=file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size()&&file.commit();
             }
-            QMetaObject::invokeMethod(this,[this,pending,saved,image=std::move(image)]()mutable{
-                if(saved&&!m_trim.isActive())m_trim.start();
+QMetaObject::invokeMethod(this,[this,pending,saved,key,image=std::move(image)]()mutable{
+            if(!image.isNull())m_decodedCovers.insert(key,new QImage(image),qMax(1,int((image.sizeInBytes()+1023)/1024)));
+            if(saved&&!m_trim.isActive())m_trim.start();
                 if(pending)completeCover(pending,std::move(image));
             },Qt::QueuedConnection);
         });
@@ -243,13 +277,17 @@ void OnlineArtworkCache::prefetch(){
     for(auto it=m_entries.begin();it!=m_entries.end();)if(!keep.contains(it.key())){it->valid->store(false);it=m_entries.erase(it);}else ++it;
     if(!m_entries.contains(current)){
         auto track=m_facade->current();const auto metadata=track.onlineMetadata;
-        const QUrl original(metadata.value("cover").toString()),thumbnail(metadata.value("thumbnail").toString());
-        if(!original.isEmpty()||!thumbnail.isEmpty()){
-            prepare(track,thumbnail.isEmpty()?original:thumbnail,original,QDir(DiskCache::online(m_library)).filePath(QString("restored-cover-%1.png").arg(current)));
-            m_facade->updateOnlineTrack(track);
+        QUrl original(metadata.value("cover").toString());
+        const QUrl thumbnail(metadata.value("thumbnail").toString());
+        if(!remoteCover(original))original=QUrl(track.cover);
+        if(remoteCover(original)||remoteCover(thumbnail)){
+            const auto before=track.cover;
+            prepare(track,remoteCover(thumbnail)?thumbnail:original,remoteCover(original)?original:QUrl(),{});
+            if(track.cover!=before)m_facade->updateOnlineTrack(track);
         }
     }
     const auto requests=m_requests;for(auto *reply:requests)if(!keep.contains(reply->property("artworkId").toLongLong()))reply->abort();
+    if(m_entries.contains(current))publish(current);
     fetch(current,false);
     // The panel shows five rows. Do not fetch a full playlist's artwork eagerly.
     const auto next=m_facade->upcoming();for(int i=0;i<qMin(5,int(next.size()));++i)fetch(next[i],false);

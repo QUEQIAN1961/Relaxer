@@ -7,9 +7,11 @@
 #include <QAudioBuffer>
 #include <QtEndian>
 #include "audio-fader.h"
+#include "audio-device-fixture.h"
 #include "ui-bridge/account-membership.h"
 #include "ui-bridge/ui-images.h"
 #include <QDataStream>
+#include <QtMath>
 #include <QCryptographicHash>
 #include <QEnterEvent>
 #include <QAudioBufferOutput>
@@ -35,6 +37,7 @@
 #include <dwmapi.h>
 #endif
 #include <QNetworkReply>
+#include <QNetworkCookie>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUrlQuery>
@@ -49,26 +52,54 @@ private slots:
     void nativeCatalogsPreserveOpaqueIdsAndMembership();
     void searchCancellationKeepsOnlyTheLatestCatalog();
     void encryptedSodaAudioIsNeverReportedAsACompletedDownload();
+    void platformDownloadsFallBackToAvailableQuality();
+    void kugouNormalizesPlaylistAndSearchTracks();
+    void kugouUsesTheRequestedVariantAndRejectsShortAudio();
+    void kugouPlaysAuthorizedPreviewAfterFullQualityFallback();
+    void qqPlaybackFallsBackWithoutScanningTheQueue();
+    void onlinePreviewFollowsFullQualityFallback_data();
+    void onlinePreviewFollowsFullQualityFallback();
+    void sodaChoosesFullAudioBeforeItsPreview();
+    void previewDownloadsAreRejected();
     void newPlatformPinsAreAcceptedWithoutChangingLocalPlaylistSchema();
     void sidebarSettingsAndDeferredPagesLoad();
+    void settingsIconUsesTheThemeColor();
     void platformLoginAndCancellationUseIsolatedMockSessions();
+    void qqRestoresTheCorrectAccountNickname_data();
+    void qqRestoresTheCorrectAccountNickname();
+#ifdef Q_OS_WIN
+    void kugouRestoresTheNicknameFromTheAccountProfile();
+#endif
     void expandedBackdropKeepsAPrewarmedThumbnailUnderTheHighResolutionImage();
     void explicitOnlineBatchesKeepTheirOrderAcrossModes();
     void onlineBatchNeverWritesIntoALocalPlaylistOrRestartsTheCurrentSong();
     void platformButtonsAndGeneralGroupsFitWideAndNarrowWindows();
     void platformAccountNamesUseMeasuredSpaceAndRecoverOnExpansion();
     void discoverySelectionAndDownloadBatchesUseTheVisibleSongs();
+    void discoveryPlaybackDownloadAndLibrarySurviveRestart();
+    void discoveryPlaybackPermissionErrorRemainsOnTheAffectedSong();
     void nativeWindowsTransitionsRetainAFullClientArea();
     void sidebarMorphAndDragKeepAnimatedIntermediateStates();
     void newPreferencesValidateAndPreserveLegacyAnimationSettings();
     void cacheBudgetEvictsGeneratedFilesAndProtectsAccountsAndActiveAudio();
     void displayedOnlineCoversAreReusedFromDiskAfterRestart();
+    void pinnedPlaylistCoversAreReadyOnTheFirstReturningFrame_data();
+    void pinnedPlaylistCoversAreReadyOnTheFirstReturningFrame();
     void audioFaderRampsAndCancelsAPendingPause();
     void localProgressSurvivesLoadingAndHonorsTheMemorySwitch();
     void onlineProgressRestoresPausedWithoutPersistingStreamUrls();
+    void onlineLyricsLoadBeforePlayback_data();
+    void onlineLyricsLoadBeforePlayback();
+    void completedEmptyOnlineLyricsCanBeReloaded();
     void lightModeSkipsBothShortcutMiniTransitions();
     void sharedUpcomingActuallyAdvancesAcrossLocalAndOnlineAudio();
     void cloudVipAndCoverlessRowsSurviveFontSizeChanges();
+    void customPlaylistsShowPlatformLogosAtTheEndOfTheTitleColumn();
+    void neteaseVideoPlaylistPersistsAndPlaysAllVideoTypes();
+    void neteaseVideoQualityAndVisibilityKeepTheAudioClock();
+    void neteaseVideoTagsFillSavedEntriesOnlyFromLinkedSongs();
+    void doubleClickRebindsTheQueueWithoutRestartingPlayback();
+    void savedOnlineVideoUsesItsCoverInExpandedPlayback();
     void compactChromeAndFixedPlaylistHeaderFollowThePreferences();
     void sidebarResizeDragsPersistAndRespectCompactNavigation();
     void widthToggleKeepsTheRightEdgeAndRestoresFromTheNarrowestWindow();
@@ -79,7 +110,9 @@ private slots:
     void bufferedProgressUsesKnownRangesAndKeepsVolumeUnchanged();
     void transientOnlineFailuresRetryAtTheSamePositionAndStopAfterTwoRetries();
     void videoMirrorFallbackResumesAndCannotReviveASkippedTrack();
+    void dashVideoAndAudioShareTheQtClockAndQualityCeiling_data();
     void dashVideoAndAudioShareTheQtClockAndQualityCeiling();
+    void onlineVideoVisibilityRequestsOnlyTheNeededTracksAndKeepsAudioCache_data();
     void onlineVideoVisibilityRequestsOnlyTheNeededTracksAndKeepsAudioCache();
     void audioOnlyRejectsMergedSourcesAndKeepsTheVideoPreference();
     void onlineVideoPreferenceKeepsLocalVideoAndPartControls();
@@ -125,8 +158,10 @@ public:
 class Transport final:public QNetworkAccessManager {
 public:
     QList<QByteArray> responses;QStringList paths;QList<QUrl> urls;QList<bool> http2;
+    QList<QByteArray> forms;
     std::function<QByteArray(const QNetworkRequest &)> respond;std::function<int(const QNetworkRequest &)> delay;
-    QNetworkReply *createRequest(Operation,const QNetworkRequest &r,QIODevice *)override{
+    QNetworkReply *createRequest(Operation,const QNetworkRequest &r,QIODevice *outgoing)override{
+        forms.append(outgoing?outgoing->peek(outgoing->bytesAvailable()):QByteArray{});
         paths.append(r.url().path());urls.append(r.url());http2.append(r.attribute(QNetworkRequest::Http2AllowedAttribute,true).toBool());return new Reply(r,respond?respond(r):responses.isEmpty()?QByteArray("{}"):responses.takeFirst(),this,delay?delay(r):0);
     }
 };
@@ -134,14 +169,25 @@ QQuickItem *visual(QQuickItem *root,const QString &name){if(root->objectName()==
 struct Fixture {
     QTemporaryDir dir;Library library{dir.filePath("data")};bool ok=library.open();PlaybackFacade facade{&library,nullptr,true};LyricsModel lyrics{&library,&facade};OnlineArtworkCache artwork{&library,&facade};Transport transport;
 };
+void addDashOutputModes()
+{
+    QTest::addColumn<bool>("nativeOutput");
+    QTest::newRow("decode") << false;
+    if (!audio_device_fixture::excluded())
+        QTest::newRow("native") << true;
+}
+QMediaPlayer *onlinePlayer(PlaybackFacade &facade)
+{
+    return facade.findChild<QMediaPlayer *>(QString(), Qt::FindDirectChildrenOnly);
+}
 QByteArray biliPage(int first,int count,bool more,const QString &cover={}){
     QJsonArray rows;for(int i=first;i<first+count;++i)rows.append(QJsonObject{{"bvid",QString("BVmock%1").arg(i)},{"title",QString("Generated %1").arg(i)},{"duration",4},{"cover",cover},{"author","Mock"}});
     return QJsonDocument(QJsonObject{{"code",0},{"data",QJsonObject{{"medias",rows},{"result",rows},{"numPages",more?3:2},{"has_more",more},{"info",QJsonObject{{"title","Synthetic favorites"},{"media_count",45},{"cover",cover}}}}}}).toJson();
 }
 QByteArray biliNav(){return R"({"code":0,"data":{"isLogin":true,"uname":"Mock","mid":42,"wbi_img":{"img_url":"https://image.example.test/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://image.example.test/4932caff0ff746eab6f01bf08b70ac45.png"}}})";}
-QString syntheticVideo(const QString &folder){
+QString syntheticVideo(const QString &folder,int seconds=3){
     QDir().mkpath(folder);const auto path=QDir(folder).filePath("generated.mp4");QProcess generator;
-    generator.start(toolPath("ffmpeg"),{"-v","error","-f","lavfi","-i","color=c=blue:s=160x90:r=10","-f","lavfi","-i","anullsrc=r=8000:cl=mono","-t","3","-c:v","mpeg4","-c:a","aac","-shortest","-y",path});
+    generator.start(toolPath("ffmpeg"),{"-v","error","-f","lavfi","-i","color=c=blue:s=160x90:r=10","-f","lavfi","-i","anullsrc=r=8000:cl=mono","-t",QString::number(seconds),"-c:v","mpeg4","-c:a","aac","-shortest","-y",path});
     if(!generator.waitForFinished(15000)||generator.exitCode()!=0)return {};return path;
 }
 QString syntheticWave(const QString &folder){
@@ -179,9 +225,428 @@ void PhaseGTests::encryptedSodaAudioIsNeverReportedAsACompletedDownload(){
         QSignalSpy ready(&bridge,&AdditionalMusicBridge::downloadReady);QSignalSpy failed(&bridge,&AdditionalMusicBridge::downloadFailed);
         bridge.resolveDownload({{"id","123"},{"provider","qishui"},{"_downloadTask",7}},"standard");QTRY_COMPARE(failed.size(),1);QCOMPARE(ready.size(),0);QCOMPARE(failed.first().at(0).toMap().value("_downloadTask").toInt(),7);
     }
+void PhaseGTests::kugouNormalizesPlaylistAndSearchTracks(){
+    const auto shape=QJsonDocument::fromJson(R"({"data":{"songs":[
+        {"hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","name":"Artist One、Artist-Two - Track - Live.mp3","timelen":215457,
+         "mixsongid":12345,"album_id":"41","singerinfo":[{"name":"Artist One"},{"name":"Artist-Two"}],
+         "albuminfo":{"name":"Test Album"},"relate_goods":[{"hash":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","level":5}]},
+        {"hash":"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF","filename":"Catalog Singer - Cloud Song.FLAC","timelen":"123456"},
+        {"FileHash":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","FileName":"Search Singer - Other Name",
+         "SongName":"Part One - Part Two","SingerName":"Search Singer","Duration":240,"MixSongID":"987654",
+         "HQFileHash":"DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD","ResFileHash":"EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"}]}})").object();
+    const auto rows=AdditionalMusicBridge::normalizeSongs(AdditionalMusicBridge::Kugou,shape);
+    QCOMPARE(rows.size(),3);
+    const auto list=rows[0].toMap(),fallback=rows[1].toMap(),search=rows[2].toMap();
+    QCOMPARE(list.value("title").toString(),QString("Track - Live"));
+    QCOMPARE(list.value("artist").toString(),QString("Artist One / Artist-Two"));
+    QCOMPARE(list.value("duration").toLongLong(),215457);
+    QCOMPARE(list.value("album").toString(),QString("Test Album"));
+    QCOMPARE(list.value("audioId").toString(),QString("12345"));
+    QCOMPARE(list.value("kugouHashes").toMap().value("lossless").toString(),QString(32,'B'));
+    QCOMPARE(fallback.value("title").toString(),QString("Cloud Song"));
+    QCOMPARE(fallback.value("artist").toString(),QString("Catalog Singer"));
+    QCOMPARE(fallback.value("duration").toLongLong(),123456);
+    QCOMPARE(search.value("title").toString(),QString("Part One - Part Two"));
+    QCOMPARE(search.value("artist").toString(),QString("Search Singer"));
+    QCOMPARE(search.value("duration").toLongLong(),240000);
+    QCOMPARE(search.value("audioId").toString(),QString("987654"));
+    QCOMPARE(search.value("kugouHashes").toMap().value("exhigh").toString(),QString(32,'D'));
+
+    Fixture f;QVERIFY(f.ok);
+    Track legacy;legacy.id=3000000060600LL;legacy.hash="kugou:legacy";legacy.title="Legacy Artist - Saved Song.mp3";
+    const auto playlist=f.library.createPlaylist("Saved",{legacy});
+    QVERIFY(playlist>0);
+    const auto stored=f.library.playlistEntries(playlist);
+    QCOMPARE(stored.size(),1);
+    QCOMPARE(stored.first().title,QString("Saved Song"));
+    QCOMPARE(stored.first().artist,QString("Legacy Artist"));
+}
+void PhaseGTests::kugouUsesTheRequestedVariantAndRejectsShortAudio(){
+    Fixture f;QVERIFY(f.ok);
+    AdditionalMusicBridge kugou(AdditionalMusicBridge::Kugou,&f.library,&f.facade,&f.lyrics,&f.artwork,nullptr,&f.transport);
+    const QString base(32,'A'),hq(32,'B'),lossless(32,'C');
+    const QVariantMap song{{"id",base},{"audioId","897"},{"albumId","934"},{"duration",215457},
+        {"kugouHashes",QVariantMap{{"exhigh",hq},{"lossless",lossless}}}};
+    f.transport.responses={
+        R"({"status":1,"url":["https://example.test/preview.flac"],"timeLength":25,"extName":"flac"})",
+        R"({"status":1,"data":{"url":["https://example.test/cdn.mp3"],"timeLength":215,"extName":"mp3","bitRate":320000}})"};
+    QSignalSpy ready(&kugou,&AdditionalMusicBridge::downloadReady),failed(&kugou,&AdditionalMusicBridge::downloadFailed);
+    kugou.resolveDownload(song,"lossless");
+    QTRY_COMPARE(ready.size(),1);
+    QCOMPARE(failed.size(),0);
+    QCOMPARE(f.transport.urls.size(),2);
+    const QUrlQuery first(f.transport.urls.first()),last(f.transport.urls.last());
+    QCOMPARE(first.queryItemValue("hash"),lossless.toLower());
+    QCOMPARE(last.queryItemValue("hash"),hq.toLower());
+    QCOMPARE(last.queryItemValue("album_audio_id"),QString("897"));
+    QCOMPARE(first.queryItemValue("IsFreePart"),QString("0"));
+    QCOMPARE(last.queryItemValue("IsFreePart"),QString("0"));
+    const auto resolved=ready.first().first().toMap();
+    QCOMPARE(resolved.value("id").toString(),base);
+    QCOMPARE(resolved.value("_downloadQuality").toString(),QString("exhigh"));
+}
+void PhaseGTests::kugouPlaysAuthorizedPreviewAfterFullQualityFallback(){
+    Fixture f;QVERIFY(f.ok);
+    AdditionalMusicBridge kugou(AdditionalMusicBridge::Kugou,&f.library,&f.facade,&f.lyrics,&f.artwork,nullptr,&f.transport);
+    kugou.activate();
+    kugou.setQuality("exhigh");
+    QFile input(syntheticWave(f.dir.filePath("audio")));QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto bytes=input.readAll();
+    QTcpServer origin;QVERIFY(origin.listen(QHostAddress::LocalHost));
+    connect(&origin,&QTcpServer::newConnection,&origin,[&]{
+        while(auto *socket=origin.nextPendingConnection()){
+            connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);
+            connect(socket,&QTcpSocket::readyRead,socket,[socket,bytes]{
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: "+
+                    QByteArray::number(bytes.size())+"\r\nConnection: close\r\n\r\n"+bytes);
+                socket->disconnectFromHost();
+            });
+        }
+    });
+    const auto url=QString("http://127.0.0.1:%1/preview").arg(origin.serverPort());
+    const auto requestPreview=R"({"status":2,"hash_offset":{"start_ms":5000,"end_ms":13000}})";
+    const QJsonObject media{{"status",1},{"url",QJsonArray{url}},{"timeLength",180},{"extName","wav"}};
+    auto clip=media;
+    clip["hash_offset"]=QJsonObject{{"start_ms",5000},{"end_ms",13000},{"clip_hash","mock"}};
+    Track track;track.id=3000000000023LL;track.hash="kugou:selected";
+    track.title="Selected";track.duration=180000;
+    Track next=track;next.id++;next.hash="kugou:next";
+    QSignalSpy failures(&f.facade,&PlaybackFacade::playbackFailure);
+
+    f.transport.responses={requestPreview,requestPreview,QJsonDocument(clip).toJson()};
+    f.facade.playOnline({track,next},track.id);
+    QTRY_VERIFY_WITH_TIMEOUT(f.facade.playing()&&f.facade.position()>150,8000);
+    QCOMPARE(f.facade.current().id,track.id);
+    QCOMPARE(f.transport.urls.size(),3);
+    QCOMPARE(QUrlQuery(f.transport.urls.last()).queryItemValue("IsFreePart"),QString("1"));
+    QVERIFY(f.facade.current().onlineMetadata.value("preview").toBool());
+    QCOMPARE(f.facade.current().onlineMetadata.value("previewStartMs").toInteger(),5000);
+    QCOMPARE(f.facade.current().onlineMetadata.value("fullDurationMs").toInteger(),180000);
+    QCOMPARE(f.facade.duration(),8000);
+
+    f.transport.responses={QJsonDocument(clip).toJson(),QJsonDocument(media).toJson()};
+    f.facade.playOnline({track,next},track.id);
+    QTRY_VERIFY_WITH_TIMEOUT(f.facade.playing()&&f.facade.position()>150,8000);
+    QVERIFY(!f.facade.current().onlineMetadata.value("preview").toBool());
+    QCOMPARE(f.transport.urls.size(),5);
+    QCOMPARE(QUrlQuery(f.transport.urls.last()).queryItemValue("IsFreePart"),QString("0"));
+    QCOMPARE(failures.size(),0);
+    QVERIFY(f.facade.shutdown());
+}
+
+void PhaseGTests::platformDownloadsFallBackToAvailableQuality(){
+    Fixture f;QVERIFY(f.ok);
+    ai::AiRuntime runtime(&f.library);
+    QqMusicBridge qq(&f.library,&f.facade,&f.lyrics,&runtime,&f.artwork,nullptr,&f.transport);
+    OnlineMusicBridge netease(&f.library,&f.facade,&f.lyrics,&runtime,&f.artwork,nullptr,&f.transport);
+    AdditionalMusicBridge kugou(AdditionalMusicBridge::Kugou,&f.library,&f.facade,&f.lyrics,&f.artwork,nullptr,&f.transport);
+    AdditionalMusicBridge soda(AdditionalMusicBridge::Qishui,&f.library,&f.facade,&f.lyrics,&f.artwork,nullptr,&f.transport);
+    BilibiliBridge bili(&f.library,&f.facade,&f.artwork,nullptr,&f.transport);
+
+    const QVariantMap song{{"id","600"},{"mid","MockMid"},{"_downloadTask",42}};
+    const auto verify=[&](const QString &platform,auto &bridge,const QVariantMap &row,const QString &quality,const QString &expected){
+        using Bridge=std::remove_reference_t<decltype(bridge)>;
+        QSignalSpy ready(&bridge,&Bridge::downloadReady),failed(&bridge,&Bridge::downloadFailed);
+        bridge.resolveDownload(row,quality);
+        QVERIFY2(QTest::qWaitFor([&]{return ready.size()+failed.size()>0;}),
+                 qPrintable(platform+" requests: "+f.transport.paths.join(", ")));
+        if(!failed.isEmpty())QFAIL(qPrintable(platform+": "+failed.first().last().toString()));
+        const auto resolved=ready.first().first().toMap();
+        QCOMPARE(resolved.value("_downloadTask").toInt(),42);
+        QCOMPARE(resolved.value("_downloadQuality").toString(),expected);
+        QVERIFY(f.transport.responses.isEmpty());
+    };
+    f.transport.responses={R"({"code":0,"req_0":{"code":0,"data":{"midurlinfo":[{"purl":""}]}}})",
+        R"({"code":0,"req_0":{"code":0,"data":{"midurlinfo":[{"purl":"https://example.test/lossless.flac"}]}}})"};
+    verify("QQ",qq,song,"hires","lossless");
+    f.transport.responses={R"({"code":200,"data":{"url":"https://example.test/preview.mp3","freeTrialInfo":{"start":0}}})",
+        R"({"code":200,"data":{"url":"https://example.test/lossless.flac","type":"flac"}})"};
+    verify("NetEase",netease,song,"hires","lossless");
+    f.transport.responses={R"({"status":1,"url":["https://example.test/lower.mp3"],"extName":"mp3"})",
+        R"({"status":1,"url":["https://example.test/lossless.flac"],"extName":"flac"})"};
+    verify("Kugou",kugou,song,"hires","lossless");
+    f.transport.responses={R"({"client_token":"test-token"})",R"({"player_info":{"full":{"video_model_info":{"video_model":{"video_list":[
+        {"main_url":"https://audio.volcvideo.com/standard.m4a","video_meta":{"quality":"medium"}},
+        {"main_url":"https://audio.volcvideo.com/better.m4a","video_meta":{"quality":"highest"}}
+    ]}}}}})"};
+    verify("Qishui",soda,song,"hires","exhigh");
+    auto video=song;
+    video["id"]="BVquality";video["_downloadVideo"]=true;
+    f.transport.responses={R"({"code":0,"data":{"pages":[{"cid":42,"duration":12}]}})",biliNav(),
+        R"({"code":-403})",
+        R"({"code":0,"data":{"dash":{"video":[{"id":80,"baseUrl":"https://example.test/video.m4s"}],
+        "audio":[{"id":30280,"baseUrl":"https://example.test/audio.m4s"}]}}})"};
+    verify("Bilibili",bili,video,"112","80");
+    QCOMPARE(QUrlQuery(f.transport.urls.last()).queryItemValue("qn"),QString("80"));
+}
+
+void PhaseGTests::qqPlaybackFallsBackWithoutScanningTheQueue(){
+    Fixture f;QVERIFY(f.ok);
+    ai::AiRuntime runtime(&f.library);
+    QqMusicBridge qq(&f.library,&f.facade,&f.lyrics,&runtime,&f.artwork,nullptr,&f.transport);
+    QObject::disconnect(&f.lyrics,&LyricsModel::onlineLyricsRequested,&qq,nullptr);
+    const auto wave=syntheticWave(f.dir.filePath("audio"));
+    QFile input(wave);QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto bytes=input.readAll();
+    QTcpServer origin;QVERIFY(origin.listen(QHostAddress::LocalHost));
+    int rejected=0;
+    connect(&origin,&QTcpServer::newConnection,&origin,[&]{
+        while(auto *socket=origin.nextPendingConnection()){
+            connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);
+            connect(socket,&QTcpSocket::readyRead,socket,[&,socket]{
+                const auto request=socket->readAll();
+                if(request.contains("/denied")){
+                    ++rejected;
+                    socket->write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }else socket->write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: "+
+                    QByteArray::number(bytes.size())+"\r\nConnection: close\r\n\r\n"+bytes);
+                socket->disconnectFromHost();
+            });
+        }
+    });
+    const auto base=QString("http://127.0.0.1:%1").arg(origin.serverPort());
+    const auto resource=[](const QString &url){
+        return QJsonDocument(QJsonObject{{"code",0},{"req_0",QJsonObject{{"code",0},{"data",QJsonObject{
+            {"midurlinfo",QJsonArray{QJsonObject{{"purl",url}}}}}}}}}).toJson();
+    };
+    Track first;first.id=QqMusicBridge::TrackBase+1;first.hash="qqmusic:Selected";first.title="Selected";
+    first.onlineMetadata={{"mid","Selected"},{"mediaMid","Selected"}};
+    Track second=first;second.id++;second.hash="qqmusic:Next";second.title="Next";
+    QSignalSpy failures(&f.facade,&PlaybackFacade::playbackFailure);
+    QSignalSpy requests(&f.facade,&PlaybackFacade::onlineSourceRequested);
+    f.transport.responses={resource({}),resource(base+"/denied"),resource(base+"/play")};
+    f.facade.playOnline({first,second},first.id);
+    QTRY_VERIFY_WITH_TIMEOUT(f.facade.playing()&&f.facade.position()>150,8000);
+    QCOMPARE(f.facade.current().id,first.id);
+    QCOMPARE(requests.size(),1);
+    QCOMPARE(failures.size(),0);
+    QVERIFY(rejected>0);
+    QCOMPARE(f.transport.paths.size(),3);
+
+    f.transport.responses={resource({}),resource({}),resource({}),resource({}),resource({})};
+    f.facade.playOnline({first,second},first.id);
+    QTRY_COMPARE(failures.size(),1);
+    QCOMPARE(f.facade.current().id,first.id);
+    QCOMPARE(requests.size(),2);
+    QCOMPARE(f.transport.paths.size(),8);
+    QVERIFY(f.transport.responses.isEmpty());
+    QVERIFY(!f.facade.playing());
+    QCOMPARE(qq.quality(),QString("hires"));
+    QVERIFY(f.facade.shutdown());
+}
+
+void PhaseGTests::onlinePreviewFollowsFullQualityFallback_data(){
+    QTest::addColumn<QString>("provider");
+    QTest::addColumn<bool>("full");
+    for(const auto *provider:{"qq","netease","bilibili"}){
+        QTest::newRow(QByteArray(provider)+"-full")<<QString(provider)<<true;
+        QTest::newRow(QByteArray(provider)+"-preview")<<QString(provider)<<false;
+    }
+    QTest::newRow("qq-preview-endpoint")<<QString("qq-endpoint")<<false;
+}
+void PhaseGTests::onlinePreviewFollowsFullQualityFallback(){
+    QFETCH(QString,provider);
+    QFETCH(bool,full);
+    Fixture f;QVERIFY(f.ok);
+    PlaybackBridge bridge(&f.facade);
+    ai::AiRuntime ai(&f.library);
+    QqMusicBridge qq(&f.library,&f.facade,&f.lyrics,&ai,&f.artwork,nullptr,&f.transport);
+    OnlineMusicBridge netease(&f.library,&f.facade,&f.lyrics,&ai,&f.artwork,nullptr,&f.transport);
+    BilibiliBridge bili(&f.library,&f.facade,&f.artwork,nullptr,&f.transport);
+    disconnect(&f.lyrics,&LyricsModel::onlineLyricsRequested,&qq,nullptr);
+    disconnect(&f.lyrics,&LyricsModel::onlineLyricsRequested,&netease,nullptr);
+    QFile file(syntheticWave(f.dir.filePath("audio")));QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto bytes=file.readAll();
+    QTcpServer server;QVERIFY(server.listen(QHostAddress::LocalHost));
+    QStringList requests;
+    connect(&server,&QTcpServer::newConnection,&server,[&]{
+        while(auto *socket=server.nextPendingConnection()){
+            connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);
+            connect(socket,&QTcpSocket::readyRead,socket,[&,socket]{
+                const auto request=socket->readAll().split(' ');
+                if(request.size()<2)return;
+                requests.append(QString::fromUtf8(request[1]));
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: "+
+                    QByteArray::number(bytes.size())+"\r\nConnection: close\r\n\r\n"+bytes);
+                socket->disconnectFromHost();
+            });
+        }
+    });
+    const auto base=QString("http://127.0.0.1:%1").arg(server.serverPort());
+    const auto json=[](const QJsonObject &object){return QJsonDocument(object).toJson();};
+    const auto qqReply=[&](const QString &url,bool preview){
+        return json({{"code",0},{"req_0",QJsonObject{{"code",0},{"data",QJsonObject{
+            {"midurlinfo",QJsonArray{QJsonObject{{"purl",url},{"is_try",preview}}}}}}}}});
+    };
+    const auto neteaseReply=[&](const QString &url,bool preview){
+        QJsonObject entry{{"url",url}};
+        if(preview)entry["freeTrialInfo"]=QJsonObject{{"start",5},{"end",26}};
+        return json({{"code",200},{"data",QJsonArray{entry}}});
+    };
+    const auto biliReply=[&](const QString &url,bool preview){
+        return json({{"code",0},{"data",QJsonObject{{"quality",16},{"is_preview",preview?1:0},
+            {"timelength",preview?10000:12000},{"durl",QJsonArray{QJsonObject{{"url",url}}}}}}});
+    };
+    Track track;track.title="Online fixture";track.duration=180000;
+    int expectedStart=0;
+    if(provider.startsWith("qq")){
+        qq.setQuality("exhigh");
+        track.id=QqMusicBridge::TrackBase+24;track.hash="qqmusic:Selected";
+        track.onlineMetadata={{"mid","Selected"},{"mediaMid","Selected"},{"tryStartMs",5000}};
+        expectedStart=5000;
+        if(provider=="qq-endpoint")
+            f.transport.responses={qqReply({},false),qqReply({},false),qqReply(base+"/preview",false)};
+        else f.transport.responses={qqReply(base+"/preview",true),qqReply(full?base+"/full":QString(),false)};
+    }else if(provider=="netease"){
+        netease.setQuality("exhigh");
+        track.id=OnlineMusicBridge::TrackBase+24;track.hash="netease:24";
+        expectedStart=5000;
+        f.transport.responses={neteaseReply(base+"/preview",true),neteaseReply(full?base+"/full":QString(),false)};
+    }else{
+        bili.setQuality("32");
+        f.facade.setOnlineVideoVisible(true);
+        track.id=5000000000024LL;track.hash="bilibili:BVpreview";
+        f.transport.responses={R"({"code":0,"data":{"pages":[{"cid":24,"duration":180}]}})",biliNav(),
+            biliReply(base+"/preview",true),full?biliReply(base+"/full",false):QByteArray(R"({"code":-403})")};
+    }
+    QSignalSpy failures(&f.facade,&PlaybackFacade::playbackFailure);
+    f.facade.playOnline({track},track.id);
+    QTRY_VERIFY_WITH_TIMEOUT(f.facade.playing()&&f.facade.position()>150,8000);
+    QCOMPARE(f.facade.current().id,track.id);
+    QCOMPARE(failures.size(),0);
+    QVERIFY(f.transport.responses.isEmpty());
+    QCOMPARE(bridge.audioPreview(),!full);
+    QVERIFY(!requests.isEmpty());
+    for(const auto &path:requests)QCOMPARE(path,full?QString("/full"):QString("/preview"));
+    if(!full){
+        QCOMPARE(f.facade.current().onlineMetadata.value("previewStartMs").toInteger(),expectedStart);
+        QCOMPARE(f.facade.current().onlineMetadata.value("fullDurationMs").toInteger(),180000);
+        QCOMPARE(f.facade.duration(),12000);
+    }
+    QVERIFY(f.facade.shutdown());
+}
+
+void PhaseGTests::sodaChoosesFullAudioBeforeItsPreview(){
+    Fixture f;QVERIFY(f.ok);
+    AdditionalMusicBridge soda(AdditionalMusicBridge::Qishui,&f.library,&f.facade,&f.lyrics,&f.artwork,nullptr,&f.transport);
+    disconnect(&f.lyrics,&LyricsModel::onlineLyricsRequested,&soda,nullptr);
+    soda.setQuality("hires");
+    Track track;track.id=4000000000024LL;track.hash="qishui:24";track.title="Fixture";track.duration=180000;
+    f.transport.responses={R"({"client_token":"test-token"})",
+        R"({"player_info":{"preview":{"duration":{"start_ms":7000,"duration_ms":12000},"video_model_info":{"url_player_info":"https://audio.volcvideo.com/preview-info"}},"full":{"video_model_info":{"url_player_info":"https://audio.volcvideo.com/full-info"}}}})",
+        R"({"main_url":"https://audio.volcvideo.com/full.m4a","Quality":"medium"})"};
+    f.facade.playOnline({track},track.id);
+    QTRY_VERIFY(f.transport.responses.isEmpty());
+    QCOMPARE(f.transport.paths.last(),QString("/full-info"));
+    QVERIFY(!f.facade.current().onlineMetadata.value("preview").toBool());
+    f.facade.stopOnline();
+
+    f.transport.responses={
+        R"({"player_info":{"preview":{"video_model_info":{"url_player_info":"https://audio.volcvideo.com/preview-info"}},"full":{"video_model_info":{"url_player_info":"https://audio.volcvideo.com/full-info"}}}})",
+        R"({})",
+        R"({"player_info":{"preview":{"duration":{"start_ms":7000,"duration_ms":12000},"video_model_info":{"video_model":{"video_list":[{"main_url":"https://audio.volcvideo.com/preview.m4a","video_meta":{"quality":"medium"}}]}}}}})"};
+    f.facade.playOnline({track},track.id);
+    QTRY_VERIFY(f.facade.current().onlineMetadata.value("preview").toBool());
+    QCOMPARE(f.transport.paths.last(),QString("/preview-info"));
+    QVERIFY(f.transport.responses.isEmpty());
+    QCOMPARE(f.facade.current().onlineMetadata.value("previewStartMs").toInteger(),7000);
+    QCOMPARE(f.facade.duration(),12000);
+    QVERIFY(f.facade.shutdown());
+}
+
+void PhaseGTests::previewDownloadsAreRejected(){
+    Fixture f;QVERIFY(f.ok);
+    ai::AiRuntime ai(&f.library);
+    QqMusicBridge qq(&f.library,&f.facade,&f.lyrics,&ai,&f.artwork,nullptr,&f.transport);
+    OnlineMusicBridge netease(&f.library,&f.facade,&f.lyrics,&ai,&f.artwork,nullptr,&f.transport);
+    AdditionalMusicBridge soda(AdditionalMusicBridge::Qishui,&f.library,&f.facade,&f.lyrics,&f.artwork,nullptr,&f.transport);
+    BilibiliBridge bili(&f.library,&f.facade,&f.artwork,nullptr,&f.transport);
+    const auto check=[&](auto &provider,const QVariantMap &row,const QString &quality){
+        using Bridge=std::remove_reference_t<decltype(provider)>;
+        QSignalSpy ready(&provider,&Bridge::downloadReady),failed(&provider,&Bridge::downloadFailed);
+        provider.resolveDownload(row,quality);
+        QTRY_VERIFY(!failed.isEmpty()||!ready.isEmpty());
+        QCOMPARE(failed.size(),1);
+        QCOMPARE(ready.size(),0);
+        QVERIFY(f.transport.responses.isEmpty());
+    };
+    const QVariantMap row{{"id","24"},{"mid","Fixture"},{"_downloadTask",42}};
+    f.transport.responses={R"({"code":0,"req_0":{"code":0,"data":{"midurlinfo":[{"is_try":1,"purl":"https://example.test/preview.mp3"}]}}})"};
+    check(qq,row,"standard");
+    f.transport.responses={R"({"code":200,"data":{"url":"https://example.test/preview.mp3","freeTrialInfo":{"start":1}}})"};
+    check(netease,row,"standard");
+    f.transport.responses={R"({"client_token":"test-token"})",R"({"player_info":{"preview":{"video_model_info":{"video_model":{"video_list":[{"MainPlayUrl":"https://audio.volcvideo.com/preview.m4a","Quality":"medium"}]}}}}})"};
+    check(soda,row,"standard");
+    f.transport.responses={R"({"code":0,"data":{"pages":[{"cid":24,"duration":180}]}})",biliNav(),
+        R"({"code":0,"data":{"quality":16,"is_preview":1,"durl":[{"url":"https://example.test/preview.mp4"}]}})"};
+    check(bili,{{"id","BVpreview"},{"_downloadTask",42},{"_downloadVideo",true}},"16");
+}
+
 void PhaseGTests::newPlatformPinsAreAcceptedWithoutChangingLocalPlaylistSchema(){
         Fixture f;QVERIFY(f.ok);const auto kg=f.library.pinCloudPlaylist("kugou","opaque-hash","Synthetic KG","",1);const auto soda=f.library.pinCloudPlaylist("qishui","7184673012345678901","Synthetic Soda","",2);QVERIFY(kg>0);QVERIFY(soda>kg);QVERIFY(f.library.createPlaylist("Local")>0);QCOMPARE(f.library.pinCloudPlaylist("unknown","1","Invalid","",1),0);
     }
+void PhaseGTests::settingsIconUsesTheThemeColor(){
+    UiImages images;
+    const auto light=images.requestImage("icon/settings?color=%23f0f4f8",nullptr,{});
+    const auto dark=images.requestImage("icon/settings?color=%2321374b",nullptr,{});
+    QCOMPARE(light.size(),QSize(64,64));
+    QCOMPARE(dark.size(),light.size());
+    const auto stroke=QPoint(32,8); // Outer tooth, beyond the old circle.
+    QCOMPARE(light.pixelColor(stroke),QColor("#f0f4f8"));
+    QCOMPARE(dark.pixelColor(stroke),QColor("#21374b"));
+    QCOMPARE(light.pixelColor(32,5).alpha(),0); // Match the thinner navigation stroke.
+    QCOMPARE(light.pixelColor(32,32).alpha(),0); // Leave the gear hub open.
+    QCOMPARE(dark.pixelColor(0,0).alpha(),0);
+    QVERIFY(light.pixelColor(32,25).alpha()>230); // Inner ring.
+    const auto semi=images.requestImage("icon/settings?color=%238021374b",nullptr,{});
+    QVERIFY(qAbs(semi.pixelColor(stroke).alpha()-128)<=1);
+
+    QTemporaryDir dir;
+    Library library(dir.filePath("data"));
+    QVERIFY(library.open());
+    QVERIFY(library.setSetting("qml.reduceMotion",true));
+    QVERIFY(library.setSetting("settingsEntryMode",1));
+    QVERIFY(library.setSetting("historyEntryMode",1));
+    QmlShell shell(&library,nullptr,true);
+    QVERIFY(shell.load());
+    auto *w=shell.window();
+    auto *root=w->contentItem();
+    w->resize(1240,790);
+    QTRY_VERIFY(visual(root,"sidebarSettingsButton")&&visual(root,"sidebarSettingsButton")->isVisible());
+    UiImages icons;
+    const auto paintedWidth = [&](QQuickItem *button) {
+        const auto icon = icons.requestImage("icon/"+button->property("symbol").toString(),nullptr,{});
+        QRect bounds;
+        for (int y=0;y<icon.height();++y)
+            for (int x=0;x<icon.width();++x)
+                if (icon.pixelColor(x,y).alpha()>127)
+                    bounds |= QRect(x,y,1,1);
+        auto *content=button->property("contentItem").value<QQuickItem *>();
+        return !icon.isNull()&&content ? qMin(content->width(),content->height())*bounds.width()/icon.width() : 0.;
+    };
+    const auto verifyButtons = [&](const QString &prefix) {
+        auto *settingsButton=visual(root,prefix+"SettingsButton");
+        auto *historyButton=visual(root,prefix+"HistoryButton");
+        QVERIFY(settingsButton&&settingsButton->isVisible()&&historyButton&&historyButton->isVisible());
+        QTRY_VERIFY(paintedWidth(settingsButton)>0&&paintedWidth(historyButton)>0);
+        QCOMPARE(settingsButton->size(),historyButton->size());
+        const auto settingsWidth=paintedWidth(settingsButton),historyWidth=paintedWidth(historyButton);
+        QVERIFY(settingsWidth>0&&historyWidth>0);
+        QVERIFY2(qAbs(settingsWidth-historyWidth)<=.75,
+            qPrintable(QString("Settings glyph %1 px, history glyph %2 px").arg(settingsWidth).arg(historyWidth)));
+    };
+    verifyButtons("sidebar");
+    w->resize(414,790);
+    auto *compactNavigation=visual(root,"compactNavigation");
+    QTRY_VERIFY(compactNavigation&&compactNavigation->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(compactNavigation,"clicked"));
+    auto *panel=w->findChild<QObject *>("compactNavigationPanel");
+    QVERIFY(panel);
+    QTRY_VERIFY(panel->property("opened").toBool());
+    verifyButtons("compact");
+}
+
 void PhaseGTests::sidebarSettingsAndDeferredPagesLoad(){
         QTemporaryDir dir;Library library(dir.filePath("data"));QVERIFY(library.open());QVERIFY(library.setSetting("qml.reduceMotion",true));QmlShell shell(&library,nullptr,true);QVERIFY2(shell.load(),qPrintable(shell.warnings().join('\n')));auto *window=shell.window();auto *root=window->contentItem();
         QTRY_VERIFY(visual(root,"navigation5"));QVERIFY(shell.appBridge()->navigate(3));QTRY_VERIFY(visual(root,"manageMusicPlatforms"));QVERIFY(visual(root,"customizeSidebar"));
@@ -212,6 +677,90 @@ void PhaseGTests::platformLoginAndCancellationUseIsolatedMockSessions(){
         f.transport.responses={R"({"data":{"qrcode":"cancelled","token":"cancelled"}})"};bridge.startLogin();bridge.stopLogin();QCoreApplication::processEvents();QVERIFY(!bridge.loggedIn());QVERIFY(bridge.qrImage().isEmpty());
     }
 }
+void PhaseGTests::qqRestoresTheCorrectAccountNickname_data(){
+    QTest::addColumn<int>("loginType");
+    QTest::addColumn<QString>("profileName");
+    QTest::addColumn<bool>("matchingCookie");
+    QTest::addColumn<QString>("expected");
+    const auto blank=QString(QChar(0x3164));
+    QTest::newRow("music-profile-first")<<2<<QString("Music name")<<true<<QString("Music name");
+    QTest::newRow("qq-login-fallback")<<2<<blank<<true<<QStringLiteral("昵称 & friends");
+    QTest::newRow("other-account-cookie")<<2<<blank<<false<<QString();
+    QTest::newRow("wechat-does-not-use-qq-cookie")<<1<<blank<<true<<QString();
+}
+void PhaseGTests::qqRestoresTheCorrectAccountNickname(){
+    QFETCH(int,loginType);
+    QFETCH(QString,profileName);
+    QFETCH(bool,matchingCookie);
+    QFETCH(QString,expected);
+    Fixture f;
+    QVERIFY(f.ok);
+    const auto online=f.library.absolute("Online");
+    QVERIFY(QDir().mkpath(online));
+    QNetworkCookie cookie(matchingCookie?"ptnick_12345":"ptnick_98765",QUrl::toPercentEncoding(QStringLiteral("昵称 & friends")));
+    cookie.setDomain(".ptlogin2.qq.com");
+    cookie.setPath("/");
+    const QJsonArray cookies{QString::fromLatin1(cookie.toRawForm().toBase64())};
+    const QJsonObject credential{{"musicid",12345},{"musickey","synthetic-qq-credential"},{"loginType",loginType}};
+    const QJsonObject state{{"credential",credential},{"cookies",QString::fromLatin1(QJsonDocument(cookies).toJson().toBase64())}};
+    const auto protectedState=MusicCookieJar::protect(QJsonDocument(state).toJson(),false);
+    QVERIFY(!protectedState.isEmpty());
+    QFile file(QDir(online).filePath("qq-session.bin"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(protectedState),protectedState.size());
+    file.close();
+    const QJsonObject profile{{"info",QJsonObject{{"nick",profileName}}}};
+    const QJsonObject response{{"code",0},{"req_0",QJsonObject{{"code",0},{"data",profile}}}};
+    f.transport.responses={QJsonDocument(response).toJson(),R"({"code":0,"req_0":{"code":0,"data":{}}})"};
+    ai::AiRuntime runtime(&f.library);
+    QqMusicBridge qq(&f.library,&f.facade,&f.lyrics,&runtime,&f.artwork,nullptr,&f.transport);
+    qq.activate();
+    QTRY_VERIFY(qq.loggedIn());
+    QCOMPARE(qq.nickname(),expected);
+}
+#ifdef Q_OS_WIN
+void PhaseGTests::kugouRestoresTheNicknameFromTheAccountProfile(){
+    Fixture f;
+    QVERIFY(f.ok);
+    const auto online=f.library.absolute("Online");
+    QVERIFY(QDir().mkpath(online));
+    QFile file(QDir(online).filePath("kugou-session.bin"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const auto state=MusicCookieJar::protect(R"({"credential":{"token":"synthetic-token","userid":12345}})",false);
+    QVERIFY(!state.isEmpty());
+    QCOMPARE(file.write(state),state.size());
+    file.close();
+    f.transport.responses={R"({"status":1,"data":{"userid":12345,"nickname":"Kugou Profile"}})"};
+    {
+        AdditionalMusicBridge kugou(AdditionalMusicBridge::Kugou,&f.library,&f.facade,&f.lyrics,&f.artwork,nullptr,&f.transport);
+        kugou.activate();
+        QTRY_COMPARE(kugou.nickname(),QString("Kugou Profile"));
+        QVERIFY(kugou.loggedIn());
+    }
+    QCOMPARE(f.transport.paths,QStringList{"/v3/get_my_info"});
+    QCOMPARE(f.transport.urls.first().host(),QString("gateway.kugou.com"));
+    AdditionalMusicBridge restored(AdditionalMusicBridge::Kugou,&f.library,&f.facade,&f.lyrics,&f.artwork,nullptr,&f.transport);
+    restored.activate();
+    QCOMPARE(restored.nickname(),QString("Kugou Profile"));
+    QCOMPARE(f.transport.paths.size(),1);
+
+    const QString publicList="collection_3_98765_2_0",personalList="collection_3_12345_2_0";
+    QJsonObject pinned;
+    for(const auto &id:{publicList,personalList})
+        pinned[id]=QJsonObject{{"playlist",QJsonObject{{"id",id},{"listId","2"},{"name","Pinned"}}}};
+    QVERIFY(f.library.setSetting("online.kugou.pinned",pinned));
+    const QByteArray catalog=R"({"status":1,"data":{"songs":[{"hash":"mock","name":"Singer - Title",
+        "timelen":30000,"cover":"https://example.test/cover.jpg"}]}})";
+    f.transport.responses={catalog,catalog};
+    restored.openPlaylist(publicList);
+    QTRY_VERIFY(!restored.catalogLoading());
+    QCOMPARE(f.transport.paths.last(),QString("/pubsongs/v2/get_other_list_file_nofilt"));
+    QCOMPARE(restored.songs().first().toMap().value("artist").toString(),QString("Singer"));
+    restored.openPlaylist(personalList);
+    QTRY_VERIFY(!restored.catalogLoading());
+    QCOMPARE(f.transport.paths.last(),QString("/v4/get_list_all_file"));
+}
+#endif
 void PhaseGTests::expandedBackdropKeepsAPrewarmedThumbnailUnderTheHighResolutionImage(){
     QTemporaryDir dir;Library library(dir.filePath("data"));QVERIFY(library.open());QVERIFY(library.setSetting("qml.reduceMotion",true));QmlShell shell(&library,nullptr,true);QVERIFY(shell.load());
     const auto online=DiskCache::online(&library);QVERIFY(QDir().mkpath(online));
@@ -308,6 +857,182 @@ void PhaseGTests::platformButtonsAndGeneralGroupsFitWideAndNarrowWindows(){
     w->resize(1240,790);QTRY_VERIFY(visual(root,"themeOption-3")->isVisible());QVERIFY(QMetaObject::invokeMethod(visual(root,"themeOption-3"),"clicked"));QTRY_COMPARE(w->property("settingsSection").toString(),QString("appearance"));
     QVERIFY2(shell.warnings().isEmpty(),qPrintable(shell.warnings().join('\n')));
 }
+void PhaseGTests::discoveryPlaybackDownloadAndLibrarySurviveRestart() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto rootPath = dir.filePath("data");
+    QFile audio(syntheticWave(dir.filePath("source")));
+    QVERIFY(audio.open(QIODevice::ReadOnly));
+    const auto payload = audio.readAll();
+    QTcpServer mediaServer;
+    QVERIFY(mediaServer.listen(QHostAddress::LocalHost));
+    connect(&mediaServer, &QTcpServer::newConnection, &mediaServer, [&] {
+        while (auto *socket = mediaServer.nextPendingConnection()) {
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, &payload] {
+                if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n")) return;
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: "
+                    + QByteArray::number(payload.size()) + "\r\nConnection: close\r\n\r\n" + payload);
+                socket->disconnectFromHost();
+            });
+        }
+    });
+    const auto url = QUrl(QString("http://127.0.0.1:%1/track").arg(mediaServer.serverPort()));
+    qint64 importedId = 0;
+    {
+        Library library(rootPath);
+        QVERIFY(library.open());
+        QVERIFY(library.setSetting("automaticDownloadImport", true));
+        QVERIFY(library.setSetting("qml.reduceMotion", true));
+        QmlShell shell(&library, nullptr, true);
+        QVERIFY(shell.load());
+        auto *window = shell.window();
+        auto *root = window->contentItem();
+        window->resize(1003, 671);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        Transport transport;
+        AdditionalMusicBridge source(AdditionalMusicBridge::Kugou, &library, shell.facade(),
+            shell.lyricsModel(), shell.onlineArtworkCache(), nullptr, &transport);
+        auto *context = QQmlEngine::contextForObject(window)->engine()->rootContext();
+        const auto original = context->contextProperty("kugouMusic");
+        context->setContextProperty("kugouMusic", &source);
+        const auto restoreContext = qScopeGuard([&] { context->setContextProperty("kugouMusic", original); });
+        if (auto *originalSource = original.value<QObject *>())
+            QObject::disconnect(shell.facade(), nullptr, originalSource, nullptr);
+        const auto stream = QJsonDocument(QJsonObject{{"status", 1}, {"url", QJsonArray{url.toString()}},
+            {"timeLength", 12}, {"extName", "wav"}}).toJson(QJsonDocument::Compact);
+        transport.respond = [&](const QNetworkRequest &request) {
+            const auto path = request.url().path();
+            if (path == "/v2/search/song")
+                return QByteArray(R"({"status":1,"data":{"lists":[{"FileHash":"FLOW","SongName":"Flow fixture","SingerName":"Fixture","Duration":12}]}})");
+            if (path == "/v1/audio/audio") return QByteArray("{}");
+            return stream;
+        };
+        auto *downloads = shell.onlineDownloadBridge();
+        disconnect(downloads, &OnlineDownloadBridge::resolveRequested, nullptr, nullptr);
+        connect(downloads, &OnlineDownloadBridge::resolveRequested, &source, &AdditionalMusicBridge::resolveDownload);
+        connect(&source, &AdditionalMusicBridge::downloadReady, downloads, &OnlineDownloadBridge::chooseDestination);
+        connect(&source, &AdditionalMusicBridge::downloadFailed, downloads, &OnlineDownloadBridge::resolutionFailed);
+        QVERIFY(shell.appBridge()->navigate(4));
+        QTRY_VERIFY(visual(root, "discoverPage"));
+        auto *page = visual(root, "discoverPage");
+        QVERIFY(QMetaObject::invokeMethod(page, "chooseSource", Q_ARG(QVariant, 3)));
+        QVERIFY(QMetaObject::invokeMethod(page, "submitSearch", Q_ARG(QVariant, QStringLiteral("flow fixture"))));
+        QTRY_COMPARE(source.songs().size(), 1);
+        QTRY_VERIFY(visual(root, "onlinePlay-FLOW"));
+        QVERIFY(QMetaObject::invokeMethod(visual(root, "onlinePlay-FLOW"), "clicked"));
+        QTRY_VERIFY(shell.facade()->onlineActive() && shell.facade()->playing() && shell.facade()->position() > 0);
+        auto *widthButton = visual(root, "playbackWidthButton");
+        QVERIFY(widthButton && widthButton->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(widthButton, "clicked"));
+        QTRY_VERIFY(!window->property("widthSwitchActive").toBool());
+        QTRY_COMPARE(window->width(), 414);
+        const auto positionAfterResize = shell.facade()->position();
+        QTRY_VERIFY(shell.facade()->onlineActive() && shell.facade()->playing()
+            && shell.facade()->position() > positionAfterResize);
+        QTRY_VERIFY(visual(root, "downloadOnline-FLOW"));
+        QVERIFY(QMetaObject::invokeMethod(visual(root, "downloadOnline-FLOW"), "clicked"));
+        QTRY_COMPARE_WITH_TIMEOUT(library.trackCount(), 1, 12000);
+        const auto track = library.tracks().first();
+        importedId = track.id;
+        QVERIFY(QFileInfo::exists(library.absolute(track.file)));
+        QVERIFY(shell.appBridge()->navigate(0));
+        QVERIFY(shell.libraryBridge()->openPlaylist("0"));
+        QTRY_VERIFY(shell.libraryModel()->ids().contains(importedId));
+        shell.libraryBridge()->play(QString::number(importedId));
+        QTRY_COMPARE(shell.facade()->current().id, importedId);
+        QTRY_VERIFY(!shell.facade()->onlineActive() && shell.facade()->playing() && shell.facade()->position() > 0);
+        QVERIFY2(shell.warnings().isEmpty(), qPrintable(shell.warnings().join('\n')));
+        QVERIFY(QTest::qWaitFor([&] {
+            window->grabWindow();
+            return library.setting("windowWidth").toInt() == 414;
+        }));
+        QVERIFY(shell.shutdown());
+    }
+    Library library(rootPath);
+    QVERIFY(library.open());
+    QmlShell reopened(&library, nullptr, true);
+    QVERIFY(reopened.load());
+    QCOMPARE(library.trackCount(), 1);
+    QCOMPARE(reopened.window()->width(), 414);
+    QCOMPARE(reopened.facade()->current().id, importedId);
+    QVERIFY(!reopened.facade()->playing());
+    reopened.facade()->toggle();
+    QTRY_VERIFY(reopened.facade()->playing());
+    QVERIFY(reopened.shutdown());
+}
+
+void PhaseGTests::discoveryPlaybackPermissionErrorRemainsOnTheAffectedSong() {
+    QTemporaryDir dir;
+    Library library(dir.filePath("data"));
+    QVERIFY(library.open());
+    QVERIFY(library.setSetting("qml.reduceMotion", true));
+    ai::AiRuntime runtime(&library);
+    QmlShell shell(&library, nullptr, true, &runtime);
+    Transport transport;
+    OnlineMusicBridge source(&library, shell.facade(), shell.lyricsModel(), &runtime,
+        shell.onlineArtworkCache(), nullptr, &transport);
+    QVERIFY(shell.load());
+    auto *window = shell.window();
+    auto *root = window->contentItem();
+    auto *context = QQmlEngine::contextForObject(window)->engine()->rootContext();
+    auto *original = shell.onlineMusicBridge();
+    context->setContextProperty("onlineMusic", &source);
+    const auto restoreSource = qScopeGuard([&] { context->setContextProperty("onlineMusic", original); });
+    disconnect(shell.facade(), nullptr, original, nullptr);
+    transport.respond = [](const QNetworkRequest &request) {
+        const auto path = request.url().path();
+        const QByteArray songs(R"([
+            {"id":701,"name":"会员测试歌曲","fee":1,"dt":12000},
+            {"id":702,"name":"其他歌曲","dt":12000}
+        ])");
+        if (path == "/api/search/get/web")
+            return QByteArray(R"({"code":200,"result":{"songs":)") + songs + "}}";
+        if (path == "/api/v3/song/detail")
+            return QByteArray(R"({"code":200,"songs":)") + songs + "}";
+        if (request.url().path() == "/api/song/enhance/player/url/v1")
+            return QByteArray(R"({"code":200,"data":[{"id":701,"code":404,"url":null}]})");
+        return QByteArray("{}");
+    };
+    window->resize(414, 690);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    QVERIFY(shell.appBridge()->navigate(4));
+    QTRY_VERIFY(visual(root, "discoverPage"));
+    auto *page = visual(root, "discoverPage");
+    QVERIFY(QMetaObject::invokeMethod(page, "submitSearch", Q_ARG(QVariant, QStringLiteral("会员测试歌曲"))));
+    QTRY_COMPARE(source.songs().size(), 2);
+    QTRY_VERIFY(visual(root, "onlinePlay-701"));
+    auto *play = visual(root, "onlinePlay-701");
+    QVERIFY(QMetaObject::invokeMethod(play, "clicked"));
+    QTRY_VERIFY(!shell.playbackBridge()->error().isEmpty());
+    QCOMPARE(shell.facade()->current().id, OnlineMusicBridge::TrackBase + 701);
+    QVERIFY(!shell.facade()->playing());
+    QCOMPARE(shell.facade()->position(), qint64(0));
+
+    auto *notice = visual(root, "feedbackNotice");
+    QVERIFY(notice);
+    QTRY_VERIFY(notice->isVisible());
+    shell.feedbackBridge()->dismiss();
+    QTRY_VERIFY(!notice->isVisible());
+    QCOMPARE(shell.playbackBridge()->trackId(), QString::number(OnlineMusicBridge::TrackBase + 701));
+    QVERIFY(QTest::qWaitFor([&] {
+        window->grabWindow();
+        auto *detail = visual(root, "onlineSongDetail-701");
+        return detail && detail->isVisible();
+    }));
+    auto *detail = visual(root, "onlineSongDetail-701");
+    auto *other = visual(root, "onlineSongDetail-702");
+    QVERIFY(other);
+    QVERIFY(!other->isVisible());
+    QCOMPARE(detail->property("text").toString(), shell.playbackBridge()->error());
+    QVERIFY(detail->property("text").toString().contains("歌曲权限"));
+    window->resize(1240, 690);
+    QTRY_VERIFY(visual(root, "onlineSongDetail-701") && visual(root, "onlineSongDetail-701")->isVisible());
+    QVERIFY2(shell.warnings().isEmpty(), qPrintable(shell.warnings().join('\n')));
+    QVERIFY(shell.shutdown());
+}
+
 void PhaseGTests::discoverySelectionAndDownloadBatchesUseTheVisibleSongs(){
     QTemporaryDir dir;Library library(dir.filePath("data"));QVERIFY(library.open());QVERIFY(library.setSetting("qml.reduceMotion",true));QmlShell shell(&library,nullptr,true);QVERIFY(shell.load());Transport transport;
     AdditionalMusicBridge source(AdditionalMusicBridge::Kugou,&library,shell.facade(),shell.lyricsModel(),shell.onlineArtworkCache(),nullptr,&transport);
@@ -324,13 +1049,43 @@ void PhaseGTests::discoverySelectionAndDownloadBatchesUseTheVisibleSongs(){
     // not remain painted on top of a forcibly shown avatar.
     transport.responses={R"({"data":{"qrcode":"synthetic-avatar-qr"}})",QJsonDocument(QJsonObject{{"data",QJsonObject{{"status",4},{"token","synthetic-avatar-token"},{"userid","12345"},{"nickname","Mock Account"},{"avatar",QUrl::fromLocalFile(avatarPath).toString()}}}}).toJson()};
     source.startLogin();QTRY_VERIFY_WITH_TIMEOUT(source.loggedIn(),6000);QTRY_VERIFY(avatar->isVisible());QTRY_COMPARE(avatar->property("file").toUrl(),QUrl::fromLocalFile(avatarPath));QTRY_VERIFY(avatar->property("ready").toBool());
-    auto completeAvatar=[&]{
-        const auto frame=shell.window()->grabWindow();if(frame.isNull())return false;const auto origin=avatar->mapToScene(QPointF());const qreal ratio=qreal(frame.width())/shell.window()->width();
-        for(int i=0;i<4;++i){const auto color=frame.pixelColor(qRound((origin.x()+avatar->width()*(i%2?.75:.25))*ratio),qRound((origin.y()+avatar->height()*(i/2?.75:.25))*ratio));const auto expected=quadrants[i];if(qAbs(color.red()-expected.red())>25||qAbs(color.green()-expected.green())>25||qAbs(color.blue()-expected.blue())>25)return false;}
-        // The optical radius is now 8% with a continuous corner. A 4% inset
-        // is inside the image; probe the actual cutout near the outer corner.
-        const auto corner=frame.pixelColor(qRound((origin.x()+avatar->width()*.01)*ratio),qRound((origin.y()+avatar->height()*.01)*ratio));return qMax(qAbs(corner.red()-quadrants[0].red()),qMax(qAbs(corner.green()-quadrants[0].green()),qAbs(corner.blue()-quadrants[0].blue())))>40;
-    };const bool avatarComplete=QTest::qWaitFor(completeAvatar);
+    const auto completeAvatar = [&] {
+        const auto frame = shell.window()->grabWindow();
+        if (frame.isNull())
+            return false;
+        const auto scene = avatar->mapRectToScene(avatar->boundingRect());
+        const qreal scaleX = qreal(frame.width()) / shell.window()->width();
+        const qreal scaleY = qreal(frame.height()) / shell.window()->height();
+        const QRectF pixels(scene.x() * scaleX, scene.y() * scaleY, scene.width() * scaleX, scene.height() * scaleY);
+        if (!QRectF(frame.rect()).contains(pixels))
+            return false;
+        const auto colorDelta = [](QColor a, QColor b) {
+            return qMax(qAbs(a.red() - b.red()), qMax(qAbs(a.green() - b.green()), qAbs(a.blue() - b.blue())));
+        };
+        for (int i = 0; i < 4; ++i) {
+            const int x = qFloor(pixels.left() + pixels.width() * (i % 2 ? .75 : .25));
+            const int y = qFloor(pixels.top() + pixels.height() * (i / 2 ? .75 : .25));
+            if (colorDelta(frame.pixelColor(x, y), quadrants[i]) > 25)
+                return false;
+        }
+        // Compare the corner with the same rows and columns along the straight
+        // edges to account for fractional placement and edge antialiasing.
+        const int left = qFloor(pixels.left());
+        const int top = qFloor(pixels.top());
+        const int straightX = qFloor(pixels.left() + pixels.width() * .25);
+        const int straightY = qFloor(pixels.top() + pixels.height() * .25);
+        const int cornerSize = qCeil(qMin(pixels.width(), pixels.height()) * .08);
+        for (int y = top; y < top + cornerSize; ++y) {
+            for (int x = left; x < left + cornerSize; ++x) {
+                const int straightTop = colorDelta(frame.pixelColor(straightX, y), quadrants[0]);
+                const int straightLeft = colorDelta(frame.pixelColor(x, straightY), quadrants[0]);
+                if (colorDelta(frame.pixelColor(x, y), quadrants[0]) > straightTop + straightLeft + 40)
+                    return true;
+            }
+        }
+        return false;
+    };
+    const bool avatarComplete = QTest::qWaitFor(completeAvatar);
     if(!avatarComplete){const auto folder=qEnvironmentVariable("RELAXER_PHASE_G_SCREENSHOTS");if(!folder.isEmpty())shell.window()->grabWindow().save(QDir(folder).filePath("avatar-failure.png"));}
     QVERIFY(avatarComplete);
     QVERIFY(!visual(shell.window()->contentItem(),"onlineMultiSelect"));QTRY_VERIFY(visual(shell.window()->contentItem(),"onlineSong-A"));QVERIFY(shell.settingsBridge()->setPreference("playlistCovers",false));QTRY_VERIFY(visual(shell.window()->contentItem(),"onlineCover-A")->isVisible());
@@ -495,6 +1250,22 @@ void PhaseGTests::cacheBudgetEvictsGeneratedFilesAndProtectsAccountsAndActiveAud
     DiskCache::activeFiles.insert(active);const auto unpin=qScopeGuard([&]{DiskCache::activeFiles.remove(active);});
     QCOMPARE(DiskCache::usage(&library),qint64(120));QCOMPARE(DiskCache::trim(&library,{},80),qint64(60));QVERIFY(!QFile::exists(old));QVERIFY(QFile::exists(active));QVERIFY(QFile::exists(account));QVERIFY(QFile::exists(music));
     DiskCache::activeFiles.remove(active);QCOMPARE(DiskCache::trim(&library,{},0),qint64(0));QVERIFY(QFile::exists(account));QVERIFY(QFile::exists(music));
+
+    const auto oldCover=QDir(legacy).filePath("cover-expired.png");
+    const auto activeCover=QDir(legacy).filePath("cover-active.png");
+    QVERIFY(write(oldCover,10));QVERIFY(write(activeCover,10));QVERIFY(write(old,10));
+    DiskCache::markActive(activeCover);
+    const auto releaseCover=qScopeGuard([&]{DiskCache::releaseActive(activeCover);});
+    SettingsBridge settings(&library);
+    QCOMPARE(settings.legacyCacheRoot(),legacy);
+    QSignalSpy changes(&settings,&SettingsBridge::settingsChanged);
+    QCOMPARE(settings.clearLegacyCache(),QString("已清理 1 项旧缓存，1 项使用中"));
+    QCOMPARE(changes.size(),1);
+    QVERIFY(!QFile::exists(oldCover));QVERIFY(QFile::exists(activeCover));
+    QVERIFY(QFile::exists(old));QVERIFY(QFile::exists(account));QVERIFY(QFile::exists(music));
+    DiskCache::releaseActive(activeCover);
+    QCOMPARE(settings.clearLegacyCache(),QString("已清理 1 项旧缓存"));
+    QVERIFY(settings.legacyCacheRoot().isEmpty());
 }
 void PhaseGTests::audioFaderRampsAndCancelsAPendingPause(){
     qreal audible=1;bool paused=false;AudioFader fade([&](qreal gain){audible=gain;});fade.reset(0);QCOMPARE(audible,qreal(0));
@@ -517,6 +1288,70 @@ void PhaseGTests::onlineProgressRestoresPausedWithoutPersistingStreamUrls(){
     const auto bytes=QJsonDocument(library.setting("onlinePlayback").toObject()).toJson();QVERIFY(!bytes.contains("synthetic-secret-stream"));QVERIFY(!bytes.contains("synthetic-credential"));
     {PlaybackFacade facade(&library,nullptr,true);QSignalSpy requested(&facade,&PlaybackFacade::onlineSourceRequested);facade.restore(true);QVERIFY(facade.onlineActive());QCOMPARE(facade.current().id,track.id);QVERIFY(facade.position()>=savedPosition);QVERIFY(!facade.playing());QCOMPARE(requested.size(),0);QCOMPARE(facade.current().onlineMetadata.value("mid").toString(),QString("synthetic-mid"));facade.toggle();QCOMPARE(requested.size(),1);facade.setOnlineSource(track.id,QUrl::fromLocalFile(wave));QTRY_VERIFY(facade.seekable());QTRY_VERIFY(facade.position()>=savedPosition);QVERIFY(facade.shutdown());}
     QVERIFY(library.setSetting("rememberPosition",false));{PlaybackFacade facade(&library,nullptr,true);facade.restore(true);QVERIFY(!facade.onlineActive());QVERIFY(facade.save());QVERIFY(library.setting("onlinePlayback").toObject().isEmpty());}
+}
+void PhaseGTests::onlineLyricsLoadBeforePlayback_data()
+{
+    QTest::addColumn<bool>("qq");
+    QTest::newRow("netease") << false;
+    QTest::newRow("qq") << true;
+}
+
+void PhaseGTests::onlineLyricsLoadBeforePlayback()
+{
+    QFETCH(bool, qq);
+    Fixture f;
+    QVERIFY(f.ok);
+    ai::AiRuntime runtime(&f.library);
+    Transport otherTransport;
+    OnlineMusicBridge net(&f.library,&f.facade,&f.lyrics,&runtime,&f.artwork,nullptr,qq?&otherTransport:&f.transport);
+    QqMusicBridge qqMusic(&f.library,&f.facade,&f.lyrics,&runtime,&f.artwork,nullptr,qq?&f.transport:&otherTransport);
+    f.transport.responses = {qq
+        ? QByteArray(R"({"code":0,"req_0":{"code":0,"data":{"lyric":"[00:01.00]First\n[00:03.00]Second","trans":"[00:03.00]Translated"}}})")
+        : QByteArray(R"({"code":200,"lrc":{"lyric":"[00:01.00]First\n[00:03.00]Second"},"tlyric":{"lyric":"[00:03.00]Translated"}})")};
+    const QString id=qq?"2000000000001":"1000000000001";
+    const QString hash=qq?"qqmusic:synthetic-mid":"netease:1";
+    const QJsonObject song{{"id",id},{"hash",hash},{"title","Synthetic online"},{"duration",12000},
+                           {"metadata",QJsonObject{{"mid","synthetic-mid"},{"mediaMid","synthetic-media"}}}};
+    QVERIFY(f.library.setSetting("onlinePlayback",QJsonObject{{"current",id},{"position",3500},{"tracks",QJsonArray{song}}}));
+    QSignalSpy media(&f.facade,&PlaybackFacade::onlineSourceRequested);
+    f.facade.restore(true);
+    QVERIFY(f.facade.onlineActive());
+    QVERIFY(!f.facade.playing());
+    QCOMPARE(f.facade.position(),qint64(3500));
+    QTRY_COMPARE(f.lyrics.textAt(1),QString("Second"));
+    QCOMPARE(f.lyrics.translationAt(1),QString("Translated"));
+    QCOMPARE(f.lyrics.currentIndex(),1);
+    QCOMPARE(f.transport.paths,QStringList{qq?"/cgi-bin/musicu.fcg":"/api/song/lyric"});
+    QVERIFY(otherTransport.paths.isEmpty());
+    QCOMPARE(media.size(),0);
+
+    f.facade.toggle();
+    QCOMPARE(media.size(),1);
+    QCOMPARE(f.lyrics.textAt(1),QString("Second"));
+    QTRY_COMPARE(f.transport.paths.size(),2);
+    QVERIFY(f.facade.shutdown(true));
+}
+void PhaseGTests::completedEmptyOnlineLyricsCanBeReloaded(){
+    Fixture f;
+    QVERIFY(f.ok);
+    ai::AiRuntime runtime(&f.library);
+    OnlineMusicBridge net(&f.library,&f.facade,&f.lyrics,&runtime,&f.artwork,nullptr,&f.transport);
+    const QString id="1000035847388";
+    const QJsonObject song{{"id",id},{"hash","netease:35847388"},{"title","Mock track"},{"duration",12000}};
+    QVERIFY(f.library.setSetting("onlinePlayback",QJsonObject{{"current",id},{"position",3500},{"tracks",QJsonArray{song}}}));
+    f.transport.responses={R"({"code":200,"lrc":{"lyric":""}})",
+                           R"({"code":200,"lrc":{"lyric":"[00:03.00]Line"},"tlyric":{"lyric":"[00:03.00]Translation"}})"};
+    QSignalSpy media(&f.facade,&PlaybackFacade::onlineSourceRequested);
+    f.facade.restore(true);
+    QTRY_COMPARE(f.transport.paths.size(),1);
+    QTRY_VERIFY(!f.lyrics.loading());
+    QCOMPARE(f.lyrics.count(),0);
+    f.lyrics.reload();
+    QTRY_COMPARE(f.lyrics.textAt(0),QString("Line"));
+    QCOMPARE(f.lyrics.translationAt(0),QString("Translation"));
+    QCOMPARE(f.transport.paths,(QStringList{"/api/song/lyric","/api/song/lyric"}));
+    QCOMPARE(media.size(),0);
+    QVERIFY(!f.facade.playing());
 }
 void PhaseGTests::lightModeSkipsBothShortcutMiniTransitions(){
     QTemporaryDir dir;Library library(dir.filePath("data"));QVERIFY(library.open());QmlShell shell(&library,nullptr,true);QVERIFY(shell.load());auto *w=shell.window();auto *root=w->contentItem();
@@ -572,6 +1407,16 @@ void PhaseGTests::cloudVipAndCoverlessRowsSurviveFontSizeChanges(){
     const auto id=bridge->pinCloudPlaylist(details);QVERIFY(!id.isEmpty());QVERIFY(bridge->openPlaylist(id));
     bridge->setCloudSongs("netease",details,{QVariantMap{{"id","7"},{"title",QString("很长的歌曲名称用于确认会员标记始终完整可见").repeated(4)},{"artist","Synthetic Artist"},{"album","Synthetic Album"},{"duration",12000},{"requiresSubscription",true}}});
     QTRY_VERIFY(visual(root,"trackVip-1000000000007"));
+    auto *marker=visual(root,"trackTitleCloudMarker-1000000000007");
+    QVERIFY(marker&&marker->isVisible());
+    QVERIFY(shell.settingsBridge()->setPreference("cloudSongMarkScopes",5));
+    QTRY_VERIFY(!marker->isVisible());
+    QVERIFY(shell.settingsBridge()->setPreference("cloudSongMarkScopes",2));
+    QTRY_VERIFY(marker->isVisible());
+    QVERIFY(shell.settingsBridge()->setPreference("cloudSongMarkMode",0));
+    QTRY_VERIFY(!marker->isVisible());
+    QVERIFY(shell.settingsBridge()->setPreference("cloudSongMarkMode",1));
+    QTRY_VERIFY(marker->isVisible());
     for(const int size:{15,20,12}){
         QVERIFY(shell.settingsBridge()->setPreference("fontSize",size));
         for(const int width:{1240,560,414}){
@@ -596,6 +1441,372 @@ void PhaseGTests::cloudVipAndCoverlessRowsSurviveFontSizeChanges(){
     QTRY_VERIFY(visual(root,"saveRegionFonts"));QVERIFY(QMetaObject::invokeMethod(visual(root,"saveRegionFonts"),"clicked"));QTRY_VERIFY(!dialog->property("visible").toBool());QCOMPARE(shell.settingsBridge()->values().value("fontSize").toInt(),18);QCOMPARE(library.setting("fontSize").toInt(),18);QVERIFY(shell.settingsBridge()->resetFont());QCOMPARE(shell.settingsBridge()->values().value("fontSize").toInt(),15);
     QVERIFY2(shell.warnings().isEmpty(),qPrintable(shell.warnings().join('\n')));
 }
+void PhaseGTests::customPlaylistsShowPlatformLogosAtTheEndOfTheTitleColumn(){
+    QTemporaryDir dir;
+    Library library(dir.filePath("data"));
+    QVERIFY(library.open());
+    QVERIFY(library.setSetting("qml.reduceMotion",true));
+
+    Track local;
+    local.file="Music/local.wav";
+    local.hash="local-playlist-logo-fixture";
+    local.title="本地歌曲";
+    const auto localId=library.insert(local);
+    QVERIFY(localId>0);
+    const auto playlist=library.createPlaylist("自建歌单");
+    QVERIFY(playlist>0);
+    QVERIFY(library.addToPlaylist(playlist,{localId}));
+
+    QmlShell shell(&library,nullptr,true);
+    QVERIFY(shell.load());
+    auto *bridge=shell.libraryBridge();
+    auto *window=shell.window();
+    auto *root=window->contentItem();
+    window->resize(1240,900);
+
+    const QMap<QString,QString> logos{{"netease","netease.ico"},{"qqmusic","qq.ico"},
+        {"kugou","kugou.png"},{"qishui","qishui.svg"},{"bilibili","bilibili.ico"}};
+    for(auto it=logos.cbegin();it!=logos.cend();++it){
+        const auto provider=it.key()=="qqmusic"?QString("qq"):it.key();
+        const auto remoteId=provider=="bilibili"?QString("BVplaylistLogo"):QString("404");
+        const auto title=QString("很长的歌曲名称 %1，验证平台图标不占用相邻列").arg(provider).repeated(4);
+        QVERIFY(bridge->addDiscoveryTracks(QString::number(playlist),provider,
+            {QVariantMap{{"id",remoteId},{"mid","MockQQ"},{"title",title},
+                         {"artist","测试歌手"},{"duration",180000},{"requiresSubscription",true}}},{}));
+    }
+    const auto tracks=library.playlistEntries(playlist);
+    QCOMPARE(tracks.size(),6);
+    QVERIFY(bridge->openPlaylist(QString::number(playlist)));
+
+    const auto checkRows=[&]{
+        for(const auto &track:tracks){
+            const auto key=QString::number(track.id);
+            QTRY_VERIFY(visual(root,"trackTitle-"+key));
+            auto *title=visual(root,"trackTitle-"+key);
+            auto *logo=visual(root,"trackTitlePlatformLogo-"+key);
+            auto *marker=visual(root,"trackTitleCloudMarker-"+key);
+            QCOMPARE(title->property("text").toString(),track.title);
+            QVERIFY(logo&&marker);
+            if(track.id==localId){
+                QVERIFY(!logo->isVisible());
+                continue;
+            }
+            QTRY_VERIFY(logo->isVisible());
+            QTRY_COMPARE(logo->property("status").toInt(),1);
+            QCOMPARE(logo->property("source").toUrl(),QUrl("qrc:/music-platforms/"+logos.value(track.hash.section(':',0,0))));
+            auto *badge=visual(root,"trackVip-"+key);
+            QVERIFY(badge&&badge->isVisible());
+            QVERIFY(title->width()>0);
+            QVERIFY(title->x()+title->width()+5<=badge->x());
+            QVERIFY(badge->x()+badge->width()+5<=marker->x());
+            QVERIFY(qAbs(marker->x()+marker->width()+8-marker->parentItem()->width())<.5);
+            QVERIFY(qAbs(marker->y()+marker->height()/2-badge->y()-badge->height()/2)<=.5);
+        }
+    };
+    checkRows();
+    QVERIFY(shell.settingsBridge()->setPreference("fontSize",20));
+    window->resize(414,900);
+    QTRY_VERIFY(window->property("narrowLayout").toBool());
+    checkRows();
+
+    window->resize(1240,900);
+    QTRY_VERIFY(!window->property("narrowLayout").toBool());
+    QVERIFY(shell.settingsBridge()->setPreference("songColumnWidths",QVariantMap{{"title",96}}));
+    checkRows();
+    QVERIFY(shell.settingsBridge()->setPreference("cloudSongMarkScopes",2));
+    for (const auto &track : tracks)
+        QTRY_VERIFY(!visual(root,"trackTitleCloudMarker-"+QString::number(track.id))->isVisible());
+    QVERIFY(shell.settingsBridge()->setPreference("cloudSongMarkScopes",4));
+    checkRows();
+    QVERIFY2(shell.warnings().isEmpty(),qPrintable(shell.warnings().join('\n')));
+}
+void PhaseGTests::neteaseVideoPlaylistPersistsAndPlaysAllVideoTypes(){
+    Fixture f;QVERIFY(f.ok);
+    ai::AiRuntime ai(&f.library);
+    OnlineMusicBridge netease(&f.library,&f.facade,&f.lyrics,&ai,&f.artwork,nullptr,&f.transport);
+    netease.activate();
+    f.transport.responses={
+        R"({"code":200,"playlist":{"id":888,"name":"Video playlist","specialType":200,"trackCount":3,"videos":[{"mlogBaseData":{"id":"24","type":3,"text":"MV","duration":3000}}]}})",
+        R"({"code":200,"playlist":{"id":888,"name":"Video playlist","specialType":200,"trackCount":3,"videos":[
+            {"mlogBaseData":{"id":"24","type":3,"text":"MV","duration":3000}},
+            {"mlogBaseData":{"id":"remote-video","type":1,"text":"Video","duration":3000,"artistName":"Real artist"},"mlogExtVO":{"creator":{"nickname":"Uploader"}}},
+            {"mlogBaseData":{"id":"remote-mlog","type":2,"text":"Mlog","duration":3000},"userProfile":{"nickname":"Mlog uploader"}}
+        ]}})"};
+    netease.openPlaylist("888");
+    QTRY_COMPARE(netease.songs().size(),3);
+    QVERIFY(netease.currentPlaylist().value("videoPlaylist").toBool());
+    QCOMPARE(f.transport.paths,QStringList(2,"/api/v6/playlist/detail"));
+
+    TrackListModel source(&f.library);TrackFilterModel view(&source);PlaylistListModel playlists(&f.library);
+    LibraryBridge bridge(&f.library,&f.facade,&source,&view,&playlists);
+    const auto playlist=f.library.createPlaylist("Saved videos");QVERIFY(playlist>0);
+    QVERIFY(bridge.addDiscoveryTracks(QString::number(playlist),"netease",netease.songs(),netease.currentPlaylist()));
+    const auto entries=f.library.playlistEntries(playlist);
+    QCOMPARE(entries.size(),3);
+    QCOMPARE(entries[0].hash,QString("netease:mv:24"));
+    QCOMPARE(entries[1].hash,QString("netease:video:remote-video"));
+    QCOMPARE(entries[1].artist,QString("Real artist"));
+    QCOMPARE(entries[2].hash,QString("netease:mlog:remote-mlog"));
+    QCOMPARE(entries[2].artist,QString("Mlog uploader"));
+    for(const auto &entry:entries)QVERIFY(isVideoTrack(entry)&&isOnlineTrack(entry));
+    QVERIFY(entries[0].id!=OnlineMusicBridge::TrackBase+24);
+
+    f.transport.responses={R"({"code":200,"result":{"videos":[
+        {"vid":"24","title":"Music video","durationms":3000,"artists":[{"name":"Real artist"}],"creator":[{"userName":"Uploader"}]},
+        {"vid":"remote-video","title":"Video","durationms":3000,"creator":[{"userName":"Video uploader"}]}
+    ]}})"};
+    netease.search("test video",4);
+    QTRY_COMPARE(netease.songs().size(),2);
+    QCOMPARE(netease.songs().first().toMap().value("id").toString(),QString("mv:24"));
+    QCOMPARE(netease.songs().first().toMap().value("internalId").toLongLong(),entries[0].id);
+    QCOMPARE(netease.songs().first().toMap().value("artist").toString(),QString("Real artist"));
+    QCOMPARE(netease.songs().last().toMap().value("artist").toString(),QString("Video uploader"));
+    QCOMPARE(f.transport.paths.last(),QString("/api/cloudsearch/pc"));
+
+    QFile video(syntheticVideo(f.dir.filePath("media")));QVERIFY(video.open(QIODevice::ReadOnly));
+    const auto bytes=video.readAll();
+    QTcpServer server;QVERIFY(server.listen(QHostAddress::LocalHost));
+    connect(&server,&QTcpServer::newConnection,&server,[&]{
+        while(auto *socket=server.nextPendingConnection()){
+            connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);
+            connect(socket,&QTcpSocket::readyRead,socket,[socket,bytes]{
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: "+
+                              QByteArray::number(bytes.size())+"\r\nConnection: close\r\n\r\n"+bytes);
+                socket->disconnectFromHost();
+            });
+        }
+    });
+    const auto base=QString("http://127.0.0.1:%1/").arg(server.serverPort());
+    const auto json=[](const QJsonObject &value){return QJsonDocument(value).toJson();};
+    const auto mv=json({{"code",200},{"data",QJsonObject{{"code",200},{"url",base+"mv.mp4"}}}});
+    const auto cloud=json({{"code",200},{"urls",QJsonArray{QJsonObject{{"id","remote-video"},{"url",base+"cloud.mp4"}}}}});
+    const auto mlog=QString(R"({"code":200,"data":{"resource":{"content":{"video":{"urlInfo":{"url":"%1"}}}}}})").arg(base+"mlog.mp4").toUtf8();
+    const QStringList endpoints{"/api/song/enhance/play/mv/url","/api/cloudvideo/playurl","/api/mlog/detail/v1"};
+    QVideoSink sink;f.facade.setVideoSink(&sink);f.facade.setOnlineVideoVisible(true);
+    QSignalSpy failures(&f.facade,&PlaybackFacade::playbackFailure);
+    for(int i=0;i<entries.size();++i){
+        f.transport.responses={QList<QByteArray>{mv,cloud,mlog}.at(i)};
+        f.facade.playOnline(entries,entries[i].id);
+        QTRY_VERIFY_WITH_TIMEOUT(f.facade.playing()&&f.facade.position()>100&&sink.videoFrame().isValid(),8000);
+        QCOMPARE(f.facade.current().id,entries[i].id);
+        QCOMPARE(f.transport.paths.last(),endpoints[i]);
+    }
+    QCOMPARE(failures.size(),0);
+    QVERIFY(f.facade.shutdown());
+}
+
+void PhaseGTests::neteaseVideoQualityAndVisibilityKeepTheAudioClock(){
+    Fixture f;QVERIFY(f.ok);
+    ai::AiRuntime ai(&f.library);
+    OnlineMusicBridge netease(&f.library,&f.facade,&f.lyrics,&ai,&f.artwork,nullptr,&f.transport);
+    QFile file(syntheticVideo(f.dir.filePath("video"),12));QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto bytes=file.readAll();
+    QTcpServer server;QVERIFY(server.listen(QHostAddress::LocalHost));
+    int transfers=0;
+    connect(&server,&QTcpServer::newConnection,&server,[&]{
+        while(auto *socket=server.nextPendingConnection()){
+            connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);
+            connect(socket,&QTcpSocket::readyRead,socket,[&,socket]{
+                socket->readAll();++transfers;
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: "+
+                    QByteArray::number(bytes.size())+"\r\nConnection: close\r\n\r\n"+bytes);
+                socket->disconnectFromHost();
+            });
+        }
+    });
+    const auto resource=[&](int quality){
+        const auto url=QString("http://127.0.0.1:%1/%2.mp4").arg(server.serverPort()).arg(quality);
+        return QJsonDocument(QJsonObject{{"code",200},{"data",QJsonObject{{"code",200},{"url",url},{"r",quality}}}}).toJson();
+    };
+    const auto key=QStringLiteral("mv:24");
+    Track track;track.id=neteaseVideoTrackId(key);track.hash="netease:"+key;
+    track.title="Fixture";track.duration=12000;
+    QVideoSink sink;f.facade.setVideoSink(&sink);
+    f.facade.setOnlineVideoVisible(false);
+    QSignalSpy errors(&f.facade,&PlaybackFacade::playbackFailure);
+    netease.setVideoQuality("720");
+    f.transport.responses={R"({"code":200,"data":{"code":403}})",resource(480)};
+    f.facade.playOnline({track},track.id);
+    QTRY_VERIFY_WITH_TIMEOUT(f.facade.playing()&&f.facade.position()>500,8000);
+    QCOMPARE(netease.actualVideoQuality(),QString("480"));
+    QVERIFY(f.transport.forms.at(0).contains("r=720"));
+    QVERIFY(f.transport.forms.at(1).contains("r=480"));
+    auto *audio=onlinePlayer(f.facade);
+    QVERIFY(audio&&audio->hasAudio());
+    QCOMPARE(audio->activeVideoTrack(),-1);
+    QVERIFY(!sink.videoFrame().isValid());
+    const auto requestCount=f.transport.paths.size();
+    const auto transferCount=transfers;
+
+    for(int i=0;i<2;++i){
+        const auto before=f.facade.position();
+        f.facade.setOnlineVideoVisible(true);
+        QTRY_VERIFY_WITH_TIMEOUT(sink.videoFrame().isValid(),5000);
+        QTRY_VERIFY(qAbs(sink.videoFrame().startTime()/1000-f.facade.position())<300);
+        f.facade.setOnlineVideoVisible(false);
+        QTRY_VERIFY(!sink.videoFrame().isValid());
+        QTRY_VERIFY(f.facade.playing()&&f.facade.position()>before+150);
+        QCOMPARE(onlinePlayer(f.facade),audio);
+    }
+    QCOMPARE(f.transport.paths.size(),requestCount);
+    QCOMPARE(transfers,transferCount);
+
+    f.facade.pause();QTRY_VERIFY(!f.facade.playing());
+    const auto paused=f.facade.position();
+    f.transport.responses={resource(360)};
+    netease.setVideoQuality("360");
+    QTRY_VERIFY(f.facade.seekable()&&qAbs(f.facade.position()-paused)<200);
+    QCOMPARE(netease.actualVideoQuality(),QString("360"));
+    QVERIFY(!f.facade.playing());
+    QCOMPARE(f.library.setting("netease.videoQuality").toString(),QString("360"));
+    QCOMPARE(errors.size(),0);
+    QVERIFY(f.facade.shutdown());
+}
+
+void PhaseGTests::neteaseVideoTagsFillSavedEntriesOnlyFromLinkedSongs(){
+    Fixture f;QVERIFY(f.ok);
+    ai::AiRuntime ai(&f.library);
+    OnlineMusicBridge netease(&f.library,&f.facade,&f.lyrics,&ai,&f.artwork,nullptr,&f.transport);
+    Track video;video.id=neteaseVideoTrackId("mv:24");video.hash="netease:mv:24";video.title="Saved MV";
+    const auto list=f.library.createPlaylist("Saved");QVERIFY(f.library.addPlaylistEntries(list,{video}));
+    f.transport.responses={
+        R"({"code":200,"data":{"id":24,"name":"Saved MV","artists":[{"name":"Actual artist"}]}})",
+        R"({"code":200,"result":{"songs":[
+            {"id":1,"mvid":11,"album":{"name":"Unrelated album"}},
+            {"id":2,"mvid":24,"album":{"name":"Linked album"}}]}})"};
+    netease.enrichVideoTags({{"id","mv:24"},{"title",video.title}});
+    QTRY_COMPARE(f.library.playlistEntries(list).first().artist,QString("Actual artist"));
+    QCOMPARE(f.library.playlistEntries(list).first().album,QString("Linked album"));
+    QCOMPARE(f.transport.paths,(QStringList{"/api/v1/mv/detail","/api/search/get/web"}));
+
+    Track mlog;mlog.id=neteaseVideoTrackId("mlog:saved");mlog.hash="netease:mlog:saved";mlog.title="Saved Mlog";
+    QVERIFY(f.library.addPlaylistEntries(list,{mlog}));
+    f.transport.responses={R"({"code":200,"data":{"resource":{"content":{"title":"Saved Mlog"},
+        "profile":{"nickname":"Saved uploader"}}}})"};
+    netease.enrichVideoTags({{"id","mlog:saved"},{"title",mlog.title}});
+    QTRY_COMPARE(f.library.playlistEntries(list).last().artist,QString("Saved uploader"));
+    QCOMPARE(f.library.playlistEntries(list).last().title,mlog.title);
+    QCOMPARE(f.transport.paths.last(),QString("/api/mlog/detail/v1"));
+}
+
+void PhaseGTests::doubleClickRebindsTheQueueWithoutRestartingPlayback(){
+    QTemporaryDir dir;Library library(dir.filePath("data"));QVERIFY(library.open());
+    QVERIFY(library.setSetting("qml.reduceMotion",true));
+    const auto wave=syntheticWave(dir.filePath("media"));QVERIFY(!wave.isEmpty());
+    Track local;local.file=wave;local.hash="local-current-fixture";local.title="Local A";local.duration=12000;
+    const auto a=library.insert(local);QVERIFY(a>0);
+    local.file=syntheticWave(dir.filePath("other"));local.hash="local-next-fixture";local.title="Local B";
+    const auto b=library.insert(local);QVERIFY(b>0);
+    const auto first=library.createPlaylist("Y"),second=library.createPlaylist("Z");
+    QVERIFY(library.addToPlaylist(first,{a}));
+    QVERIFY(library.addToPlaylist(second,{a,b}));
+    QmlShell shell(&library,nullptr,true);QVERIFY(shell.load());
+    auto *window=shell.window();window->resize(1240,800);
+    auto *root=window->contentItem();auto *facade=shell.facade();auto *bridge=shell.libraryBridge();
+    QSignalSpy attempts(facade,&PlaybackFacade::playbackAttemptStarted);
+    const auto doubleClick=[&](qint64 id){
+        const auto name="trackTitle-"+QString::number(id);
+        QTRY_VERIFY(visual(root,name)&&visual(root,name)->isVisible());
+        const auto *title=visual(root,name);
+        const auto point=title->mapToScene(QPointF(4,title->height()/2)).toPoint();
+        window->grabWindow();
+        QTest::mouseDClick(window,Qt::LeftButton,Qt::NoModifier,point);
+        QTRY_VERIFY(window->property("lyricsOpen").toBool());
+    };
+
+    QVERIFY(bridge->openPlaylist(QString::number(first)));
+    facade->setMode(Mode::Sequential);
+    bridge->play(QString::number(a));
+    QTRY_VERIFY(facade->playing()&&facade->seekable());
+    facade->seek(3000);QTRY_VERIFY(facade->position()>=3000);
+    attempts.clear();
+    doubleClick(a);
+    QCOMPARE(attempts.size(),0);
+    QVERIFY(QMetaObject::invokeMethod(window,"closeLyrics"));
+    QVERIFY(bridge->openPlaylist(QString::number(second)));
+    doubleClick(a);
+    QCOMPARE(facade->current().id,a);
+    QCOMPARE(facade->queue().items,(QVector<qint64>{a,b}));
+    QTRY_COMPARE(shell.upcomingModel()->firstTitle(),QString("Local B"));
+    QVERIFY(facade->position()>=3000);
+    QCOMPARE(attempts.size(),0);
+    QVERIFY(QMetaObject::invokeMethod(window,"closeLyrics"));
+
+    Track remote;remote.id=OnlineMusicBridge::TrackBase+610;remote.hash="netease:610";
+    remote.title="Online A";remote.duration=12000;remote.onlineMetadata["id"]="610";
+    Track sibling=remote;sibling.id++;sibling.hash="netease:611";sibling.title="Online B";sibling.onlineMetadata["id"]="611";
+    QVERIFY(library.addPlaylistEntries(first,{remote}));
+    QVERIFY(library.addPlaylistEntries(second,{remote,sibling}));
+    disconnect(facade,&PlaybackFacade::onlineSourceRequested,shell.onlineMusicBridge(),nullptr);
+    QSignalSpy sources(facade,&PlaybackFacade::onlineSourceRequested);
+    connect(facade,&PlaybackFacade::onlineSourceRequested,facade,[&](qint64 id){
+        if(sources.size()==1)facade->setOnlineSource(id,QUrl::fromLocalFile(wave));
+        else facade->failOnlineSource(id,"Reloaded already playing media");
+    });
+    QVERIFY(bridge->openPlaylist(QString::number(first)));
+    bridge->play(QString::number(remote.id));
+    QTRY_VERIFY(facade->playing()&&facade->seekable());
+    facade->seek(3000);QTRY_VERIFY(facade->position()>=3000);
+    attempts.clear();
+    QVERIFY(bridge->openPlaylist(QString::number(second)));
+    doubleClick(remote.id);
+    QCOMPARE(facade->current().id,remote.id);
+    QCOMPARE(facade->queueOrigin(remote.id).value("customPlaylistKey").toString(),QString::number(second));
+    QTRY_COMPARE(shell.upcomingModel()->firstTitle(),QString("Online B"));
+    QVERIFY(facade->position()>=3000);
+    QCOMPARE(sources.size(),1);
+    QCOMPARE(attempts.size(),0);
+    QVERIFY(shell.shutdown());
+}
+
+void PhaseGTests::savedOnlineVideoUsesItsCoverInExpandedPlayback(){
+    QTemporaryDir dir;Library library(dir.filePath("data"));QVERIFY(library.open());
+    QVERIFY(library.setSetting("qml.reduceMotion",true));
+    QImage cover(160,90,QImage::Format_RGB32);cover.fill(Qt::darkCyan);
+    QBuffer png;QVERIFY(png.open(QIODevice::WriteOnly));QVERIFY(cover.save(&png,"PNG"));
+    QTcpServer origin;QVERIFY(origin.listen(QHostAddress::LocalHost));
+    int coverRequests=0;
+    connect(&origin,&QTcpServer::newConnection,&origin,[&]{
+        while(auto *socket=origin.nextPendingConnection()){
+            connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);
+            connect(socket,&QTcpSocket::readyRead,socket,[&,socket]{
+                socket->readAll();++coverRequests;
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: "+
+                              QByteArray::number(png.size())+"\r\nConnection: close\r\n\r\n"+png.data());
+                socket->disconnectFromHost();
+            });
+        }
+    });
+    Track track;track.id=bilibiliTrackId("BVcover");track.hash="bilibili:BVcover";
+    track.title="Saved video";track.duration=12000;
+    track.cover=QString("http://127.0.0.1:%1/cover.png").arg(origin.serverPort());
+    const auto playlist=library.createPlaylist("Videos");QVERIFY(library.addPlaylistEntries(playlist,{track}));
+    QVERIFY(!library.playlistEntries(playlist).first().onlineMetadata.contains("cover"));
+
+    QmlShell shell(&library,nullptr,true);
+    QVERIFY(shell.settingsBridge()->setPreference("playerCoverBackground",true));
+    QVERIFY(shell.load());
+    auto *facade=shell.facade();auto *window=shell.window();
+    const auto wave=syntheticWave(dir.filePath("audio"));QVERIFY(!wave.isEmpty());
+    disconnect(facade,&PlaybackFacade::onlineSourceRequested,shell.bilibiliBridge(),nullptr);
+    connect(facade,&PlaybackFacade::onlineSourceRequested,facade,[&](qint64 id){
+        facade->setOnlineSource(id,QUrl::fromLocalFile(wave));
+    });
+    auto *bridge=shell.libraryBridge();
+    QVERIFY(bridge->openPlaylist(QString::number(playlist)));
+    bridge->play(QString::number(track.id));
+    QVERIFY(QMetaObject::invokeMethod(window,"showLyrics"));
+    QTRY_VERIFY(visual(window->contentItem(),"playerBackdrop"));
+    auto *backdrop=visual(window->contentItem(),"playerBackdrop");
+    QTRY_VERIFY(shell.playbackBridge()->coverUrl().isLocalFile());
+    QTRY_COMPARE(backdrop->property("status").toInt(),1);
+    QVERIFY(coverRequests>0);
+    const auto url=backdrop->property("source").toUrl();
+    QCOMPARE(QUrlQuery(url).queryItemValue("file",QUrl::FullyDecoded),shell.playbackBridge()->coverUrl().toString());
+    QVERIFY(shell.shutdown());
+}
+
 void PhaseGTests::compactChromeAndFixedPlaylistHeaderFollowThePreferences(){
     QTemporaryDir dir;Library library(dir.filePath("data"));QVERIFY(library.open());QVERIFY(library.setSetting("qml.reduceMotion",true));
     QVector<qint64> ids;for(int i=0;i<30;++i){const auto wave=syntheticWave(library.absolute(QString("Music/mock-%1").arg(i)));Track t;t.file=QDir(library.root()).relativeFilePath(wave);t.hash=t.file;t.title=i?QString("Long synthetic title ").repeated(12):"Short title";t.artist="Artist";ids.append(library.insert(t));}
@@ -654,9 +1865,19 @@ void PhaseGTests::widthToggleKeepsTheRightEdgeAndRestoresFromTheNarrowestWindow(
     QTemporaryDir dir;Library library(dir.filePath("data"));QVERIFY(library.open());QVERIFY(library.setSetting("qml.reduceMotion",true));QmlShell shell(&library,nullptr,true);QVERIFY(shell.load());auto *w=shell.window();auto *root=w->contentItem();
     const auto wave=syntheticWave(dir.path());QVector<qint64> queueIds;for(int i=0;i<2;++i){Track track;track.file=wave;track.hash=QString("width-toggle-queue-%1").arg(i);track.title="Width toggle queue";track.duration=12000;queueIds.append(library.insert(track));QVERIFY(queueIds.last()>0);}shell.facade()->play(queueIds,queueIds[0]);QTRY_VERIFY(shell.upcomingModel()->count()>0);
     w->resize(1000,700);w->setPosition(20,30);w->requestActivate();QVERIFY(QTest::qWaitForWindowActive(w));QTest::qWait(100);
-    auto click=[&]{auto *button=visual(root,"playbackWidthButton");if(!button||!button->isVisible())return false;const auto point=button->mapToScene(QPointF(18,18)).toPoint();if(!QRect(0,0,w->width(),w->height()).contains(point))return false;QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,point);return true;};
+    const auto click = [&] {
+        w->grabWindow();
+        auto *button = visual(root, "playbackWidthButton");
+        if (!button || !button->isVisible() || !button->isEnabled()) return false;
+        const auto point = button->mapToScene(button->boundingRect().center()).toPoint();
+        if (!QRect(QPoint(), w->size()).contains(point)) return false;
+        QSignalSpy clicked(button, SIGNAL(clicked()));
+        QTest::mouseClick(w, Qt::LeftButton, Qt::NoModifier, point);
+        return clicked.count() == 1;
+    };
     for(int pass=0;pass<2;++pass){const int right=w->x()+w->width(),top=w->y(),height=w->height();QVERIFY(click());QTRY_COMPARE(w->width(),414);QTRY_COMPARE(w->x()+w->width(),right);QCOMPARE(w->height(),height);QCOMPARE(w->y(),top);QTRY_VERIFY(w->property("narrowLayout").toBool());QTest::qWait(80);QVERIFY(click());QTRY_COMPARE(w->width(),1000);QCOMPARE(w->x()+w->width(),right);QCOMPARE(w->height(),height);}
     QCOMPARE(library.setting("wideWindowWidth").toInt(),1000);SettingsBridge reopened(&library);QCOMPARE(reopened.values().value("wideWindowWidth").toInt(),1000);
+    QTRY_VERIFY(!w->property("widthSwitchActive").toBool());
     QVERIFY(shell.settingsBridge()->setPreference("animationMode",0));
     for(int target:{414,1000}){
         const int from=w->width(),right=w->x()+w->width(),height=w->height();QSignalSpy widths(w,&QWindow::widthChanged);QSignalSpy frames(w,&QQuickWindow::frameSwapped);
@@ -668,7 +1889,9 @@ void PhaseGTests::widthToggleKeepsTheRightEdgeAndRestoresFromTheNarrowestWindow(
             if(p>.03&&p<.98){auto *queue=visual(root,"nextQueuePanel");if(queueWidth<0){queueWidth=queue->width();queueY=queue->y();}else queueStable&=qAbs(queue->width()-queueWidth)<.5&&qAbs(queue->y()-queueY)<.5;}
             if(p>.03&&p<.4){++earlySamples;auto *sidebar=visual(root,"sidebar"),*volume=visual(root,"playerRight"),*queue=visual(root,"nextQueuePanel");if(target>from){earlySidebar|=sidebar->width()>0&&sidebar->opacity()>0;earlyVolume|=volume->opacity()>0;earlyQueue|=queue->width()>0&&queue->opacity()>0;}else{earlySidebar|=sidebar->opacity()<.98;earlyVolume|=volume->opacity()<.98;earlyQueue|=queue->opacity()<.98;}}
         });
-        QVERIFY(click());QTRY_VERIFY(w->property("widthSwitchRunning").toBool());
+        QSignalSpy transition(w, SIGNAL(widthSwitchActiveChanged()));
+        QVERIFY(click());
+        QTRY_VERIFY(transition.count() > 0);
         bool intermediate=false;QStringList samples;QElapsedTimer timer;timer.start();while(timer.elapsed()<450){QTest::qWait(15);const int width=w->width();samples.append(QString::number(timer.elapsed())+":"+QString::number(width)+"/"+w->property("widthSwitchProgress").toString());intermediate|=width>qMin(from,target)&&width<qMax(from,target);QVERIFY(qAbs(w->x()+width-right)<=1);QCOMPARE(w->height(),height);}
         disconnect(observe);QVERIFY(queueStable);QVERIFY2(synchronized,qPrintable(syncFailures.join(";")));QVERIFY(earlySamples>0);QVERIFY(earlySidebar);QVERIFY(earlyVolume);QVERIFY(earlyQueue);
         for(const auto &row:widths){const int width=row[0].toInt();intermediate|=width>qMin(from,target)&&width<qMax(from,target);samples.append(QString("signal:%1").arg(width));}QVERIFY2(intermediate,qPrintable(samples.join(",")));QVERIFY2(frames.size()>=3,qPrintable(QString("Only %1 rendered frames").arg(frames.size())));qInfo()<<"width transition"<<from<<target<<"size changes"<<widths.size()<<"presented frames"<<frames.size();QTRY_COMPARE(w->width(),target);QTRY_VERIFY(!w->property("widthSwitchRunning").toBool());QTRY_VERIFY(!w->property("widthSwitchActive").toBool());QTest::qWait(30);auto *footer=visual(root,"playPauseButton"),*filters=visual(root,"libraryFilterRow");QVERIFY(footer&&filters);const auto footerX=footer->mapToScene(QPointF()).x(),filterHeight=filters->height();QTest::qWait(360);QVERIFY(qAbs(footer->mapToScene(QPointF()).x()-footerX)<.5);QVERIFY(qAbs(filters->height()-filterHeight)<.5);
@@ -702,11 +1925,36 @@ void PhaseGTests::membershipModesAndDiscoverySettingsFollowAccountFacts(){
     transport.responses={R"({"status":1,"data":{"lists":[{"FileHash":"VIP","SongName":"Synthetic premium song","Duration":10,"PayType":1}]}})"};QVERIFY(QMetaObject::invokeMethod(page,"submitSearch",Q_ARG(QVariant,"synthetic")));QTRY_COMPARE(source.songs().size(),1);
     auto *badge=visual(root,"onlineAccountMembership"),*avatar=visual(root,"onlineAccountAvatar");QVERIFY(badge&&avatar);
     for(int mode=0;mode<4;++mode){QVERIFY(shell.settingsBridge()->setPreference("vipMarkMode",mode));QTRY_COMPARE(badge->isVisible(),mode==1||mode==2);QTRY_VERIFY(visual(root,"onlineVip-VIP"));QTRY_COMPARE(visual(root,"onlineVip-VIP")->isVisible(),mode==0||mode==2);if(badge->isVisible()){QVERIFY(badge->x()+badge->width()<avatar->x());QVERIFY(qAbs(badge->y()+badge->height()/2-avatar->y()-avatar->height()/2)<.5);}}
+    QVERIFY(!visual(root,"onlineCloudMarker-VIP"));
+    QVERIFY(!shell.settingsBridge()->setPreference("cloudSongMarkMode",3));
+    QVERIFY(!shell.settingsBridge()->setPreference("cloudSongMarkScopes",8));
     QVERIFY(shell.settingsBridge()->setPreference("vipMarkMode",2));const auto membershipFolder=qEnvironmentVariable("RELAXER_PHASE_G_SCREENSHOTS");if(!membershipFolder.isEmpty()){QDir().mkpath(membershipFolder);QTest::qWait(80);w->grabWindow().save(QDir(membershipFolder).filePath("discovery-account-vip.png"));}
     source.logout();QTRY_VERIFY(!badge->isVisible());QVERIFY(!source.vip());
     QVERIFY(shell.appBridge()->navigate(3));QTRY_VERIFY(visual(root,"settingsDiscoveryCard"));auto *discovery=visual(root,"settingsDiscoveryCard");QVERIFY(discovery->y()>visual(root,"settingsAppearanceCard")->y());QVERIFY(discovery->y()<visual(root,"settingsPlaybackCard")->y());
     auto *actions=visual(root,"customizeDiscoveryActions");QVERIFY(actions);QVERIFY(discovery->isAncestorOf(actions));
-    for(int width:{1240,414}){w->resize(width,790);QTest::qWait(100);QCOMPARE(visual(root,"vipMarkModeSetting")->isVisible(),width==414);for(int i=0;i<4;++i)QCOMPARE(visual(root,QString("vipMarkOption-%1").arg(i))->isVisible(),width==1240);const auto folder=qEnvironmentVariable("RELAXER_PHASE_G_SCREENSHOTS");if(!folder.isEmpty()){QDir().mkpath(folder);auto *flick=visual(root,"settingsScroll")->property("contentItem").value<QObject *>();flick->setProperty("contentY",discovery->y());QTest::qWait(40);w->grabWindow().save(QDir(folder).filePath(QString("discovery-settings-%1.png").arg(width)));}}
+    auto *accountToggle=visual(discovery,"vipMarkAccount"),*songToggle=visual(discovery,"vipMarkSong");
+    QVERIFY(accountToggle&&songToggle);
+    for(int width:{1240,414}){
+        w->resize(width,790);QTest::qWait(100);
+        QVERIFY(accountToggle->isVisible()&&songToggle->isVisible());
+        QCOMPARE(accountToggle->mapToScene(QPointF()).y(),songToggle->mapToScene(QPointF()).y());
+        QVERIFY(accountToggle->mapToScene(QPointF(accountToggle->width(),0)).x()<songToggle->mapToScene(QPointF()).x());
+        QVERIFY(songToggle->mapToScene(QPointF(songToggle->width(),0)).x()<w->width());
+        const auto folder=qEnvironmentVariable("RELAXER_PHASE_G_SCREENSHOTS");
+        if(!folder.isEmpty()){QDir().mkpath(folder);auto *flick=visual(root,"settingsScroll")->property("contentItem").value<QObject *>();flick->setProperty("contentY",discovery->y());QTest::qWait(40);w->grabWindow().save(QDir(folder).filePath(QString("discovery-settings-%1.png").arg(width)));}
+    }
+    const auto toggle=[w](QQuickItem *button){
+        auto *scroll=button->window()->contentItem();
+        auto *flick=visual(scroll,"settingsScroll")->property("contentItem").value<QQuickItem *>();
+        const auto y=button->mapToItem(flick,QPointF()).y();
+        flick->setProperty("contentY",flick->property("contentY").toReal()+y-110);
+        QTest::qWait(40);
+        QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,button->mapToScene(button->boundingRect().center()).toPoint());
+    };
+    toggle(accountToggle);QTRY_COMPARE(shell.settingsBridge()->values().value("vipMarkMode").toInt(),0);
+    toggle(songToggle);QTRY_COMPARE(shell.settingsBridge()->values().value("vipMarkMode").toInt(),3);
+    toggle(accountToggle);QTRY_COMPARE(shell.settingsBridge()->values().value("vipMarkMode").toInt(),1);
+    toggle(songToggle);QTRY_COMPARE(shell.settingsBridge()->values().value("vipMarkMode").toInt(),2);
     QVERIFY(!shell.settingsBridge()->setPreference("vipMarkMode",4));SettingsBridge reopened(&library);QCOMPARE(reopened.values().value("vipMarkMode").toInt(),2);QVERIFY2(shell.warnings().isEmpty(),qPrintable(shell.warnings().join('\n')));
 }
 void PhaseGTests::catalogScrollBarsCanBeDragged(){
@@ -720,7 +1968,14 @@ void PhaseGTests::catalogScrollBarsCanBeDragged(){
         const QPoint outside(5,5);QEvent leave(QEvent::Leave);QCoreApplication::sendEvent(w,&leave);
         QEnterEvent enter(outside,outside,w->mapToGlobal(outside));QCoreApplication::sendEvent(w,&enter);
         QTest::mouseMove(w,QPoint(6,5));QTest::mouseMove(w,QPoint(5,5));QTest::qWait(30);if(bar->isVisible()){qInfo()<<"visible outside"<<bar->parentItem()->objectName()<<bar->property("hoverTarget");return false;}
-        QTest::mouseMove(w,list->mapToScene(QPointF(list->width()/2,list->height()/2)).toPoint());QTest::qWait(30);if(!bar->isVisible()){qInfo()<<"hidden inside"<<bar->parentItem()->objectName()<<bar->property("size")<<bar->property("hoverTarget")<<list->isVisible();return false;}
+        const auto center = list->mapToScene(list->boundingRect().center()).toPoint();
+        QTest::mouseMove(w, center - QPoint(1, 0));
+        QTest::mouseMove(w, center);
+        if (!QTest::qWaitFor([&] { return bar->isVisible(); }, 1000)) {
+            qInfo() << "hidden inside" << bar->parentItem()->objectName() << bar->property("size")
+                    << bar->property("hoverTarget") << list->isVisible();
+            return false;
+        }
         if(bar->mapToScene(QPointF()).y()<list->mapToScene(QPointF()).y()){qInfo()<<"bad top";return false;}
         const auto shots=qEnvironmentVariable("RELAXER_PHASE_G_SCREENSHOTS");if(!shots.isEmpty()){QDir().mkpath(shots);w->grabWindow().save(QDir(shots).filePath("catalog-hover-"+shell.libraryBridge()->playlistId()+".png"));}
 auto *thumb=bar->property("contentItem").value<QQuickItem *>();if(!thumb)return false;const auto from=thumb->mapToScene(QPointF(thumb->width()/2,thumb->height()/2)).toPoint();const qreal before=list->property("contentY").toReal();QTest::mousePress(w,Qt::LeftButton,Qt::NoModifier,from);QTest::mouseMove(w,from+QPoint(0,60),30);QTest::mouseRelease(w,Qt::LeftButton,Qt::NoModifier,from+QPoint(0,60));QTest::qWait(40);if(list->property("contentY").toReal()<=before+10)qInfo()<<"drag failed"<<bar->x()<<bar->y()<<bar->height()<<from<<before<<list->property("contentY");return list->property("contentY").toReal()>before+10;};
@@ -943,7 +2198,13 @@ void PhaseGTests::videoMirrorFallbackResumesAndCannotReviveASkippedTrack(){
 }
 
 
+void PhaseGTests::dashVideoAndAudioShareTheQtClockAndQualityCeiling_data()
+{
+    addDashOutputModes();
+}
+
 void PhaseGTests::dashVideoAndAudioShareTheQtClockAndQualityCeiling(){
+    QFETCH(bool, nativeOutput);
     Fixture f;QVERIFY(f.ok);QVector<QByteArray> files;QVector<QJsonObject> media;
     for(int i=0;i<2;++i){
         const auto path=f.dir.filePath(i==0?"video.mp4":"audio.mp4");QProcess encoder;
@@ -977,10 +2238,52 @@ void PhaseGTests::dashVideoAndAudioShareTheQtClockAndQualityCeiling(){
     selected=BilibiliBridge::selectDash(response,100,"standard");QCOMPARE(selected.first.value("id").toInt(),80);QCOMPARE(selected.second.value("id").toInt(),30216);
     auto dash=response["dash"].toObject();dash.remove("flac");response["dash"]=dash;selected=BilibiliBridge::selectDash(response,64,"hires");QCOMPARE(selected.first.value("id").toInt(),64);QCOMPARE(selected.second.value("id").toInt(),30280);
     Track track;track.id=5000000000088LL;track.hash="bilibili:BVdashGenerated";track.title="Generated DASH";track.duration=4000;
+    if (nativeOutput) {
+        const auto control = audio_device_fixture::probe(f.dir.filePath("audio.mp4"));
+        QVERIFY2(control.status != audio_device_fixture::Status::FixtureError, qPrintable(control.detail));
+        if (control.status == audio_device_fixture::Status::EnvironmentBlocked)
+            QSKIP(qPrintable(control.detail));
+        PlaybackFacade native(&f.library, nullptr, false);
+        native.setVolume(0);
+        QVideoSink sink;
+        native.setVideoSink(&sink);
+        QSignalSpy failures(&native, &PlaybackFacade::playbackFailure);
+        connect(&native, &PlaybackFacade::onlineSourceRequested, &native, [&](qint64 id) {
+            native.setOnlineDashSource(id, media[0], media[1]);
+        });
+        native.setMode(Mode::Sequential);
+        native.playOnline({track}, track.id);
+        QTRY_VERIFY_WITH_TIMEOUT(sink.videoFrame().isValid() && native.playing() && native.seekable()
+                                 && native.position() >= 300, 8000);
+        auto *player = onlinePlayer(native);
+        QVERIFY(player && player->audioOutput());
+        BilibiliBridge controller(&f.library, &native, nullptr, nullptr, &f.transport);
+        disconnect(&native, nullptr, &controller, nullptr);
+        for (int i = 0; i < 12; ++i) {
+            native.seek(500);
+            qInfo() << "Native quality reload" << i;
+            controller.setQuality(i % 2 ? "80" : "64");
+            controller.setAudioQuality(i % 2 ? "hires" : "high");
+            QTest::qWait(120);
+            QTRY_VERIFY(native.playing());
+            QTRY_VERIFY(native.seekable());
+            QTRY_VERIFY(native.position() >= 500);
+        }
+        native.seek(1500);
+        native.toggle();
+        QTRY_VERIFY(!native.playing());
+        controller.setQuality("120");
+        controller.setAudioQuality("standard");
+        QTRY_VERIFY(native.seekable() && native.position() >= 1500);
+        QVERIFY(!native.playing());
+        QCOMPARE(failures.size(), 0);
+        QVERIFY(native.shutdown());
+        return;
+    }
     QVideoSink sink;f.facade.setVideoSink(&sink);QSignalSpy failures(&f.facade,&PlaybackFacade::playbackFailure);
     connect(&f.facade,&PlaybackFacade::onlineSourceRequested,&f.facade,[&](qint64 id){f.facade.setOnlineDashSource(id,media[0],media[1]);});f.facade.setMode(Mode::Sequential);f.facade.playOnline({track},track.id);
     QTRY_VERIFY_WITH_TIMEOUT(sink.videoFrame().isValid(),8000);QCOMPARE(failures.size(),0);QTRY_VERIFY(f.facade.seekable());
-    QMediaPlayer *player=nullptr;for(auto *candidate:f.facade.findChildren<QMediaPlayer *>())if(candidate!=f.facade.backend()->media())player=candidate;QVERIFY(player);QVERIFY(player->hasAudio());QVERIFY(!player->hasVideo());QVERIFY(sink.videoFrame().isValid());QCOMPARE(sink.videoFrame().size(),QSize(160,90));QTRY_VERIFY(qAbs(sink.videoFrame().startTime()/1000-player->position())<=150);QVERIFY(player->audioBufferOutput());QSignalSpy samples(player->audioBufferOutput(),&QAudioBufferOutput::audioBufferReceived);QTRY_VERIFY(samples.size()>0);QCOMPARE(samples.first().first().value<QAudioBuffer>().format().sampleRate(),96000);
+    auto *player=onlinePlayer(f.facade);QVERIFY(player);QVERIFY(player->hasAudio());QVERIFY(!player->hasVideo());QVERIFY(sink.videoFrame().isValid());QCOMPARE(sink.videoFrame().size(),QSize(160,90));QTRY_VERIFY(qAbs(sink.videoFrame().startTime()/1000-player->position())<=150);QVERIFY(player->audioBufferOutput());QSignalSpy samples(player->audioBufferOutput(),&QAudioBufferOutput::audioBufferReceived);QTRY_VERIFY(samples.size()>0);QCOMPARE(samples.first().first().value<QAudioBuffer>().format().sampleRate(),96000);
     f.facade.seek(2000);QTRY_VERIFY(f.facade.position()>=2000);
     f.facade.toggle();QTRY_VERIFY(!f.facade.playing());
     f.facade.refreshOnlineSource();QTRY_VERIFY(f.facade.seekable());QTest::qWait(250);
@@ -990,14 +2293,6 @@ void PhaseGTests::dashVideoAndAudioShareTheQtClockAndQualityCeiling(){
     for(int i=0;i<12;++i){f.facade.seek(500);qInfo()<<"Live quality reload"<<i;controller.setQuality(i%2?"80":"64");controller.setAudioQuality(i%2?"hires":"high");QTest::qWait(120);QTRY_VERIFY(f.facade.playing());QTRY_VERIFY(f.facade.seekable());QTRY_VERIFY(f.facade.position()>=500);}
     f.facade.seek(1500);f.facade.toggle();QTRY_VERIFY(!f.facade.playing());controller.setQuality("120");controller.setAudioQuality("standard");QTRY_VERIFY(f.facade.seekable());QTRY_VERIFY(f.facade.position()>=1500);QVERIFY(!f.facade.playing());
     QCOMPARE(failures.size(),0);QVERIFY(f.facade.shutdown());
-    // Exercise the normal audio-device path as well as the decode-only tap.
-    const auto skip=qgetenv("RELAXER_SKIP_AUDIO_DEVICE_TESTS");qunsetenv("RELAXER_SKIP_AUDIO_DEVICE_TESTS");const auto restore=qScopeGuard([skip]{if(skip.isNull())qunsetenv("RELAXER_SKIP_AUDIO_DEVICE_TESTS");else qputenv("RELAXER_SKIP_AUDIO_DEVICE_TESTS",skip);});
-    PlaybackFacade native(&f.library,nullptr,false);QVideoSink nativeSink;native.setVideoSink(&nativeSink);QSignalSpy nativeFailures(&native,&PlaybackFacade::playbackFailure);
-    connect(&native,&PlaybackFacade::onlineSourceRequested,&native,[&](qint64 id){native.setOnlineDashSource(id,media[0],media[1]);});native.playOnline({track},track.id);QTRY_VERIFY_WITH_TIMEOUT(nativeSink.videoFrame().isValid(),8000);
-    BilibiliBridge nativeController(&f.library,&native,nullptr,nullptr,&f.transport);disconnect(&native,nullptr,&nativeController,nullptr);
-    for(int i=0;i<12;++i){native.seek(500);qInfo()<<"Native quality reload"<<i;nativeController.setQuality(i%2?"80":"64");nativeController.setAudioQuality(i%2?"hires":"high");QTest::qWait(120);QTRY_VERIFY(native.playing());QTRY_VERIFY(native.seekable());QTRY_VERIFY(native.position()>=500);}
-    native.seek(1500);native.toggle();QTRY_VERIFY(!native.playing());nativeController.setQuality("120");nativeController.setAudioQuality("standard");QTRY_VERIFY(native.seekable());QTRY_VERIFY(native.position()>=1500);QVERIFY(!native.playing());
-    QCOMPARE(nativeFailures.size(),0);QVERIFY(native.shutdown());
 }
 
 
@@ -1204,13 +2499,27 @@ void PhaseGTests::queueEditorAndEmptyFooterRespectControlsAndAudio(){
     capture(w,"queue-footer-wide");panel->setProperty("panelExpanded",true);QTest::qWait(50);auto *row=visual(panel,"upcomingDelegate");QVERIFY(tap(row,Qt::RightButton));
     auto *context=panel->findChild<QObject *>("upcomingContextMenu");QVERIFY(context);QTRY_VERIFY(context->property("opened").toBool());
     auto *down=qobject_cast<QQuickItem *>(panel->findChild<QObject *>("upcomingMoveDown"));QVERIFY(down&&down->isEnabled());capture(w,"queue-context-wide");QVERIFY(tap(down));QTRY_COMPARE(shell.upcomingModel()->firstTrackKey(),QString::number(ids[2]));
-    QTRY_VERIFY(!context->property("visible").toBool());QVERIFY(tap(visual(panel,"upcomingEditButton")));auto *edit=panel->findChild<QObject *>("upcomingEditMenu");QVERIFY(edit);QTRY_VERIFY(edit->property("opened").toBool());
-    capture(w,"queue-edit-wide-before-multiselect");auto *begin=panel->findChild<QObject *>("upcomingBeginSelection");QSignalSpy triggered(begin,SIGNAL(triggered()));QVERIFY(triggered.isValid());QVERIFY(tap(qobject_cast<QQuickItem *>(begin)));capture(w,"queue-edit-wide-after-click");QTRY_COMPARE(triggered.size(),1);QTRY_VERIFY(panel->property("selectionMode").toBool());QTRY_VERIFY(!edit->property("visible").toBool());
+    QTRY_VERIFY(!context->property("visible").toBool());
+    QVERIFY(tap(visual(panel,"upcomingEditButton")));
+    QTRY_VERIFY(panel->property("selectionMode").toBool());
+    QVERIFY(!panel->property("menuOpen").toBool());
     for(auto id:{ids[2],ids[1]}){auto *box=visual(panel,"upcomingSelect-"+QString::number(id));QVERIFY(box&&box->isVisible());QVERIFY(tap(box));QTRY_VERIFY(box->property("checked").toBool());}
-    capture(w,"queue-multiselect-wide");QVERIFY(tap(visual(panel,"upcomingDeleteSelected")));QVERIFY(panel->property("selectionMode").toBool());QVERIFY(!edit->property("visible").toBool());
+    capture(w,"queue-multiselect-wide");QVERIFY(tap(visual(panel,"upcomingDeleteSelected")));QVERIFY(panel->property("selectionMode").toBool());QVERIFY(!panel->property("menuOpen").toBool());
     QTRY_VERIFY(!shell.facade()->queue().items.contains(ids[1]));QVERIFY(!shell.facade()->queue().items.contains(ids[2]));QCOMPARE(shell.facade()->queue().items,(QVector<qint64>{ids[0],ids[3],ids[4],ids[5],ids[6],ids[7]}));QCOMPARE(shell.facade()->current().id,ids[0]);QVERIFY(shell.facade()->playing());
     const auto wanted=shell.upcomingModel()->firstTrackKey();QVERIFY(shell.upcomingModel()->locateTrack(wanted));QTRY_COMPARE(shell.libraryBridge()->playlistId(),QString::number(playlist));QTRY_COMPARE(shell.libraryModel()->selectedId(),wanted);
-    panel->setProperty("panelExpanded",true);QVERIFY(tap(visual(panel,"upcomingEditButton")));QTRY_VERIFY(edit->property("opened").toBool());QVERIFY(tap(qobject_cast<QQuickItem *>(panel->findChild<QObject *>("upcomingClear"))));QTRY_COMPARE(shell.upcomingModel()->count(),0);QVERIFY(!metadata->isVisible());QVERIFY(!panel->isVisible());QCOMPARE(sources.size(),0);QCOMPARE(attempts.size(),0);QCOMPARE(shell.facade()->current().id,ids[0]);
+    auto *progress=visual(root,"playbackProgress");QVERIFY(progress);
+    QTRY_VERIFY(progress->property("value").toReal()>0);
+    QVERIFY(QMetaObject::invokeMethod(w,"showLyrics"));
+    QTRY_VERIFY(w->property("playerSettled").toBool());
+    panel->setProperty("panelExpanded",true);
+    QVERIFY(tap(visual(panel,"upcomingDelegate"),Qt::RightButton));
+    QTRY_VERIFY(context->property("opened").toBool());
+    QVERIFY(tap(qobject_cast<QQuickItem *>(panel->findChild<QObject *>("upcomingClear"))));
+    QTRY_COMPARE(shell.upcomingModel()->count(),0);
+    QTRY_VERIFY(!w->property("playerPresented").toBool());
+    QTRY_VERIFY(!shell.facade()->playing());
+    QTRY_COMPARE(progress->property("value").toReal(),0.);
+    QVERIFY(!metadata->isVisible());QVERIFY(!panel->isVisible());QCOMPARE(sources.size(),0);QCOMPARE(attempts.size(),0);QCOMPARE(shell.facade()->current().id,ids[0]);
     capture(w,"queue-empty-wide");w->resize(414,790);QTest::qWait(120);capture(w,"queue-empty-compact");QVERIFY(!visual(root,"compactQueueButton")->isVisible());QVERIFY(QMetaObject::invokeMethod(w,"toggleMiniPlayer"));QTRY_VERIFY(w->property("miniMode").toBool());QTRY_VERIFY(!w->property("miniSwitching").toBool());
     auto *mini=visual(root,"miniPlayer");QVERIFY(mini);QVERIFY(!visual(mini,"miniQueueButton")->isVisible());QVERIFY(QMetaObject::invokeMethod(mini,"openQueue"));auto *popup=mini->findChild<QObject *>("miniQueuePopup");QVERIFY(popup);QVERIFY(!popup->property("visible").toBool());capture(w,"queue-empty-mini");
     QVERIFY(QMetaObject::invokeMethod(w,"toggleMiniPlayer"));QTRY_VERIFY(!w->property("miniMode").toBool());QTRY_VERIFY(!w->property("miniSwitching").toBool());
@@ -1224,18 +2533,25 @@ void PhaseGTests::queueMenusStayUsableInCompactAndMiniWindows(){
     auto tap=[](QQuickItem *item,Qt::MouseButton button=Qt::LeftButton){if(!item||!item->isVisible())return false;QCoreApplication::processEvents();QTest::qWait(30);item->window()->grabWindow();const auto point=item->mapToScene(QPointF(item->width()/2,item->height()/2)).toPoint();QTest::mouseMove(item->window(),point);QTest::mouseClick(item->window(),button,Qt::NoModifier,point);return true;};
     QTRY_COMPARE(visual(root,"playerBar")->property("compactProgress").toReal(),1.);
     auto *compact=visual(root,"compactQueueButton");QVERIFY(compact);QTRY_VERIFY(compact->isVisible());QVERIFY(tap(compact));auto *narrow=w->findChild<QObject *>("narrowQueuePopup");QVERIFY(narrow);QTRY_VERIFY(narrow->property("opened").toBool());
-    auto *surface=narrow->property("contentItem").value<QQuickItem *>();QVERIFY(surface);auto *rows=visual(surface,"upcomingRows");QVERIFY(rows);auto *panel=rows->parentItem();QVERIFY(tap(visual(panel,"upcomingEditButton")));auto *editor=panel->findChild<QObject *>("upcomingEditMenu");QVERIFY(editor);QTRY_VERIFY(editor->property("opened").toBool());capture(w,"queue-edit-compact");
-    QVERIFY(tap(qobject_cast<QQuickItem *>(panel->findChild<QObject *>("upcomingBeginSelection"))));QTRY_VERIFY(panel->property("selectionMode").toBool());QTRY_VERIFY(!editor->property("visible").toBool());QVERIFY(QMetaObject::invokeMethod(narrow,"close"));
+    auto *surface=narrow->property("contentItem").value<QQuickItem *>();QVERIFY(surface);auto *rows=visual(surface,"upcomingRows");QVERIFY(rows);auto *panel=rows->parentItem();
+    QVERIFY(tap(visual(panel,"upcomingEditButton")));
+    QTRY_VERIFY(panel->property("selectionMode").toBool());
+    QVERIFY(!panel->property("menuOpen").toBool());
+    capture(w,"queue-edit-compact");
+    QVERIFY(QMetaObject::invokeMethod(narrow,"close"));
     QSignalSpy sources(shell.facade()->backend()->media(),&QMediaPlayer::sourceChanged),attempts(shell.facade(),&PlaybackFacade::playbackAttemptStarted);
     QVERIFY(QMetaObject::invokeMethod(w,"toggleMiniPlayer"));QTRY_VERIFY(w->property("miniMode").toBool());QTRY_VERIFY(!w->property("miniSwitching").toBool());auto *mini=visual(root,"miniPlayer");QVERIFY(mini);
     const QPoint hover(200,28);QEnterEvent enter(hover,hover,w->mapToGlobal(hover));QCoreApplication::sendEvent(w,&enter);QTest::mouseMove(w,QPoint(199,28));QTest::mouseMove(w,hover);
     auto *queueButton=visual(mini,"miniQueueButton");QVERIFY(queueButton);QTRY_VERIFY(queueButton->isVisible());QVERIFY(tap(queueButton));auto *popup=mini->findChild<QObject *>("miniQueuePopup");QVERIFY(popup);QTRY_VERIFY(popup->property("opened").toBool());
     surface=popup->property("contentItem").value<QQuickItem *>();QVERIFY(surface);panel=visual(surface,"miniUpcomingPanel");QVERIFY(panel);auto *row=visual(panel,"upcomingDelegate");QVERIFY(tap(row,Qt::RightButton));auto *menu=panel->findChild<QObject *>("upcomingContextMenu");QVERIFY(menu);QTRY_VERIFY(menu->property("opened").toBool());
     auto *move=qobject_cast<QQuickItem *>(panel->findChild<QObject *>("upcomingMoveDown"));QVERIFY(move);QTest::mouseMove(move->window(),move->mapToScene(QPointF(move->width()/2,move->height()/2)).toPoint());QTest::qWait(200);QVERIFY(popup->property("visible").toBool());capture(surface->window(),"queue-context-mini");QVERIFY(tap(move));QTRY_COMPARE(shell.upcomingModel()->firstTrackKey(),QString::number(ids[2]));QTRY_VERIFY(!menu->property("visible").toBool());
-    QVERIFY(tap(visual(panel,"upcomingEditButton")));editor=panel->findChild<QObject *>("upcomingEditMenu");QVERIFY(editor);QTRY_VERIFY(editor->property("opened").toBool());QVERIFY(tap(qobject_cast<QQuickItem *>(panel->findChild<QObject *>("upcomingBeginSelection"))));QTRY_VERIFY(panel->property("selectionMode").toBool());QTRY_VERIFY(!editor->property("visible").toBool());
-    QVERIFY(tap(visual(panel,"upcomingSelectAll")));QCOMPARE(visual(panel,"upcomingSelectionCount")->property("text").toString(),QString("已选 5"));capture(surface->window(),"queue-selected-mini");
+    QVERIFY(tap(visual(panel,"upcomingEditButton")));
+    QTRY_VERIFY(panel->property("selectionMode").toBool());
+    QVERIFY(!panel->property("menuOpen").toBool());
+    auto *selectAll=visual(panel,"upcomingSelectAll");QVERIFY(selectAll);QTRY_VERIFY(selectAll->isVisible());
+    QVERIFY(tap(selectAll));QCOMPARE(visual(panel,"upcomingSelectionCount")->property("text").toString(),QString("已选 5"));capture(surface->window(),"queue-selected-mini");
     QVERIFY(tap(visual(panel,"upcomingDeleteSelected")));QTRY_COMPARE(shell.upcomingModel()->count(),0);QTRY_VERIFY(!popup->property("visible").toBool());QVERIFY(!queueButton->isVisible());
-    QCOMPARE(shell.facade()->current().id,ids[0]);QVERIFY(shell.facade()->playing());QCOMPARE(sources.size(),0);QCOMPARE(attempts.size(),0);
+    QCOMPARE(shell.facade()->current().id,ids[0]);QVERIFY(!shell.facade()->playing());QCOMPARE(shell.facade()->position(),qint64(0));QCOMPARE(sources.size(),0);QCOMPARE(attempts.size(),0);
     QVERIFY(QMetaObject::invokeMethod(w,"toggleMiniPlayer"));QTRY_VERIFY(!w->property("miniMode").toBool());QTRY_VERIFY(!w->property("miniSwitching").toBool());QVERIFY(!visual(root,"playerMetadata")->isVisible());QVERIFY(!visual(root,"compactQueueButton")->isVisible());
     QVERIFY2(shell.warnings().isEmpty(),qPrintable(shell.warnings().join('\n')));QVERIFY(shell.shutdown());
 }
@@ -1247,7 +2563,12 @@ void PhaseGTests::queueEditingOffersDirectActionsAndConsistentExits(){
     auto tap=[](QQuickItem *item,Qt::MouseButton button=Qt::LeftButton){if(!item||!item->isVisible()||!item->isEnabled()||!QTest::qWaitForWindowExposed(item->window()))return false;QCoreApplication::processEvents();item->window()->grabWindow();const auto point=item->mapToScene(QPointF(item->width()/2,item->height()/2)).toPoint();QCursor::setPos(item->window()->mapToGlobal(point));QTest::mouseMove(item->window(),point);QCoreApplication::processEvents();item->window()->grabWindow();const QPointer<QQuickWindow> window=item->window();const auto target=item->mapToScene(QPointF(item->width()/2,item->height()/2)).toPoint();QTest::mousePress(window,button,Qt::NoModifier,target);if(window)QTest::mouseRelease(window,button,Qt::NoModifier,target);return true;};
     auto selected=[](QQuickItem *panel){const auto value=panel->property("selectedKeys");return value.metaType()==QMetaType::fromType<QJSValue>()?value.value<QJSValue>().property("length").toInt():value.toStringList().size();};
     auto shot=[](QQuickWindow *window,const QString &name){const auto folder=qEnvironmentVariable("RELAXER_PHASE_G_SCREENSHOTS");if(!folder.isEmpty()){QDir().mkpath(folder);window->grabWindow().save(QDir(folder).filePath(name+".png"));}};
-    auto enterSelection=[&](QQuickItem *panel){auto *button=visual(panel,"upcomingEditButton");QSignalSpy clicked(button,SIGNAL(clicked()));if(!tap(button)){qInfo()<<"editor tap unavailable"<<panel->isVisible()<<panel->property("popupActive");return false;}auto *menu=panel->findChild<QObject *>("upcomingEditMenu");if(!menu||!QTest::qWaitFor([&]{return menu->property("opened").toBool();})){qInfo()<<"editor failed to open"<<clicked.size()<<panel->isVisible()<<panel->property("selectionMode")<<menu->property("visible");shot(panel->window(),"queue-editor-reentry-failure");return false;}if(!tap(qobject_cast<QQuickItem *>(panel->findChild<QObject *>("upcomingBeginSelection")))){qInfo()<<"selection menu tap unavailable";return false;}const bool ready=QTest::qWaitFor([&]{return panel->property("selectionMode").toBool()&&!menu->property("visible").toBool();});if(!ready){qInfo()<<"selection did not start"<<panel->isVisible()<<panel->property("selectionMode")<<menu->property("visible");shot(menu->property("contentItem").value<QQuickItem *>()->window(),"queue-editor-menu-miss");}return ready;};
+    auto enterSelection=[&](QQuickItem *panel){
+        if(!tap(visual(panel,"upcomingEditButton")))return false;
+        const bool ready=QTest::qWaitFor([&]{return panel->property("selectionMode").toBool()&&!panel->property("menuOpen").toBool();});
+        if(!ready)shot(panel->window(),"queue-editor-reentry-failure");
+        return ready;
+    };
     for(int width:{1000,414}){
         w->resize(width,790);QTRY_COMPARE(visual(root,"playerBar")->property("compactProgress").toReal(),width==414?1.:0.);
         auto *popup=w->findChild<QObject *>("narrowQueuePopup");QVERIFY(popup);QQuickItem *panel=nullptr;
@@ -1272,7 +2593,9 @@ void PhaseGTests::queueEditingOffersDirectActionsAndConsistentExits(){
     auto *all=visual(panel,"upcomingSelectAll"),*count=visual(panel,"upcomingSelectionCount"),*remove=visual(panel,"upcomingDeleteSelected");QVERIFY(all&&count&&remove);QVERIFY(all->mapToScene(QPointF(all->width(),0)).x()<=count->mapToScene(QPointF()).x());
     QVERIFY(count->mapToScene(QPointF(count->width(),0)).x()<=remove->mapToScene(QPointF()).x());QVERIFY(tap(all));QCOMPARE(selected(panel),5);shot(surface->window(),"queue-editor-mini-font20");
     QTest::keyClick(surface->window(),Qt::Key_Escape);QTRY_VERIFY(!panel->property("selectionMode").toBool());QVERIFY(popup->property("visible").toBool());QCOMPARE(selected(panel),0);QTRY_COMPARE(visual(panel,"upcomingRows")->height(),280.);
-    QVERIFY(tap(visual(panel,"upcomingEditButton")));auto *menu=panel->findChild<QObject *>("upcomingEditMenu");QVERIFY(menu);QTRY_VERIFY(menu->property("opened").toBool());QTest::keyClick(menu->property("contentItem").value<QQuickItem *>()->window(),Qt::Key_Escape);QTRY_VERIFY(!menu->property("visible").toBool());QVERIFY(popup->property("visible").toBool());
+    QVERIFY(enterSelection(panel));
+    QTest::keyClick(surface->window(),Qt::Key_Escape);QTRY_VERIFY(!panel->property("selectionMode").toBool());
+    QVERIFY(popup->property("visible").toBool());
     QVERIFY(enterSelection(panel));QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,QPoint(20,28));QTRY_VERIFY(!popup->property("visible").toBool());QVERIFY(!panel->property("selectionMode").toBool());
     QVERIFY(shell.facade()->editUpcoming({ids[1]}));QTRY_COMPARE(shell.upcomingModel()->count(),1);QVERIFY(QMetaObject::invokeMethod(mini,"openQueue"));QTRY_VERIFY(popup->property("opened").toBool());QVERIFY(tap(visual(panel,"upcomingDelegate"),Qt::RightButton));auto *context=panel->findChild<QObject *>("upcomingContextMenu");QVERIFY(context);QTRY_VERIFY(context->property("opened").toBool());
     auto *menuSurface=context->property("contentItem").value<QQuickItem *>();QVERIFY(menuSurface);QVERIFY(menuSurface->window()!=surface->window());QVERIFY(context->property("height").toReal()>surface->height());shot(menuSurface->window(),"queue-editor-single-song-context");QTest::keyClick(menuSurface->window(),Qt::Key_Escape);QTRY_VERIFY(!context->property("visible").toBool());QVERIFY(popup->property("visible").toBool());QVERIFY(tap(visual(panel,"upcomingToggle")));QTRY_VERIFY(!popup->property("visible").toBool());
@@ -1399,7 +2722,13 @@ void PhaseGTests::historyTableSortsAllRowsAndShowsPlatformLogos(){
     QVERIFY2(shell.warnings().isEmpty(),qPrintable(shell.warnings().join('\n')));QVERIFY(shell.shutdown());
 }
 
+void PhaseGTests::onlineVideoVisibilityRequestsOnlyTheNeededTracksAndKeepsAudioCache_data()
+{
+    addDashOutputModes();
+}
+
 void PhaseGTests::onlineVideoVisibilityRequestsOnlyTheNeededTracksAndKeepsAudioCache(){
+    QFETCH(bool, nativeOutput);
     Fixture f;QVERIFY(f.ok);QVector<QByteArray> files;QVector<QJsonObject> media;
     for(int i=0;i<2;++i){
         const auto path=f.dir.filePath(i==0?"picture.mp4":"sound.mp4");QProcess encoder;QStringList args{"-v","error","-f","lavfi","-i",i==0?"color=c=blue:s=160x90:r=10":"anullsrc=r=96000:cl=stereo","-t","12"};args.append(i==0?QStringList{"-c:v","libx264","-pix_fmt","yuv420p","-an"}:QStringList{"-c:a","flac","-strict","-2","-sample_fmt","s32","-vn"});args.append({"-movflags","+dash+global_sidx","-frag_duration","1000000","-y",path});encoder.start(toolPath("ffmpeg"),args);QVERIFY(encoder.waitForFinished(15000));QVERIFY2(encoder.exitCode()==0,encoder.readAllStandardError().constData());QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));auto bytes=file.readAll();QJsonObject info{{"id",i==0?80:30251},{"bandwidth",192000},{"codecs",i==0?"avc1.64000a":"fLaC"},{"width",160},{"height",90}};
@@ -1410,30 +2739,125 @@ void PhaseGTests::onlineVideoVisibilityRequestsOnlyTheNeededTracksAndKeepsAudioC
         auto *socket=origin.nextPendingConnection();connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);connect(socket,&QTcpSocket::readyRead,socket,[&,socket]{if(socket->property("served").toBool()){socket->readAll();return;}socket->setProperty("served",true);const auto request=socket->readAll();const int index=request.contains("/picture")?0:1;const auto bytes=files[index];qint64 start=0,end=bytes.size()-1;bool ranged=false;for(const auto &line:request.split('\n'))if(line.toLower().startsWith("range: bytes=")){const auto range=line.trimmed().mid(13).split('-');start=range[0].toLongLong();if(range.size()>1&&!range[1].isEmpty())end=qMin(end,range[1].toLongLong());ranged=true;}QByteArray header=ranged?"HTTP/1.1 206 Partial Content\r\n":"HTTP/1.1 200 OK\r\n";header+="Content-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: "+QByteArray::number(end-start+1)+"\r\nConnection: close\r\n";if(ranged)header+="Content-Range: bytes "+QByteArray::number(start)+"-"+QByteArray::number(end)+"/"+QByteArray::number(bytes.size())+"\r\n";socket->write(header+"\r\n");if(ranged){socket->write(bytes.mid(start,end-start+1));socket->disconnectFromHost();return;}++fullRequests[index];socket->write(bytes.left(65536));sent[index]+=qMin<qint64>(65536,bytes.size());auto *timer=new QTimer(socket);timer->setInterval(20);connect(timer,&QTimer::timeout,socket,[&,socket,timer,bytes,index,offset=qint64(65536)]()mutable{if(socket->state()!=QAbstractSocket::ConnectedState){timer->stop();return;}const auto chunk=bytes.mid(offset,8192);socket->write(chunk);sent[index]+=chunk.size();offset+=chunk.size();if(offset>=bytes.size()){timer->stop();socket->disconnectFromHost();}});timer->start();});
     }});
     for(int i=0;i<2;++i){const auto url=QString("http://127.0.0.1:%1/%2").arg(origin.serverPort()).arg(i==0?"picture":"sound");media[i]["baseUrl"]=url;}
-    BilibiliBridge bridge(&f.library,&f.facade,nullptr,nullptr,&f.transport);f.facade.setOnlineVideoVisible(false);QVideoSink sink;f.facade.setVideoSink(&sink);Track track;track.id=5000000000701LL;track.hash="bilibili:BVbackground";track.title="Generated DASH";track.duration=12000;
+    Track track;track.id=5000000000701LL;track.hash="bilibili:BVbackground";track.title="Generated DASH";track.duration=12000;
+    QVideoSink sink;
+    if (nativeOutput) {
+        const auto control = audio_device_fixture::probe(f.dir.filePath("sound.mp4"));
+        QVERIFY2(control.status != audio_device_fixture::Status::FixtureError, qPrintable(control.detail));
+        if (control.status == audio_device_fixture::Status::EnvironmentBlocked)
+            QSKIP(qPrintable(control.detail));
+        PlaybackFacade native(&f.library, nullptr, false);
+        native.setVolume(0);
+        native.setVideoSink(&sink);
+        QSignalSpy errors(&native, &PlaybackFacade::playbackFailure);
+        for (auto &entry : media)
+            entry["urls"] = QJsonArray{entry.value("baseUrl")};
+        connect(&native, &PlaybackFacade::onlineSourceRequested, &native, [&](qint64 id) {
+            native.setOnlineDashSource(id, media[0], media[1]);
+        });
+        native.playOnline({track}, track.id);
+        QTRY_VERIFY_WITH_TIMEOUT(sink.videoFrame().isValid() && native.playing() && native.seekable()
+                                 && native.position() >= 300, 8000);
+        QVERIFY(onlinePlayer(native) && onlinePlayer(native)->audioOutput());
+        native.seek(1500);
+        const auto audioRequests = fullRequests[1];
+        native.setOnlineVideoVisible(false);
+        QTRY_VERIFY_WITH_TIMEOUT(native.playing() && native.seekable() && !onlinePlayer(native)->hasVideo(), 8000);
+        QVERIFY(native.position() >= 1500);
+        native.setOnlineVideoVisible(true);
+        QTRY_VERIFY_WITH_TIMEOUT(native.playing() && native.seekable() && sink.videoFrame().isValid(), 8000);
+        QCOMPARE(fullRequests[1], audioRequests);
+        QCOMPARE(errors.size(), 0);
+        QVERIFY(native.shutdown());
+        return;
+    }
+    BilibiliBridge bridge(&f.library,&f.facade,nullptr,nullptr,&f.transport);f.facade.setOnlineVideoVisible(false);f.facade.setVideoSink(&sink);
     const auto view=R"({"code":0,"data":{"pages":[{"cid":701,"page":1,"part":"Generated part","duration":12},{"cid":702,"page":2,"part":"Second part","duration":12}]}})";
     const auto source=QJsonDocument(QJsonObject{{"code",0},{"data",QJsonObject{{"timelength",12000},{"dash",QJsonObject{{"video",QJsonArray{media[0]}},{"audio",QJsonArray{media[1]}}}}}}}).toJson();f.transport.responses={view,biliNav(),source};QSignalSpy failures(&f.facade,&PlaybackFacade::playbackFailure);f.facade.playOnline({track},track.id);QTRY_VERIFY_WITH_TIMEOUT(f.facade.playing()&&f.facade.seekable(),8000);QCOMPARE(fullRequests[0],0);QCOMPARE(fullRequests[1],1);QVERIFY(!sink.videoFrame().isValid());QCOMPARE(f.facade.current().onlineMetadata.value("cid").toString(),QString("701"));
-    auto onlinePlayer=[&](PlaybackFacade &facade){for(auto *player:facade.findChildren<QMediaPlayer *>())if(player!=facade.backend()->media())return player;return static_cast<QMediaPlayer *>(nullptr);};auto *initialPlayer=onlinePlayer(f.facade);QVERIFY(initialPlayer&&initialPlayer->hasAudio()&&!initialPlayer->hasVideo());QVERIFY(initialPlayer->audioBufferOutput());QSignalSpy decoded(initialPlayer->audioBufferOutput(),&QAudioBufferOutput::audioBufferReceived);QTRY_VERIFY(decoded.size()>0);QCOMPARE(decoded.first().first().value<QAudioBuffer>().format().sampleRate(),96000);
+    auto *initialPlayer=onlinePlayer(f.facade);QVERIFY(initialPlayer&&initialPlayer->hasAudio()&&!initialPlayer->hasVideo());QVERIFY(initialPlayer->audioBufferOutput());QSignalSpy decoded(initialPlayer->audioBufferOutput(),&QAudioBufferOutput::audioBufferReceived);QTRY_VERIFY(decoded.size()>0);QCOMPARE(decoded.first().first().value<QAudioBuffer>().format().sampleRate(),96000);
     f.facade.seek(1500);f.facade.toggle();QTRY_VERIFY(!f.facade.playing());const auto apiRequests=f.transport.urls.size();f.facade.setOnlineVideoVisible(true);QTRY_VERIFY_WITH_TIMEOUT(f.facade.seekable()&&f.facade.position()>=1500,8000);QVERIFY(!f.facade.playing());QTRY_VERIFY(sink.videoFrame().isValid());QCOMPARE(fullRequests[0],1);QCOMPARE(fullRequests[1],1);QCOMPARE(f.transport.urls.size(),apiRequests);
     f.facade.setOnlineVideoVisible(false);QTRY_VERIFY(f.facade.seekable()&&f.facade.position()>=1500);QVERIFY(!f.facade.playing());QTest::qWait(120);const auto stoppedBytes=sent[0],audioBytes=sent[1];QTest::qWait(180);QCOMPARE(sent[0],stoppedBytes);QVERIFY(sent[1]>audioBytes);QVERIFY(stoppedBytes<files[0].size());QCOMPARE(fullRequests[1],1);
     f.facade.toggle();QTRY_VERIFY(f.facade.playing());QVERIFY(f.library.setSetting("onlineVideoMode",1));f.facade.setOnlineVideoVisible(true);QTest::qWait(150);QCOMPARE(fullRequests[0],1);QVERIFY(f.facade.playing());QVERIFY(!f.facade.snapshot().videoFrameReady);QVERIFY(f.library.setSetting("onlineVideoMode",0));QTRY_COMPARE(fullRequests[0],2);QTRY_VERIFY_WITH_TIMEOUT(f.facade.playing()&&f.facade.seekable()&&sink.videoFrame().isValid(),8000);QVERIFY(f.facade.position()>=1500);QCOMPARE(fullRequests[1],1);QCOMPARE(f.facade.queue().items,QVector<qint64>{track.id});QCOMPARE(failures.size(),0);QCOMPARE(f.transport.urls.size(),apiRequests);
     const auto beforePartVideo=fullRequests[0];QVERIFY(f.library.setSetting("onlineVideoMode",1));f.transport.responses={view,source};QVERIFY(bridge.selectPart(2));QTRY_VERIFY_WITH_TIMEOUT(f.facade.playing()&&f.facade.seekable(),8000);QCOMPARE(bridge.currentPart(),2);QCOMPARE(f.facade.current().onlineMetadata.value("cid").toString(),QString("702"));QVERIFY(!onlinePlayer(f.facade)->hasVideo());QCOMPARE(fullRequests[0],beforePartVideo);QCOMPARE(fullRequests[1],2);QVERIFY(f.facade.shutdown());QVERIFY(f.library.setSetting("onlineVideoMode",0));
-    const auto skip=qgetenv("RELAXER_SKIP_AUDIO_DEVICE_TESTS");qunsetenv("RELAXER_SKIP_AUDIO_DEVICE_TESTS");const auto restore=qScopeGuard([skip]{if(skip.isNull())qunsetenv("RELAXER_SKIP_AUDIO_DEVICE_TESTS");else qputenv("RELAXER_SKIP_AUDIO_DEVICE_TESTS",skip);});
-    PlaybackFacade native(&f.library,nullptr,false);native.setVolume(0);QVideoSink nativeSink;native.setVideoSink(&nativeSink);QSignalSpy nativeErrors(&native,&PlaybackFacade::playbackFailure);auto nativeMedia=media;for(auto &entry:nativeMedia)entry["urls"]=QJsonArray{entry.value("baseUrl")};
-    connect(&native,&PlaybackFacade::onlineSourceRequested,&native,[&](qint64 id){native.setOnlineDashSource(id,nativeMedia[0],nativeMedia[1]);});native.playOnline({track},track.id);QTRY_VERIFY_WITH_TIMEOUT(nativeSink.videoFrame().isValid()&&native.playing()&&native.seekable(),8000);QVERIFY(onlinePlayer(native)->audioOutput());native.seek(1500);const auto nativeAudioRequests=fullRequests[1];
-    native.setOnlineVideoVisible(false);QTRY_VERIFY_WITH_TIMEOUT(native.playing()&&native.seekable()&&!onlinePlayer(native)->hasVideo(),8000);QVERIFY(native.position()>=1500);native.setOnlineVideoVisible(true);QTRY_VERIFY_WITH_TIMEOUT(native.playing()&&native.seekable()&&nativeSink.videoFrame().isValid(),8000);QCOMPARE(fullRequests[1],nativeAudioRequests);QCOMPARE(nativeErrors.size(),0);QVERIFY(native.shutdown());
 }
 void PhaseGTests::audioOnlyRejectsMergedSourcesAndKeepsTheVideoPreference(){
     Fixture f;QVERIFY(f.ok);BilibiliBridge bridge(&f.library,&f.facade,nullptr,nullptr,&f.transport);QVERIFY(f.library.setSetting("onlineVideoMode",1));Track track;track.id=5000000000702LL;track.hash="bilibili:BVmerged";track.title="Generated merged video";QSignalSpy failed(&f.facade,&PlaybackFacade::playbackFailure);
     f.transport.responses={R"({"code":0,"data":{"pages":[{"cid":702}]}})",biliNav(),R"({"code":0,"data":{"durl":[{"url":"https://not-requested.example.test/merged.mp4"}]}})"};f.facade.playOnline({track},track.id);QTRY_COMPARE(failed.size(),1);QVERIFY(!f.facade.playing());QVERIFY(bridge.status().contains("独立音轨"));QVERIFY(!f.facade.findChild<MediaPreload *>());QCOMPARE(f.library.setting("onlineVideoMode").toInt(),1);QVERIFY(f.facade.shutdown());
 }
 void PhaseGTests::onlineVideoPreferenceKeepsLocalVideoAndPartControls(){
-    QTemporaryDir dir;Library library(dir.filePath("data"));QVERIFY(library.open());QmlShell shell(&library,nullptr,true);QVERIFY(shell.settingsBridge()->setPreference("onlineVideoMode",1));QVERIFY(shell.settingsBridge()->setPreference("autoExpandVideo",true));QVERIFY(!shell.settingsBridge()->setPreference("onlineVideoMode",2));QVERIFY(shell.load());auto *w=shell.window();auto *root=w->contentItem();w->resize(1240,790);QTest::qWait(380);QVERIFY(shell.appBridge()->navigate(3));QTRY_VERIFY(visual(root,"onlineVideoMode-1"));QTRY_VERIFY(visual(root,"onlineVideoMode-1")->isVisible());w->resize(414,790);QTest::qWait(380);QVERIFY(!visual(root,"onlineVideoModeSetting")->isVisible());QVERIFY(visual(root,"onlineVideoMode-0")->isVisible());QVERIFY(visual(root,"onlineVideoMode-1")->isVisible());QVERIFY(QMetaObject::invokeMethod(visual(root,"onlineVideoMode-0"),"clicked"));QCOMPARE(shell.settingsBridge()->values().value("onlineVideoMode").toInt(),0);QVERIFY(QMetaObject::invokeMethod(visual(root,"onlineVideoMode-1"),"clicked"));QCOMPARE(shell.settingsBridge()->values().value("onlineVideoMode").toInt(),1);
+    QTemporaryDir dir;
+    Library library(dir.filePath("data"));
+    QVERIFY(library.open());
+    QVERIFY(library.setSetting("qml.reduceMotion", true));
+    QmlShell shell(&library, nullptr, true);
+    auto *settings = shell.settingsBridge();
+    QVERIFY(settings->setPreference("onlineVideoMode", 1));
+    QVERIFY(settings->setPreference("autoExpandVideo", true));
+    QVERIFY(!settings->setPreference("onlineVideoMode", 2));
+    QVERIFY(shell.load());
+    auto *w = shell.window();
+    auto *root = w->contentItem();
+    w->showNormal();
+    w->resize(1240, 790);
+    QVERIFY(QTest::qWaitForWindowExposed(w));
+    QVERIFY(shell.appBridge()->navigate(3));
+    QVERIFY(QTest::qWaitFor([&] {
+        w->grabWindow();
+        auto *option = visual(root, "onlineVideoMode-1");
+        auto *dropdown = visual(root, "onlineVideoModeSetting");
+        return (option && option->isVisible()) || (dropdown && dropdown->isVisible());
+    }));
+    w->resize(414, 790);
+    QTRY_COMPARE(w->width(), 414);
+    QVERIFY(QTest::qWaitFor([&] {
+        w->grabWindow();
+        auto *option = visual(root, "onlineVideoMode-1");
+        return option && option->isVisible();
+    }));
+    auto *dropdown = visual(root, "onlineVideoModeSetting");
+    auto *videoOption = visual(root, "onlineVideoMode-0");
+    auto *audioOption = visual(root, "onlineVideoMode-1");
+    QVERIFY(dropdown && !dropdown->isVisible());
+    QVERIFY(videoOption && videoOption->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(videoOption, "clicked"));
+    QCOMPARE(settings->values().value("onlineVideoMode").toInt(), 0);
+    QVERIFY(QMetaObject::invokeMethod(audioOption, "clicked"));
+    QCOMPARE(settings->values().value("onlineVideoMode").toInt(), 1);
     auto *facade=shell.facade();disconnect(facade,&PlaybackFacade::onlineSourceRequested,shell.bilibiliBridge(),nullptr);const auto wave=syntheticWave(dir.filePath("audio"));QImage thumbnail(400,300,QImage::Format_RGB32);thumbnail.fill(Qt::red);const auto coverPath=dir.filePath("audio-cover.png");QVERIFY(thumbnail.save(coverPath));connect(facade,&PlaybackFacade::onlineSourceRequested,facade,[&](qint64 id){facade->setOnlineSource(id,QUrl::fromLocalFile(wave));});Track cloud;cloud.id=5000000000703LL;cloud.hash="bilibili:BVaudioUI";cloud.title="Generated audio-only video";cloud.artist="Synthetic author";cloud.cover=coverPath;cloud.duration=12000;cloud.onlineMetadata={{"pages",QJsonArray{QJsonObject{{"cid","703"},{"page",1},{"part","One"},{"duration",12}},QJsonObject{{"cid","704"},{"page",2},{"part","Two"},{"duration",12}}}},{"cid","703"},{"page",1}};facade->playOnline({cloud},cloud.id);QTRY_VERIFY(facade->playing());QTRY_VERIFY(w->property("lyricsOpen").toBool());QTRY_VERIFY(w->property("playerProgress").toReal()>=.999);auto *picture=visual(root,"activeVideoOutput"),*cover=visual(root,"currentArtwork"),*surface=visual(root,"videoPlaybackSurface");QVERIFY(picture&&cover&&surface);QVERIFY(!picture->isVisible());QVERIFY(cover->isVisible());QVERIFY(qAbs(cover->width()/cover->height()-16./9)<.001);QVERIFY(!surface->isVisible());QCOMPARE(visual(root,"videoAudioMessage")->property("text").toString(),QString("云端视频音轨，请欣赏"));QTest::mouseMove(w,QPoint(180,180));QTRY_VERIFY(visual(root,"compactVideoPartsEntry")->isEnabled());
     w->showMinimized();QTRY_VERIFY(!facade->onlineVideoVisible());w->showNormal();QTRY_VERIFY(facade->onlineVideoVisible());
     const auto shots=qEnvironmentVariable("RELAXER_PHASE_G_SCREENSHOTS");if(!shots.isEmpty()){QDir().mkpath(shots);for(int width:{1240,414}){w->resize(width,790);QTest::qWait(380);w->grabWindow().save(QDir(shots).filePath(QString("audio-only-%1.png").arg(width)));}}
     QVERIFY(shell.bilibiliBridge()->selectPart(2));QTRY_COMPARE(shell.bilibiliBridge()->currentPart(),2);QTRY_VERIFY(facade->playing());QVERIFY(!picture->isVisible());
-    QVERIFY(QMetaObject::invokeMethod(w,"closeLyrics"));QTRY_VERIFY(w->property("playerProgress").toReal()<=.001);QVERIFY(shell.appBridge()->navigate(4));QTRY_VERIFY(visual(root,"discoverPage"));QVERIFY(QMetaObject::invokeMethod(visual(root,"discoverPage"),"chooseSource",Q_ARG(QVariant,4)));auto *quality=w->findChild<QObject *>("onlineQuality-80"),*hires=w->findChild<QObject *>("bilibiliAudio-hires");QVERIFY(quality&&hires);QVERIFY(!quality->property("enabled").toBool());QVERIFY(hires->property("enabled").toBool());
+    QVERIFY(QMetaObject::invokeMethod(w, "closeLyrics"));
+    QTRY_VERIFY(w->property("playerProgress").toReal() <= .001);
+    QVERIFY(shell.appBridge()->navigate(4));
+    QTRY_VERIFY(visual(root, "discoverPage"));
+    auto *discover = visual(root, "discoverPage");
+    QVERIFY(QMetaObject::invokeMethod(discover, "chooseSource", Q_ARG(QVariant, 4)));
+    QVERIFY(QMetaObject::invokeMethod(discover, "openAccountMenu"));
+    auto *account = w->findChild<QObject *>("onlineAccountMenu");
+    auto *musicMenu = w->findChild<QObject *>("onlineQualityMenu");
+    auto *videoMenu = w->findChild<QObject *>("bilibiliVideoQualityMenu");
+    QVERIFY(account && musicMenu && videoMenu);
+    QTRY_VERIFY(account->property("opened").toBool());
+    auto *accountContent = account->property("contentItem").value<QQuickItem *>();
+    QVERIFY(accountContent);
+    auto *musicEntry = visual(accountContent, "onlineQualityEntry");
+    auto *videoEntry = visual(accountContent, "bilibiliAccountVideoQualityEntry");
+    QVERIFY(musicEntry && videoEntry && musicEntry->isVisible() && videoEntry->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(musicEntry, "triggered"));
+    QTRY_VERIFY(musicMenu->property("opened").toBool());
+    auto *musicContent = musicMenu->property("contentItem").value<QQuickItem *>();
+    QVERIFY(musicContent);
+    auto *hires = visual(musicContent, "bilibiliAudio-hires");
+    QVERIFY(hires && hires->isVisible() && hires->isEnabled());
+    QVERIFY(QMetaObject::invokeMethod(videoEntry, "triggered"));
+    QTRY_VERIFY(videoMenu->property("opened").toBool());
+    auto *videoContent = videoMenu->property("contentItem").value<QQuickItem *>();
+    QVERIFY(videoContent);
+    auto *quality = visual(videoContent, "bilibiliVideoQuality-80");
+    QVERIFY(quality && quality->isVisible() && !quality->isEnabled());
+    QVERIFY(QMetaObject::invokeMethod(discover, "closeAccountMenu"));
+    QTRY_VERIFY(!account->property("visible").toBool());
     const auto video=syntheticVideo(dir.path());QVERIFY(!video.isEmpty());Track local;local.file=video;local.hash="local-still-video";local.title="Generated local video";local.duration=3000;const auto id=library.insert(local);QVERIFY(id);facade->play({id},id);QTRY_VERIFY(facade->playing());QVERIFY(QMetaObject::invokeMethod(w,"showLyrics"));QTRY_VERIFY(picture->isVisible());auto *sink=qobject_cast<QVideoSink *>(picture->property("videoSink").value<QObject *>());QVERIFY(sink);QTRY_VERIFY_WITH_TIMEOUT(sink->videoFrame().isValid(),6000);QVERIFY(!cover->isVisible());QCOMPARE(library.setting("onlineVideoMode").toInt(),1);QVERIFY2(shell.warnings().isEmpty(),qPrintable(shell.warnings().join('\n')));QVERIFY(shell.shutdown());
 }
 
@@ -1581,6 +3005,104 @@ void PhaseGTests::displayedOnlineCoversAreReusedFromDiskAfterRestart() {
         if(run==0)requests=0;
         else QCOMPARE(requests,0);
     }
+}
+
+void PhaseGTests::pinnedPlaylistCoversAreReadyOnTheFirstReturningFrame_data(){
+    QTest::addColumn<bool>("cloud");
+    QTest::newRow("local")<<false;
+    QTest::newRow("cloud")<<true;
+}
+
+void PhaseGTests::pinnedPlaylistCoversAreReadyOnTheFirstReturningFrame(){
+    QFETCH(bool,cloud);
+    QTemporaryDir data;
+    Library library(data.filePath("data"));
+    QVERIFY(library.open());
+    QVERIFY(library.setSetting("qml.reduceMotion",true));
+    const QColor colors[]{Qt::red,Qt::green,Qt::blue,Qt::yellow};
+    QByteArray pictures[4];
+    for(int i=0;i<4;++i){
+        QImage image(480,480,QImage::Format_RGB32);image.fill(colors[i]);
+        QBuffer output(&pictures[i]);QVERIFY(output.open(QIODevice::WriteOnly));QVERIFY(image.save(&output,"PNG"));
+    }
+    QTcpServer origin;
+    QVERIFY(origin.listen(QHostAddress::LocalHost));
+    int requests=0;
+    connect(&origin,&QTcpServer::newConnection,&origin,[&]{
+        while(auto *socket=origin.nextPendingConnection()){
+            connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);
+            connect(socket,&QTcpSocket::readyRead,socket,[&,socket,request=QByteArray()]()mutable{
+                request+=socket->readAll();if(!request.contains("\r\n\r\n"))return;
+                const int index=request.size()>5?request.at(5)-'0':-1;
+                if(index<0||index>=4){socket->disconnectFromHost();return;}
+                ++requests;const auto &bytes=pictures[index];
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: "+QByteArray::number(bytes.size())+"\r\nConnection: close\r\n\r\n"+bytes);
+                socket->disconnectFromHost();
+            });
+        }
+    });
+    const auto url=[&](int index){return QString("http://127.0.0.1:%1/%2.png").arg(origin.serverPort()).arg(index);};
+    QmlShell shell(&library,nullptr,true);
+    auto *bridge=shell.libraryBridge();
+    disconnect(bridge,&LibraryBridge::cloudPlaylistRequested,nullptr,nullptr);
+    QString keys[2],trackKeys[2];QVariantMap details[2];QVariantList songs[2];
+    for(int i=0;i<2;++i){
+        const auto name=QString("Pinned cover %1").arg(i);
+        if(cloud){
+            details[i]={{"provider","netease"},{"id",QString::number(i+10)},{"name",name},{"cover",url(2*i)},{"count",1}};
+            songs[i]={QVariantMap{{"id",QString::number(i+7)},{"title",name},{"thumbnail",url(2*i+1)}}};
+            keys[i]=bridge->pinCloudPlaylist(details[i]);trackKeys[i]=QString::number(1000000000007LL+i);
+            QVERIFY(keys[i]!="0");
+        }else{
+            const auto file=[&](int image){return library.absolute(QString("Artwork/pinned-%1.png").arg(image));};
+            for(int image:{2*i,2*i+1}){QFile f(file(image));QVERIFY(f.open(QIODevice::WriteOnly));QCOMPARE(f.write(pictures[image]),pictures[image].size());}
+            const auto playlist=library.createPlaylist(name);QVERIFY(playlist>0);
+            Track track;track.file=QString("Music/pinned-%1.wav").arg(i);track.hash=name;track.title=name;
+            track.cover=QString("Artwork/pinned-%1.png").arg(2*i+1);
+            const auto id=library.insert(track);QVERIFY(id>0);QVERIFY(library.addToPlaylist(playlist,{id}));QVERIFY(library.playlistCover(playlist,file(2*i)));
+            keys[i]=QString::number(playlist);trackKeys[i]=QString::number(id);
+        }
+    }
+    connect(bridge,&LibraryBridge::cloudPlaylistRequested,bridge,[&](const QString &provider,const QString &id){
+        for(int i=0;i<2;++i)if(details[i].value("id").toString()==id)bridge->setCloudSongs(provider,details[i],songs[i]);
+    });
+    QVERIFY(shell.load());auto *window=shell.window();window->resize(1240,790);auto *root=window->contentItem();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    const auto header=[&]{return visual(root,"playlistCover");};
+    const auto row=[&](int i){return visual(root,"trackCover-"+trackKeys[i]);};
+    const auto ready=[](QQuickItem *item){return item&&item->isVisible()&&item->property("status").toInt()==1;};
+    const auto click=[&](int i){
+        auto *item=visual(root,"sidebarPlaylist-"+keys[i]);
+        if(!item||!item->isVisible())return false;
+        QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,item->mapToScene(item->boundingRect().center()).toPoint());
+        return bridge->playlistId()==keys[i];
+    };
+    const auto shownColor=[&](const QImage &frame,QQuickItem *item){
+        const auto center=item->mapToScene(item->boundingRect().center());
+        const auto ratio=qreal(frame.width())/window->width();
+        const auto point=QPoint(qRound(center.x()*ratio),qRound(center.y()*ratio));
+        return frame.valid(point)?frame.pixelColor(point):QColor();
+    };
+    const auto similar=[](const QColor &a,const QColor &b){return a.isValid()&&qAbs(a.red()-b.red())<24&&qAbs(a.green()-b.green())<24&&qAbs(a.blue()-b.blue())<24;};
+    for(int i=0;i<2;++i){
+        QTRY_VERIFY(visual(root,"sidebarPlaylist-"+keys[i]));QVERIFY(click(i));
+        QTRY_VERIFY(ready(header()));QTRY_VERIFY(ready(row(i)));
+        const auto frame=window->grabWindow();
+        QVERIFY(similar(shownColor(frame,header()),colors[2*i]));QVERIFY(similar(shownColor(frame,row(i)),colors[2*i+1]));
+    }
+    const int initial=requests;
+    if(cloud)QVERIFY(initial>=4);
+    for(int i:{0,1,0}){
+        QVERIFY(click(i));
+        auto *list=visual(root,"trackListView");QVERIFY(list);QVERIFY(QMetaObject::invokeMethod(list,"forceLayout"));
+        QVERIFY(ready(header()));QVERIFY(ready(row(i)));
+        QVERIFY(header()->property("showWarm").toBool());QVERIFY(row(i)->property("showWarm").toBool());
+        const auto frame=window->grabWindow();
+        QVERIFY(similar(shownColor(frame,header()),colors[2*i]));QVERIFY(similar(shownColor(frame,row(i)),colors[2*i+1]));
+    }
+    QCOMPARE(requests,initial);
+    QVERIFY2(shell.warnings().isEmpty(),qPrintable(shell.warnings().join('\n')));
+    QVERIFY(shell.shutdown());
 }
 
 QTEST_MAIN(PhaseGTests)

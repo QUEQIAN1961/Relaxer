@@ -69,7 +69,7 @@ public:
     QVariantMap draft() const { return m_draft.toVariantMap(); }
     QVariantMap palette() const;
     QVariantList appearances() const;
-    QVariantMap appearanceDraft() const { return m_appearanceDraft.toVariantMap(); }
+    QVariantMap appearanceDraft() const;
     int appearanceMode() const { return m_appearanceMode; }
     bool appearanceDirty() const { return m_appearanceDirty; }
     QString activeAppearanceId() const { return m_activeAppearanceId; }
@@ -79,6 +79,7 @@ public:
     QString dataRoot() const { return m_library->root(); }
     QString cacheRoot()const;
     QString legacyCacheRoot()const;
+    Q_INVOKABLE QString clearLegacyCache();
     double cacheUsageMB()const;
     Q_INVOKABLE bool openCacheRoot();
     QString status() const { return m_status; }
@@ -106,6 +107,8 @@ public:
     Q_INVOKABLE bool editAppearance(const QString &key, const QVariant &value);
     Q_INVOKABLE bool chooseAppearanceColor(const QString &key, QObject *ownerWindow);
     Q_INVOKABLE bool setAppearanceMode(int mode);
+    Q_INVOKABLE void setAppearanceFollowsSystem(bool enabled);
+    Q_INVOKABLE void selectAppearanceScheme(bool dark);
     Q_INVOKABLE void resetAppearance();
     Q_INVOKABLE void discardAppearance();
     Q_INVOKABLE bool saveAppearance(bool overwrite = false);
@@ -134,6 +137,7 @@ private:
     QString m_midiSoundFontStatus;
     QJsonObject m_draft;
     QJsonObject m_appearanceDraft;
+    bool m_editDarkAppearance = false;
     QJsonObject m_preview;
     int m_appearanceMode = 0;
     bool m_appearanceDirty = false;
@@ -154,5 +158,9 @@ private:
     bool importFont(const QUrl &source,QString &relative,bool uniqueName);
     QColorDialog *createColorDialog(const QString &color,QObject *ownerWindow,const QString &name);
     void previewAppearance();
+    void notifySettingsChanged();
+    QJsonObject editableAppearance() const;
+    void setEditableAppearance(const QJsonObject &variant);
+    bool isSystemDark() const;
 };
 } // namespace relaxer

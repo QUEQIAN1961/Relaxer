@@ -10,6 +10,7 @@ Item {
     readonly property bool presentationActive:visible&&(!Window.window||(Window.window.visible&&Window.window.visibility!==Window.Minimized))
     property bool deferInitialCatalog:false
     signal queueLocateFailed(string message)
+    signal expandPlayingRequested()
     property string queueLocateKey:""
     property string queueLocateProvider:""
     property string queueLocateKind:""
@@ -49,8 +50,11 @@ Item {
     property string submittedQuery:""
     property bool searchMode:false
     property int searchCategory:0
-    readonly property var searchKinds:videoSource?["search","search-users"]:["search","search-artists","search-albums","search-playlists"]
+    readonly property var searchKinds:videoSource?["search","search-users"]:sourceIndex===0
+        ?["search","search-artists","search-albums","search-playlists","search-videos"]
+        :["search","search-artists","search-albums","search-playlists"]
     readonly property bool searchCards:searchMode&&activeView.kind.startsWith("search")&&searchCategory>0
+        &&activeView.kind!=="search-videos"
     property bool showPlaylists:true
     property string selectedSongKey:""
     property bool selectionMode:false
@@ -101,15 +105,15 @@ Item {
         newDiscoveryPlaylistName.text=""
         addPlaylistDialog.open()
     }
+    function downloadQuality(song){return provider==="netease"&&song.video?onlineMusic.videoQuality:musicSource.quality}
     function actOnSongs(rows,action){
         if(!rows.length)return
         if(action==="copy"){
             appBridge.copyText(rows.map(song=>song.title+" — "+song.artist).join("\n"));batchStatus="已复制 "+rows.length+" 首歌曲信息";return
         }
-        if(action==="download"&&videoSource){batchStatus="B站视频暂不支持下载，可加入播放队列";return}
         if(action==="download"){
             let added=0,skipped=0
-            for(const song of rows){const task=onlineDownloads.task(provider,song);if(onlineDownloads.isDownloaded(provider,song)||["queued","resolving","downloading","converting"].indexOf(task.state)>=0){++skipped;continue}onlineDownloads.enqueue(provider,song,musicSource.quality);++added}
+            for(const song of rows){const task=onlineDownloads.task(provider,song);if(onlineDownloads.isDownloaded(provider,song)||["queued","resolving","downloading","converting"].indexOf(task.state)>=0){++skipped;continue}onlineDownloads.enqueue(provider,song,downloadQuality(song));++added}
             batchStatus="已加入下载队列 "+added+" 首"+(skipped?"，跳过已有或排队歌曲 "+skipped+" 首":"");return
         }
         const count=action==="next"||action==="append"?rows.filter(song=>songTrackId(song)!==playbackBridge.trackId).length:rows.length
@@ -132,8 +136,21 @@ Item {
     property var sourceViews:[{kind:"featured",argument:""},{kind:"featured",argument:""},{kind:"featured",argument:""},{kind:"featured",argument:""},{kind:"mine",argument:""}]
     property var sourceHistory:[[],[],[],[],[]]
     readonly property var activeView:sourceViews[sourceIndex]
-    readonly property var qualityKeys:videoSource?["16","32","64","80","112","116","120","125","126","127"]:sourceIndex===2?["standard"]:["standard","exhigh","lossless","hires"]
-    readonly property var qualityLabels:videoSource?["360P","480P","720P","1080P","1080P 高码率","1080P 60帧","4K","HDR","杜比视界","8K"]:["标准","极高","无损","Hi-Res"]
+    property var openAccountChild: null
+    function toggleAccountChild(menu, anchor) {
+        if (openAccountChild === menu) {
+            menu.close()
+            return
+        }
+        if (openAccountChild)
+            openAccountChild.close()
+        openAccountChild = menu
+        const origin = anchor.mapToItem(menu.parent, 0, 0)
+        menu.x = Math.max(menu.margins, origin.x - accountMenu.padding - menu.width - 4)
+        menu.y = Math.max(menu.margins, Math.min(origin.y - menu.padding,
+            menu.parent.height - Math.min(menu.expandedHeight, menu.parent.height - 2 * menu.margins) - menu.margins))
+        menu.open()
+    }
     function visibleStatus(text){
         if(/^正在获取(?:网易云| QQ 音乐)播放地址/.test(text)||/^正在播放 · (?:网易云音乐|QQ 音乐)$/.test(text))return ""
         // The header already contains the song count; retain warnings following it.
@@ -142,12 +159,12 @@ Item {
     readonly property string pageStatus:visibleStatus(musicSource.status)
     readonly property bool showCatalogProgress:musicSource.catalogLoading&&musicSource.busy
     function startLogin(){loginSource=musicSource;login.open();loginSource.startLogin()}
-    function closeAccountMenu(){accountMenu.dismiss()}
+    function closeAccountMenu(){accountMenu.close()}
     function openAccountMenu(){
         search.close()
         if(accountMenu.visible){closeAccountMenu();return}
         downloadList.close()
-        accountMenu.popup(account,account.width-accountMenu.width,account.height+6)
+        accountMenu.open()
     }
     onVisibleChanged:if(!visible){
         closeAccountMenu();searchCollection.close();downloadList.close();batchMenu.dismiss();songMenu.dismiss();addPlaylistDialog.close()
@@ -281,7 +298,7 @@ Item {
         Flow {
             objectName:"onlineSearchTabs";Layout.fillWidth:true;spacing:8;visible:page.searchMode&&!page.selectionMode
             Repeater {
-                model:page.videoSource?["视频","用户"]:["单曲","歌手","专辑","歌单"]
+                model:page.videoSource?["视频","用户"]:page.sourceIndex===0?["单曲","歌手","专辑","歌单","视频"]:["单曲","歌手","专辑","歌单"]
                 delegate:ShellButton {required property int index;required property string modelData;objectName:"onlineSearchCategory-"+index;text:modelData;enabled:page.videoSource||page.sourceIndex<2||index===0;primary:page.searchCategory===index;onClicked:page.chooseSearchCategory(index)}
             }
         }
@@ -300,7 +317,7 @@ Item {
             ShellButton {objectName:"onlineBatchShuffle";text:"随机播放";enabled:page.selectedIds.length>0;onClicked:page.actOnSelection("shuffle")}
             ShellButton {objectName:"onlineBatchNext";text:"下一首";enabled:page.selectedIds.length>0;onClicked:page.actOnSelection("next")}
             ShellButton {objectName:"onlineBatchAppend";text:"加入队列";enabled:page.selectedIds.length>0;onClicked:page.actOnSelection("append")}
-            ShellButton {objectName:"onlineBatchDownload";visible:!page.videoSource;text:"下载";enabled:page.selectedIds.length>0;onClicked:page.actOnSelection("download")}
+            ShellButton {objectName:"onlineBatchDownload";text:"下载";enabled:page.selectedIds.length>0;onClicked:page.actOnSelection("download")}
             ShellButton {objectName:"onlineBatchCopy";text:"复制信息";enabled:page.selectedIds.length>0;onClicked:page.actOnSelection("copy")}
         }
         RowLayout {
@@ -309,7 +326,7 @@ Item {
             ColumnLayout {
                 Layout.fillWidth:true
                 UiText {Layout.fillWidth:true;text:page.musicSource.currentPlaylist.name||"歌单";basePixelSize:18;font.weight:Font.DemiBold;elide:Text.ElideRight;textFormat:Text.PlainText}
-                UiText {text:page.platformName+" · "+Number(page.musicSource.currentPlaylist.count||0)+" 首";basePixelSize:12;color:Theme.secondary}
+                UiText {text:page.platformName+" · "+Number(page.musicSource.currentPlaylist.count||0)+(page.musicSource.currentPlaylist.videoPlaylist?" 个视频":" 首");basePixelSize:12;color:Theme.secondary}
             }
             RowLayout {
                 objectName:"onlinePlaylistActions";Layout.alignment:Qt.AlignRight|Qt.AlignVCenter;spacing:4
@@ -346,7 +363,7 @@ Item {
                 HoverHandler {id:cardHover}
                 HighlightSurface {objectName:"onlinePlaylistBackground";width:parent.width-4;height:parent.height-8;radius:12;positionRevision:playlistGrid.contentY+card.x+card.y;hovered:cardHover.hovered}
                 Artwork {id:cardCover;x:5;y:5;width:parent.width-14;height:width*(page.videoSource&&!page.searchCards?.75:1);videoCover:page.videoSource&&!page.searchCards;animated:false;cacheOnlineCover:card.modelData.kind!=="user";contentKey:page.provider+":"+(card.modelData.kind||"playlist")+":"+String(card.modelData.id);resolution:320;seed:card.modelData.name;file:card.modelData.cover||"";imageUrl:String(file).length?file:"image://relaxer/artwork?seed="+encodeURIComponent(seed)+"&resolution=256&radiusRatio=0"}
-                UiText {x:5;y:cardCover.y+cardCover.height+5;width:parent.width-14;text:card.modelData.name;textFormat:Text.PlainText;basePixelSize:14;font.weight:Font.DemiBold;maximumLineCount:2;wrapMode:Text.Wrap;elide:Text.ElideRight}
+                UiText {x:5;y:cardCover.y+cardCover.height+5;width:parent.width-14;text:card.modelData.name+(card.modelData.videoPlaylist?" · 视频歌单":"");textFormat:Text.PlainText;basePixelSize:14;font.weight:Font.DemiBold;maximumLineCount:2;wrapMode:Text.Wrap;elide:Text.ElideRight}
                 MouseArea {
                     anchors.fill:parent;cursorShape:Qt.PointingHandCursor
                     onClicked:{page.pinnedKey="";page.showPage(card.modelData.kind||"playlist",String(card.modelData.id))}
@@ -373,16 +390,29 @@ Item {
             delegate:HighlightSurface {
                 id:row;required property var modelData;required property int index
                 readonly property bool current:playbackBridge.trackId===page.songTrackId(modelData)
+                readonly property string playbackError: current ? playbackBridge.error : ""
+                readonly property string songDetail: playbackError || modelData.reason || ""
+                readonly property bool video:page.videoSource||!!modelData.video
+                function fillVideoTags(){
+                    if(page.provider==="netease"&&modelData.video)onlineMusic.enrichVideoTags(modelData)
+                }
+                Component.onCompleted:fillVideoTags()
+                ListView.onReused:fillVideoTags()
                 readonly property string songKey:page.provider+":"+String(modelData.id)
                 readonly property bool favorite:{
                     libraryBridge.onlineFavoritesRevision
                     return libraryBridge.discoveryFavorite(page.provider,row.modelData)
                 }
                 selected:page.selectionMode?page.selectedIds.indexOf(String(modelData.id))>=0:page.selectedSongKey===songKey
-                objectName:"onlineSong-"+modelData.id;width:songs.width-10;height:Math.ceil((modelData.reason.length?88:64)*Math.max(1,Theme.fontScale));radius:8
+                objectName:"onlineSong-"+modelData.id;width:songs.width-10;height:Math.ceil((songDetail.length?88:64)*Math.max(1,Theme.fontScale));radius:8
                 positionRevision:songs.contentY+row.y;hovered:rowHover.hovered
                 HoverHandler {id:rowHover}
-                MouseArea {anchors.fill:parent;acceptedButtons:Qt.LeftButton|Qt.RightButton;onClicked:mouse=>{if(mouse.button===Qt.RightButton)page.openSongMenu(row.modelData,row.index,row,mouse.x,mouse.y);else{page.forceActiveFocus();page.chooseSong(row.modelData.id,row.index,mouse.modifiers)}};onDoubleClicked:mouse=>{if(mouse.button===Qt.LeftButton&&!page.selectionMode)page.musicSource.playSong(row.modelData.id)}}
+                MouseArea {anchors.fill:parent;acceptedButtons:Qt.LeftButton|Qt.RightButton;onClicked:mouse=>{if(mouse.button===Qt.RightButton)page.openSongMenu(row.modelData,row.index,row,mouse.x,mouse.y);else{page.forceActiveFocus();page.chooseSong(row.modelData.id,row.index,mouse.modifiers)}};onDoubleClicked:mouse=>{
+                    if(mouse.button!==Qt.LeftButton||page.selectionMode)return
+                    const keepPlaying=row.current&&playbackBridge.playing
+                    page.musicSource.playSong(row.modelData.id,keepPlaying)
+                    if(keepPlaying)page.expandPlayingRequested()
+                }}
                 RowLayout {
                     anchors.fill:parent;anchors.margins:8;spacing:10
                     MorphCheckBox {
@@ -407,7 +437,7 @@ Item {
                     }
                     Artwork {
                         objectName:"onlineCover-"+row.modelData.id;contentKey:row.songKey
-                        Layout.preferredWidth:page.videoSource?40*4/3:40;Layout.preferredHeight:40;videoCover:page.videoSource;resolution:128;animated:false
+                        Layout.preferredWidth:row.video?40*4/3:40;Layout.preferredHeight:40;videoCover:row.video;resolution:128;animated:false
                         file:row.modelData.thumbnail||row.modelData.cover||"";seed:row.modelData.title
                         imageUrl:String(file).length?file:"image://relaxer/artwork?seed="+encodeURIComponent(seed)+"&resolution=128&radiusRatio=0"
                     }
@@ -423,17 +453,30 @@ Item {
                             }
                             UiText {text:row.modelData.artist+(row.modelData.album.length?" · "+row.modelData.album:"")+(row.current&&playbackBridge.matchedLocalTrackId!=="0"?" · 已关联本地":"");Layout.fillWidth:true;basePixelSize:12;color:Theme.secondary;elide:Text.ElideRight;textFormat:Text.PlainText}
                         }
-                        UiText {text:row.modelData.reason;visible:text.length>0;Layout.fillWidth:true;basePixelSize:12;color:Theme.secondary;wrapMode:Text.Wrap;maximumLineCount:2;elide:Text.ElideRight;textFormat:Text.PlainText}
+                        UiText {
+                            objectName: "onlineSongDetail-" + row.modelData.id
+                            text: row.songDetail
+                            visible: text.length > 0
+                            Layout.fillWidth: true
+                            basePixelSize: 12
+                            color: row.playbackError ? Theme.text : Theme.secondary
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            HoverHandler { id: songDetailHover }
+                            HintBubble { visible: songDetailHover.hovered && !!row.playbackError; text: row.playbackError }
+                        }
                     }
                     RowLayout {
                         objectName:"onlineSongActions-"+row.modelData.id;spacing:2;visible:settingsBridge.values.discoveryActions.length>0
                         Repeater {
-                            model:page.videoSource?settingsBridge.values.discoveryActions.filter(action=>action!=="download"):settingsBridge.values.discoveryActions
+                            model:settingsBridge.values.discoveryActions
                             Loader {
                                 required property string modelData
                                 Layout.preferredWidth:36;Layout.preferredHeight:36
                                 sourceComponent:modelData==="download"?downloadAction:modelData==="next"?nextAction:moreAction
-                                Component {id:downloadAction;OnlineDownloadButton {objectName:"downloadOnline-"+row.modelData.id;provider:page.provider;song:row.modelData;quality:page.musicSource.quality}}
+                                Component {id:downloadAction;OnlineDownloadButton {objectName:"downloadOnline-"+row.modelData.id;provider:page.provider;song:row.modelData;quality:page.downloadQuality(row.modelData)}}
                                 Component {id:nextAction;NextSongButton {
                                     objectName:"nextOnline-"+row.modelData.id;songKey:row.songKey;enabled:!row.current
                                     onRequested:if(page.musicSource.batchSongs([String(row.modelData.id)],"next"))confirm()
@@ -454,7 +497,7 @@ Item {
         RoundMenuItem {objectName:"onlineContextNext";text:"下一首播放";onTriggered:page.contextAction("next")}
         RoundMenuItem {text:"追加播放队列";onTriggered:page.contextAction("append")}
         RoundMenuItem {objectName:"onlineContextAddPlaylist";text:"加入自建歌单…";onTriggered:page.choosePlaylistFor(page.contextRows())}
-        RoundMenuItem {objectName:"onlineContextDownload";visible:!page.videoSource;text:page.contextRows().length>1?"批量下载":"下载";onTriggered:page.contextAction("download")}
+        RoundMenuItem {objectName:"onlineContextDownload";text:page.contextRows().length>1?"批量下载":"下载";onTriggered:page.contextAction("download")}
         RoundMenuItem {text:"复制歌曲信息";onTriggered:page.contextAction("copy")}
         RoundMenuItem {objectName:"onlineSongEqualizer";text:"歌曲均衡器…";visible:page.contextRows().length===1;onTriggered:equalizerBridge.requestOnlineSong(page.provider,page.contextSong)}
         MenuSeparator {}
@@ -470,7 +513,7 @@ Item {
         RoundMenuItem {text:"批量下一首";enabled:page.selectedIds.length>0;onTriggered:page.actOnSelection("next")}
         RoundMenuItem {text:"追加播放队列";enabled:page.selectedIds.length>0;onTriggered:page.actOnSelection("append")}
         RoundMenuItem {objectName:"onlineBatchAddPlaylist";text:"加入自建歌单…";enabled:page.selectedIds.length>0;onTriggered:page.choosePlaylistFor(page.selectedSongs())}
-        RoundMenuItem {text:"批量下载";visible:!page.videoSource;enabled:page.selectedIds.length>0;onTriggered:page.actOnSelection("download")}
+        RoundMenuItem {text:"批量下载";enabled:page.selectedIds.length>0;onTriggered:page.actOnSelection("download")}
         RoundMenuItem {text:"复制歌曲信息";enabled:page.selectedIds.length>0;onTriggered:page.actOnSelection("copy")}
         MenuSeparator {}
         RoundMenuItem {text:"反选";onTriggered:page.selectAll(true)}
@@ -557,59 +600,233 @@ Item {
         }
     }
     DownloadList {id:downloadList;parent:downloadsButton}
-    TextMetrics {id:accountMenuText;font:accountMenu.font;text:page.videoSource?"视频画质上限":"音乐音质"}
-    TextMetrics {id:qualityMenuText;font:qualityMenu.font;text:page.videoSource?"1080P 高码率":"Hi-Res"}
+    component AccountMenuEntry: RoundMenuItem {
+        id: entry
+        required property var childMenu
+        required property string arrowName
+        implicitHeight: 32
+        leftPadding: 28
+        rightPadding: 10
+        highlighted: page.openAccountChild === childMenu
+        indicator: Symbol {
+            objectName: entry.arrowName
+            name: "back"
+            width: 14
+            height: 14
+            x: 8
+            y: (entry.height - height) / 2
+            color: Theme.secondary
+        }
+        onTriggered: page.toggleAccountChild(childMenu, entry)
+        Keys.onLeftPressed: page.toggleAccountChild(childMenu, entry)
+    }
+    component AccountSubmenu: RoundMenu {
+        id: submenu
+        parent: page.Overlay.overlay
+        padding: 4
+        height: Math.min(expandedHeight, Math.max(0, parent.height - 2 * margins)) * expansion
+        closePolicy: Popup.CloseOnEscape
+        onAboutToShow: contentItem.positionViewAtBeginning()
+        onClosed: if (page.openAccountChild === submenu) page.openAccountChild = null
+    }
+    component AccountMenuChoice: RoundMenuItem {
+        signal chosen()
+        checkable: true
+        implicitHeight: 32
+        leftPadding: 28
+        rightPadding: 10
+        onTriggered: {
+            chosen()
+            page.closeAccountMenu()
+        }
+    }
+    TextMetrics {id:accountMenuText;font:accountSourceEntry.font;text:"平台来源"}
+    TextMetrics {id:equalizerMenuText;font:accountSourceEntry.font;text:"此平台均衡器…"}
+    TextMetrics {id:qualityMenuText;font:qualityMenu.font;text:"Hi-Res"}
     TextMetrics {id:sourceMenuText;font:sourceMenu.font;text:"网易云音乐"}
-    RoundMenu {
-        id:accountMenu;objectName:"onlineAccountMenu";parent:page.Overlay.overlay
-        width:Math.ceil(accountMenuText.width)+48;padding:4;cascade:true
-        delegate:RoundMenuItem {
-            id:accountEntry;objectName:subMenu===qualityMenu?"onlineQualityEntry":"onlineSourceEntry";implicitHeight:32;leftPadding:28;rightPadding:10
-            LayoutMirroring.enabled:false
-            arrow:Symbol {objectName:accountEntry.subMenu===qualityMenu?"onlineQualityArrow":"onlineSourceArrow";visible:!!accountEntry.subMenu;name:"back";width:14;height:14;x:8;y:(accountEntry.height-height)/2;color:Theme.secondary}
+    TextMetrics {id:neteaseQualityMenuText;font:neteaseQualityMenu.font;text:"1080P"}
+    TextMetrics {id:bilibiliVideoMenuText;font:bilibiliVideoMenu.font;text:"1080P 高码率"}
+    Popup {
+        id: accountMenu
+        objectName: "onlineAccountMenu"
+        parent: account
+        popupType: Popup.Item
+        x: account.width - width
+        y: account.height + 6
+        width: Math.ceil(Math.max(accountMenuText.width + 38, equalizerMenuText.width + 20)) + 8
+        property real expansion: 1
+        height: (accountActions.implicitHeight + 2 * padding) * expansion
+        clip: true
+        enter: Transition {
+            NumberAnimation { target: accountMenu; property: "expansion"; from: 0; to: 1; duration: settingsBridge.values.reduceMotion ? 0 : 240; easing.type: Easing.OutCubic }
         }
-        enter:Transition {NumberAnimation {target:accountMenu;property:"expansion";from:0;to:1;duration:settingsBridge.values.reduceMotion?0:140;easing.type:Easing.OutCubic}}
-        exit:Transition {NumberAnimation {target:accountMenu;property:"expansion";to:0;duration:settingsBridge.values.reduceMotion?0:90;easing.type:Easing.InCubic}}
-        RoundMenu {
-            id:sourceMenu;objectName:"onlineSourceMenu";width:Math.ceil(sourceMenuText.width)+46;padding:4;title:"平台来源";cascade:true
-            enter:Transition {NumberAnimation {target:sourceMenu;property:"expansion";from:0;to:1;duration:settingsBridge.values.reduceMotion?0:140;easing.type:Easing.OutCubic}}
-            exit:Transition {NumberAnimation {target:sourceMenu;property:"expansion";to:0;duration:settingsBridge.values.reduceMotion?0:90;easing.type:Easing.InCubic}}
-            RoundMenuItem {objectName:"onlineSource-netease";text:"网易云音乐";checkable:true;checked:page.sourceIndex===0;implicitHeight:32;leftPadding:28;rightPadding:10;onTriggered:page.chooseSource(0)}
-            RoundMenuItem {objectName:"onlineSource-qishui";text:"汽水音乐";checkable:true;checked:page.sourceIndex===2;implicitHeight:32;leftPadding:28;rightPadding:10;onTriggered:page.chooseSource(2)}
-            RoundMenuItem {objectName:"onlineSource-bilibili";text:"哔哩哔哩";checkable:true;checked:page.sourceIndex===4;implicitHeight:32;leftPadding:28;rightPadding:10;onTriggered:page.chooseSource(4)}
-            RoundMenuItem {objectName:"onlineSource-kugou";text:"酷狗音乐";checkable:true;checked:page.sourceIndex===3;implicitHeight:32;leftPadding:28;rightPadding:10;onTriggered:page.chooseSource(3)}
-            RoundMenuItem {objectName:"onlineSource-qq";text:"QQ 音乐";checkable:true;checked:page.qqSelected;implicitHeight:32;leftPadding:28;rightPadding:10;onTriggered:page.chooseSource(1)}
+        exit: Transition {
+            NumberAnimation { target: accountMenu; property: "expansion"; to: 0; duration: settingsBridge.values.reduceMotion ? 0 : 160; easing.type: Easing.InCubic }
         }
-        RoundMenu {
-            id:qualityMenu;objectName:"onlineQualityMenu";width:Math.ceil(qualityMenuText.width)+46;padding:4;title:page.videoSource?"视频画质上限":"音乐音质";cascade:true
-            enter:Transition {NumberAnimation {target:qualityMenu;property:"expansion";from:0;to:1;duration:settingsBridge.values.reduceMotion?0:140;easing.type:Easing.OutCubic}}
-            exit:Transition {NumberAnimation {target:qualityMenu;property:"expansion";to:0;duration:settingsBridge.values.reduceMotion?0:90;easing.type:Easing.InCubic}}
-            Instantiator {
-                model:page.qualityKeys
-                delegate:RoundMenuItem {
-                    required property string modelData;required property int index
-                    objectName:"onlineQuality-"+modelData;enabled:!page.videoSource||settingsBridge.values.onlineVideoMode===0;text:page.qualityLabels[index];checkable:true;checked:page.musicSource.quality===modelData;implicitHeight:32;leftPadding:28;rightPadding:10
-                    onTriggered:page.musicSource.quality=modelData
-                }
-                onObjectAdded:(index,object)=>qualityMenu.insertItem(index,object)
-                onObjectRemoved:(index,object)=>qualityMenu.removeItem(object)
+        padding: 4
+        margins: 8
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        Component.onCompleted: uiIntegration.registerDismissOnlyPopup(accountMenu)
+        onOpened: accountSourceEntry.forceActiveFocus()
+        onAboutToHide: if (page.openAccountChild) page.openAccountChild.close()
+        background: Rectangle {
+            radius: Theme.radius
+            color: Theme.background
+            border.color: Theme.border
+        }
+        contentItem: Column {
+            id: accountActions
+            Keys.onPressed: event => {
+                if (event.key !== Qt.Key_Up && event.key !== Qt.Key_Down)
+                    return
+                const items = children.filter(item => item.visible && item instanceof RoundMenuItem)
+                const current = items.findIndex(item => item.activeFocus)
+                const offset = event.key === Qt.Key_Up ? -1 : 1
+                items[(current + offset + items.length) % items.length].forceActiveFocus()
+                event.accepted = true
             }
-            MenuSeparator {visible:page.videoSource}
-            RoundMenuItem {visible:page.videoSource;text:"视频音质";enabled:false}
-            Instantiator {
-                model:page.videoSource?["standard","high","hires"]:[]
-                delegate:RoundMenuItem {
-                    required property string modelData;required property int index
-                    objectName:"bilibiliAudio-"+modelData;text:["标准","高音质","Hi-Res"][index]
-                    checkable:true;checked:bilibili.audioQuality===modelData;onTriggered:bilibili.audioQuality=modelData
+            AccountMenuEntry {
+                id: accountSourceEntry
+                objectName: "onlineSourceEntry"
+                width: parent.width
+                arrowName: "onlineSourceArrow"
+                text: "平台来源"
+                childMenu: sourceMenu
+            }
+            AccountMenuEntry {
+                objectName: "onlineQualityEntry"
+                width: parent.width
+                arrowName: "onlineQualityArrow"
+                text: "音乐音质"
+                childMenu: qualityMenu
+            }
+            AccountMenuEntry {
+                visible: page.sourceIndex === 0 || page.videoSource
+                objectName: page.videoSource ? "bilibiliAccountVideoQualityEntry" : "neteaseAccountVideoQualityEntry"
+                width: parent.width
+                arrowName: page.videoSource ? "bilibiliAccountVideoQualityArrow" : "neteaseAccountVideoQualityArrow"
+                text: "视频画质"
+                childMenu: page.videoSource ? bilibiliVideoMenu : neteaseQualityMenu
+            }
+            MenuSeparator {
+                width: parent.width
+                padding: 0
+                topPadding: 3
+                bottomPadding: 3
+                contentItem: Rectangle { implicitHeight: 1; color: Theme.border }
+            }
+            RoundMenuItem {
+                objectName: "onlinePlatformEqualizer"
+                width: parent.width
+                text: "此平台均衡器…"
+                implicitHeight: 32
+                leftPadding: 10
+                rightPadding: 10
+                onTriggered: { page.closeAccountMenu(); equalizerBridge.requestPlatform(page.provider) }
+            }
+            RoundMenuItem {
+                objectName: "onlineLogout"
+                width: parent.width
+                implicitHeight: 32
+                leftPadding: 10
+                rightPadding: 10
+                text: page.musicSource.loggedIn ? "退出账号" : "扫码登录"
+                destructive: page.musicSource.loggedIn
+                onTriggered: {
+                    page.closeAccountMenu()
+                    if (page.musicSource.loggedIn)
+                        page.musicSource.logout()
+                    else
+                        page.startLogin()
                 }
-                onObjectAdded:(index,object)=>qualityMenu.insertItem(qualityMenu.count,object)
-                onObjectRemoved:(index,object)=>qualityMenu.removeItem(object)
             }
         }
-        MenuSeparator {padding:0;topPadding:3;bottomPadding:3;contentItem:Rectangle {implicitHeight:1;color:Theme.border}}
-        RoundMenuItem {objectName:"onlinePlatformEqualizer";text:"此平台均衡器…";implicitHeight:32;leftPadding:10;rightPadding:10;onTriggered:equalizerBridge.requestPlatform(page.provider)}
-        RoundMenuItem {objectName:"onlineLogout";implicitHeight:32;leftPadding:10;rightPadding:10;text:page.musicSource.loggedIn?"退出账号":"扫码登录";destructive:page.musicSource.loggedIn;onTriggered:if(page.musicSource.loggedIn)page.musicSource.logout();else page.startLogin()}
+    }
+    AccountSubmenu {
+        id: sourceMenu
+        objectName: "onlineSourceMenu"
+        width: Math.ceil(sourceMenuText.width) + 46
+        AccountMenuChoice {objectName:"onlineSource-netease";text:"网易云音乐";checked:page.sourceIndex===0;onChosen:page.chooseSource(0)}
+        AccountMenuChoice {objectName:"onlineSource-qishui";text:"汽水音乐";checked:page.sourceIndex===2;onChosen:page.chooseSource(2)}
+        AccountMenuChoice {objectName:"onlineSource-bilibili";text:"哔哩哔哩";checked:page.sourceIndex===4;onChosen:page.chooseSource(4)}
+        AccountMenuChoice {objectName:"onlineSource-kugou";text:"酷狗音乐";checked:page.sourceIndex===3;onChosen:page.chooseSource(3)}
+        AccountMenuChoice {objectName:"onlineSource-qq";text:"QQ 音乐";checked:page.qqSelected;onChosen:page.chooseSource(1)}
+    }
+    AccountSubmenu {
+        id: qualityMenu
+        objectName: "onlineQualityMenu"
+        width: Math.ceil(qualityMenuText.width) + 46
+        ButtonGroup {id:musicQualityChoices}
+        Instantiator {
+            model: page.videoSource ? [
+                ["standard", "标准"], ["high", "高音质"], ["hires", "Hi-Res"]
+            ] : page.sourceIndex === 2 ? [
+                ["standard", "标准"]
+            ] : [
+                ["standard", "标准"], ["exhigh", "极高"], ["lossless", "无损"], ["hires", "Hi-Res"]
+            ]
+            delegate: AccountMenuChoice {
+                required property var modelData
+                readonly property string quality: modelData[0]
+                objectName: (page.videoSource ? "bilibiliAudio-" : "onlineQuality-") + quality
+                text: modelData[1]
+                checked: (page.videoSource ? bilibili.audioQuality : page.musicSource.quality) === quality
+                ButtonGroup.group: musicQualityChoices
+                onChosen: {
+                    if (page.videoSource)
+                        bilibili.audioQuality = quality
+                    else
+                        page.musicSource.quality = quality
+                }
+            }
+            onObjectAdded: (index, object) => qualityMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => qualityMenu.removeItem(object)
+        }
+    }
+    AccountSubmenu {
+        id: neteaseQualityMenu
+        objectName: "neteaseVideoQualityMenu"
+        width: Math.ceil(neteaseQualityMenuText.width) + 46
+        ButtonGroup {id:neteaseQualityChoices}
+        Instantiator {
+            model: onlineMusic.videoQualities
+            delegate: AccountMenuChoice {
+                required property string modelData
+                objectName: "neteaseVideoQuality-" + modelData
+                text: modelData + "P"
+                checked: onlineMusic.videoQuality === modelData
+                ButtonGroup.group: neteaseQualityChoices
+                onChosen: onlineMusic.videoQuality = modelData
+            }
+            onObjectAdded: (index, object) => neteaseQualityMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => neteaseQualityMenu.removeItem(object)
+        }
+    }
+    AccountSubmenu {
+        id: bilibiliVideoMenu
+        objectName: "bilibiliVideoQualityMenu"
+        width: Math.ceil(bilibiliVideoMenuText.width) + 46
+        ButtonGroup {id:bilibiliQualityChoices}
+        Instantiator {
+            model: [
+                ["16", "360P"], ["32", "480P"], ["64", "720P"], ["80", "1080P"],
+                ["112", "1080P 高码率"], ["116", "1080P 60帧"], ["120", "4K"],
+                ["125", "HDR"], ["126", "杜比视界"], ["127", "8K"]
+            ]
+            delegate: AccountMenuChoice {
+                required property var modelData
+                readonly property string quality: modelData[0]
+                objectName: "bilibiliVideoQuality-" + quality
+                text: modelData[1]
+                enabled: settingsBridge.values.onlineVideoMode === 0
+                checked: bilibili.quality === quality
+                ButtonGroup.group: bilibiliQualityChoices
+                onChosen: bilibili.quality = quality
+            }
+            onObjectAdded: (index, object) => bilibiliVideoMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => bilibiliVideoMenu.removeItem(object)
+        }
     }
     ConfirmDialog {
         id:login;objectName:"neteaseLoginDialog";parent:page.Overlay.overlay;width:Math.min(360,parent.width-32);anchors.centerIn:parent

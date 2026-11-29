@@ -45,17 +45,22 @@ public:
     Q_INVOKABLE void reload();
     void presentTranslation(const TranslationSummary &summary);
     void setOnlineLyrics(qint64 id,const QByteArray &bytes);
+    quint64 beginOnlineLyrics(qint64 id);
+    void finishOnlineLyrics(qint64 id,quint64 request,const QByteArray &bytes,bool ok);
 signals:
     void documentChanged();
     void currentIndexChanged();
     void offsetChanged();
     void artworkChanged();
+    void onlineLyricsRequested(qint64 id);
 private:
     struct Row {int documentRow=0;qint64 time=-1;QString original,translation;};
     QPointer<Library> m_library;QPointer<PlaybackFacade> m_facade;
     Track m_track;QByteArray m_source,m_presented;Lyrics m_timeline;QVector<Row> m_rows;
     QTimer m_reload;QUrl m_cover;QString m_error;int m_current=-1,m_offset=0;
     bool m_loading=false,m_preview=false,m_force=false;
+    quint64 m_onlineLyricsRevision=0;
+    bool m_onlineLyricsRequested=false;
     void schedule();void readCurrent();void present(const QByteArray &bytes,bool preview);
     void position(qint64 ms);void clear();
 };

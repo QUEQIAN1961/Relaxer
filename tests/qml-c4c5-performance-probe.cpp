@@ -3,6 +3,7 @@
 #include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -11,9 +12,12 @@
 #include <QSGRendererInterface>
 #include <QSaveFile>
 #include <QImage>
+#include <QScreen>
 #include <QSignalSpy>
+#include <QMutex>
 #include <QtTest>
 #include <cmath>
+#include <memory>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -84,6 +88,46 @@ bool prepare(const QString &root,int count) {
     }
     return committed&&saveJson(QDir(root).filePath(".c4c5-fixture.json"),{{"synthetic",true},{"count",count}});
 }
+
+QJsonObject widthMotion(QQuickWindow *window, int wideWidth) {
+    const auto startWidth = window->width();
+    const auto targetWidth = startWidth < 547 ? wideWidth : window->minimumWidth();
+    struct SwapSamples {
+        QMutex lock;
+        QList<double> times;
+    };
+    const auto swaps = std::make_shared<SwapSamples>();
+    QJsonArray sizes;
+    QElapsedTimer timer;
+    timer.start();
+    const auto elapsed = [&] { return timer.nsecsElapsed() / 1'000'000.; };
+    const auto onSwap = QObject::connect(window, &QQuickWindow::frameSwapped, window, [swaps, timer] {
+        QMutexLocker locker(&swaps->lock);
+        swaps->times.append(timer.nsecsElapsed() / 1'000'000.);
+    }, Qt::DirectConnection);
+    const auto onWidth = QObject::connect(window, &QWindow::widthChanged, window, [&](int width) {
+        sizes.append(QJsonObject{{"ms", elapsed()}, {"width", width}});
+    });
+    qInfo() << "WIDTH_SAMPLE_START" << startWidth << targetWidth;
+    const bool invoked = QMetaObject::invokeMethod(window, "toggleNarrowWindow");
+    if (invoked && window->property("widthSwitchActive").toBool()) {
+        QEventLoop loop;
+        QObject::connect(window, SIGNAL(widthSwitchActiveChanged()), &loop, SLOT(quit()));
+        QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    const bool completed = invoked && window->width() == targetWidth && !window->property("widthSwitchActive").toBool();
+    const auto duration = elapsed();
+    QTest::qWait(40);
+    qInfo() << "WIDTH_SAMPLE_END" << duration;
+    QObject::disconnect(onWidth);
+    QObject::disconnect(onSwap);
+    QMutexLocker locker(&swaps->lock);
+    QJsonArray frames;
+    for (const auto time : swaps->times) frames.append(time);
+    return {{"from", startWidth}, {"to", targetWidth}, {"completed", completed},
+        {"durationMs", duration}, {"frameSwapsMs", frames}, {"widthChanges", sizes}};
+}
 }
 int main(int argc,char **argv) {
     QGuiApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);
@@ -92,7 +136,8 @@ int main(int argc,char **argv) {
         {"output","Result JSON","file"},{"prepare","Create a new isolated fixture then exit"},{"screenshots","Save three window sizes","directory"},
         {"lifecycle","Measure startup, foreground, mini and minimized resources"},
         {"lifecycle-cycles","Repeat expanded/mini round trips after warmup","number","0"},
-        {"popup-lifecycle","Also open queue and volume windows before minimizing"}});
+        {"popup-lifecycle","Also open queue and volume windows before minimizing"},
+        {"width-switch","Measure the Windows width shortcut's native size updates and frame swaps"}});
     parser.process(app);bool valid=false;const int count=parser.value("count").toInt(&valid);
     const auto root=parser.value("data");
     if(!valid||(count!=0&&count!=1000&&count!=10000)||root.isEmpty())return 64;
@@ -115,6 +160,34 @@ int main(int argc,char **argv) {
         {"graphicsApi",int(window->rendererInterface()->graphicsApi())},{"qpa",QGuiApplication::platformName()},
         {"quickBackend",qEnvironmentVariable("QT_QUICK_BACKEND")},{"windowWidth",window->width()},{"windowHeight",window->height()},
         {"devicePixelRatio",window->devicePixelRatio()},{"cachePolicy","Fresh process; owned synthetic fixture reused; OS caches not flushed"}};
+    if (parser.isSet("width-switch")) {
+        const int wideWidth = 1003;
+        window->showNormal();
+        window->setGeometry(40, 40, wideWidth, 671);
+        window->raise();
+        window->requestActivate();
+        shell.settingsBridge()->setPreference("animationMode", 0);
+        shell.settingsBridge()->setPreference("sidebarWidth", 184);
+        if (count) {
+            shell.libraryBridge()->playAll();
+            if (!QTest::qWaitFor([&] { return shell.facade()->playing(); }, 5000)) return 40;
+        }
+        QTest::qWait(750);
+        QJsonArray samples;
+        bool complete = true;
+        for (int i = 0; i < 8; ++i) {
+            const auto sample = widthMotion(window, wideWidth);
+            samples.append(sample);
+            complete &= sample["completed"].toBool();
+            QTest::qWait(260);
+        }
+        result["widthSwitches"] = samples;
+        result["displayRefreshHz"] = window->screen()->refreshRate();
+        result["warnings"] = QJsonArray::fromStringList(shell.warnings());
+        const bool ok = saveJson(parser.value("output"), result);
+        shell.shutdown();
+        return ok && complete && shell.warnings().isEmpty() ? 0 : 46;
+    }
     if(parser.isSet("lifecycle")||parser.isSet("popup-lifecycle")){
         const auto objects=[&]{return window->findChildren<QObject *>().size();};
         const auto sample=[&]{QJsonObject value=memory();value["objects"]=objects();return value;};

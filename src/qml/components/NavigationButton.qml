@@ -6,6 +6,8 @@ Button {
     required property string marker
     property string textMarker: ""
     property bool cloud:false
+    property url cloudLogo:""
+    property rect cloudLogoClip:Qt.rect(0,0,0,0)
     property bool selected: false
     property bool compact: false
     property real compactWidth: 48
@@ -41,12 +43,19 @@ Button {
         }
         UiText {
             id:caption;objectName:"navigationCaption";opacity:1-control.compactProgress;visible:opacity>0
-            x:30-8*control.compactProgress; width: Math.max(0, parent.width - x-(control.cloud?23:0)); anchors.verticalCenter: parent.verticalCenter
+            x:30-8*control.compactProgress; width: Math.max(0, parent.width - x-(control.cloud||control.cloudLogo.toString().length?23:0)); anchors.verticalCenter: parent.verticalCenter
             text: control.text; textFormat: Text.PlainText; elide: Text.ElideRight
             font: control.font
             color: !control.enabled ? Theme.disabled : control.selected ? Theme.accent : Theme.text
         }
         Symbol {objectName:"cloudPlaylistMarker";visible:control.cloud;opacity:1-control.compactProgress;anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter;width:16;height:16;name:"cloud";color:Theme.secondary}
+        Image {
+            objectName:"cloudPlaylistPlatformLogo"
+            source:control.cloudLogo;sourceClipRect:control.cloudLogoClip
+            visible:source.toString().length>0;opacity:1-control.compactProgress
+            anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter
+            width:16;height:16;fillMode:Image.PreserveAspectFit;mipmap:true
+        }
     }
     background: HighlightSurface {
         radius: 8

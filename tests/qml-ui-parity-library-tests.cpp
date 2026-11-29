@@ -86,14 +86,28 @@ private slots:
         QTemporaryDir dir; Library library(dir.path()); QVERIFY(library.open());
         const auto a = addTrack(library, "A", "Artist A", "One");
         const auto b = addTrack(library, "B", "Artist B", "Two"); QVERIFY(a && b);
-        auto first = library.startSession(a, 1000); QVERIFY(library.saveSession(first, 900, 80));
-        auto second = library.startSession(b, 1000); QVERIFY(library.saveSession(second, 100, 80));
+        auto first = library.startSession(a, 10000); QVERIFY(library.saveSession(first, 9000, 80));
+        for (int i=0;i<2;++i) {
+            auto session = library.startSession(b, 1000); QVERIFY(library.saveSession(session, 850, 80));
+        }
+        QTest::qWait(5);
+        auto recent = library.startSession(a, 10000); QVERIFY(library.saveSession(recent, 100, 80));
+        QVERIFY(library.startSession(b, 1000).id);
+        const QJsonObject oldSorts{{"-2",QJsonObject{{"key",1},{"descending",true}}},
+                                   {"-3",QJsonObject{{"key",7},{"descending",true}}}};
+        QVERIFY(library.setSetting("qml.playlistSorting",oldSorts));
         Projection p(library); QAbstractItemModelTester tester(&p.view, QAbstractItemModelTester::FailureReportingMode::QtTest);
-        QVERIFY(p.bridge.openPlaylist("-2")); QCOMPARE(p.source.ids(), (QVector<qint64>{b, a}));
+        QVERIFY(p.bridge.openPlaylist("-2")); QCOMPARE(p.source.ids(), (QVector<qint64>{a, b}));
         QCOMPARE(p.bridge.playlistName(), QString("最近播放"));
-        QVERIFY(p.bridge.openPlaylist("-3")); QCOMPARE(p.source.idAt(0), a); QCOMPARE(p.bridge.playlistName(), QString("最长播放"));
+        p.view.cycleSort(2);
+        QCOMPARE(p.view.ids(), (QVector<qint64>{a, b}));
+        QVERIFY(p.bridge.openPlaylist("-3")); QCOMPARE(p.source.idAt(0), b); QCOMPARE(p.bridge.playlistName(), QString("最多播放"));
+        p.view.setSorting(7,true);
+        QCOMPARE(p.view.ids(), (QVector<qint64>{b, a}));
+        QCOMPARE(p.view.sortKey(),0);
+        QCOMPARE(library.setting("qml.playlistSorting").toObject(),oldSorts);
         QVERIFY(p.bridge.openPlaylist("0")); p.view.setSortKey(5); p.view.setDescending(true);
-        QCOMPARE(p.view.idAt(0), QString::number(a)); QCOMPARE(p.view.data(p.view.index(0, 0), TrackListModel::Plays).toLongLong(), 1);
+        QCOMPARE(p.view.idAt(0), QString::number(b)); QCOMPARE(p.view.data(p.view.index(0, 0), TrackListModel::Plays).toLongLong(), 2);
         p.view.setSortKey(7); QCOMPARE(p.view.idAt(0), QString::number(a));
         const auto details = p.bridge.trackDetails(QString::number(a));
         QCOMPARE(details["plays"].toLongLong(), 1); QCOMPARE(details["fileSize"].toLongLong(), 7);

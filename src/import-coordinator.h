@@ -11,6 +11,7 @@ struct ImportRequest {
     qint64 targetPlaylist=0;
     // Zero retains the existing limit: min(CPU count, 8).
     int maximumWorkers=0;
+    bool useManagedSource=false;
 };
 struct ArtworkSummary {
     quint64 taskId=0;

@@ -7,8 +7,44 @@
 #include <QRandomGenerator>
 #include <QJsonArray>
 #include <QUuid>
+#include <utility>
 
 namespace relaxer {
+qint64 PlaybackFacade::duration() const{
+    if(!m_onlineActive)return m_playback->duration();
+    const auto track=current();
+    if(track.onlineMetadata.value("preview").toBool()){
+        const auto clipDuration=track.onlineMetadata.value("previewDurationMs").toInteger();
+        if(clipDuration>0)return clipDuration;
+    }
+    const auto length=m_onlinePlayer?m_onlinePlayer->duration():0;
+    return length>0?length:track.duration;
+}
+void PlaybackFacade::setOnlinePreview(qint64 id,std::optional<OnlinePreview> preview){
+    if(!m_onlineActive||isShutdown()||current().id!=id)return;
+    auto track=current();
+    auto &metadata=track.onlineMetadata;
+    const auto fullDuration=metadata.value("fullDurationMs").toInteger(track.duration);
+    const bool wasPreview=metadata.value("preview").toBool();
+    if(preview){
+        if(!wasPreview&&m_onlineResumePosition>=0)
+            m_onlineResumePosition=qMax<qint64>(0,m_onlineResumePosition-qMax<qint64>(0,preview->startMs));
+        metadata["preview"]=true;
+        metadata["fullDurationMs"]=fullDuration;
+        metadata["previewStartMs"]=qMax<qint64>(0,preview->startMs);
+        track.duration=qMax<qint64>(0,preview->durationMs);
+        metadata["previewDurationMs"]=track.duration;
+    }else{
+        if(!wasPreview)return;
+        if(m_onlineResumePosition>=0)m_onlineResumePosition+=metadata.value("previewStartMs").toInteger();
+        track.duration=fullDuration;
+        metadata.remove("preview");
+        metadata.remove("previewStartMs");
+        metadata.remove("previewDurationMs");
+        metadata.remove("fullDurationMs");
+    }
+    updateOnlineTrack(track);
+}
 bool PlaybackFacade::batchOnline(const QVector<Track> &tracks,const QString &action){
     if(isShutdown()||tracks.isEmpty())return false;
     for(const auto &track:tracks)if(track.id<=0||
@@ -71,8 +107,46 @@ void PlaybackFacade::advanceShared(bool manual){
     else m_playback->stopForQueue();
     emit stateChanged();publish();
 }
-void PlaybackFacade::playOnline(const QVector<Track> &tracks, qint64 start) {
+bool PlaybackFacade::replacePlayingQueue(const QVector<Track> &tracks,qint64 start,const QVariantMap &origin){
+    if(!start||start!=current().id||!playing())return false;
+    auto active=current();
+    QHash<qint64,Track> onlineTracks;
+    QVector<qint64> ids,localIds;
+    for(const auto &item:tracks){
+        ids.append(item.id);
+        if(!isOnline(item))localIds.append(item.id);
+        else if(item.id!=start)onlineTracks.insert(item.id,item);
+        else if(item.hash!=active.hash)return false;
+        else{
+            const auto source=item.onlineMetadata.value("queueOrigin");
+            if(source.isObject())active.onlineMetadata["queueOrigin"]=source;
+            else active.onlineMetadata.remove("queueOrigin");
+            onlineTracks.insert(start,active);
+        }
+    }
+    if(!ids.contains(start))return false;
+
+    const auto currentMode=mode();
+    if(!m_sharedQueueActive||m_onlineQueue.items!=ids){
+        m_onlineQueue.mode=currentMode;
+        m_onlineQueue.set(ids,start);
+    }
+    m_onlineTracks=std::move(onlineTracks);
+    ++m_onlineMetadataRevision;
+    m_sharedQueueActive=true;
+    m_playback->setExternalQueue(true);
+    m_queueFailures.clear();
+    if(!origin.isEmpty())rememberQueueOrigin(localIds,origin);
+    if(m_onlineActive){
+        m_onlineHistoryTrack=active;
+        emit onlineTrackUpdated(start);
+    }
+    emit stateChanged();publish();
+    return true;
+}
+void PlaybackFacade::playOnline(const QVector<Track> &tracks,qint64 start,bool keepPlaying) {
     if(isShutdown()||tracks.isEmpty())return;
+    if(keepPlaying&&replacePlayingQueue(tracks,start))return;
     // Keep the persisted local queue and listening session in the local engine.
     // Online IDs and expiring stream URLs live only in this session.
     if(!m_onlineActive){m_playback->pauseForQueue();m_playback->save();}
@@ -83,8 +157,9 @@ void PlaybackFacade::playOnline(const QVector<Track> &tracks, qint64 start) {
     m_onlineQueue.mode=m_playback->mode();m_onlineQueue.set(ids,start);m_sharedQueueActive=!ids.isEmpty();m_onlineActive=m_sharedQueueActive;m_playback->setExternalQueue(m_sharedQueueActive);m_queueFailures.clear();
     if(m_onlineActive)requestOnlineCurrent();
 }
-void PlaybackFacade::playMixedPlaylist(const QVector<Track> &tracks,qint64 start,const QVariantMap &origin){
+void PlaybackFacade::playMixedPlaylist(const QVector<Track> &tracks,qint64 start,const QVariantMap &origin,bool keepPlaying){
     if(isShutdown()||tracks.isEmpty())return;
+    if(keepPlaying&&replacePlayingQueue(tracks,start,origin))return;
     if(m_onlineActive)stopOnline();
     else {m_playback->pauseForQueue();m_playback->save();}
     m_onlineTracks.clear();
@@ -153,7 +228,8 @@ void PlaybackFacade::ensureOnlinePlayer(){
         connect(player,&QMediaPlayer::bufferProgressChanged,this,[this,player]{if(player&&player==m_onlinePlayer.get()&&m_onlineActive)notify(Notice::Snapshot);});
         connect(player,&QMediaPlayer::positionChanged,this,[this,player](qint64 p){if(player&&player==m_onlinePlayer.get()&&m_onlineActive){m_onlineHealth.restart();if(!m_onlinePending&&p>0&&m_onlineClock.elapsed()-m_onlineStableSince>=1000)m_queueFailures.clear();if(m_onlineRetryCount&&m_onlineClock.elapsed()-m_onlineStableSince>5000)m_onlineRetryCount=0;sampleOnline();notify(Notice::Position,p,duration());}});
         connect(player,&QMediaPlayer::durationChanged,this,[this,player](qint64 length){if(player&&player==m_onlinePlayer.get()&&m_onlineActive){
-            auto track=current();if(length>0&&track.onlineMetadata.value("preview").toBool()){
+            auto track=current();if(length>0&&track.onlineMetadata.value("preview").toBool()&&
+                track.onlineMetadata.value("previewDurationMs").toInteger()<=0){
                 track.duration=length;track.onlineMetadata["previewDurationMs"]=length;updateOnlineTrack(track);
             }
             notify(Notice::Position,position(),duration());
@@ -162,10 +238,14 @@ void PlaybackFacade::ensureOnlinePlayer(){
         connect(player,&QMediaPlayer::playbackStateChanged,this,[this,player]{if(player&&player==m_onlinePlayer.get()&&m_onlineActive){m_onlineHealth.restart();if(playing()&&!m_onlineFader.pausing())m_onlineFader.to(1,m_library->setting("playbackFade",false).toBool());sampleOnline(false,true);syncOnlineVideo();notify(Notice::State);}});
         connect(player,&QMediaPlayer::mediaStatusChanged,this,[this,player](QMediaPlayer::MediaStatus status){
             if(!player||player!=m_onlinePlayer.get()||!m_onlineActive)return;
-            if(status==QMediaPlayer::LoadedMedia||status==QMediaPlayer::BufferedMedia)applyOnlineResume();
+            if(status==QMediaPlayer::LoadedMedia||status==QMediaPlayer::BufferedMedia){
+                if(m_dash&&m_dash->combined()&&player->activeVideoTrack()!=-1)player->setActiveVideoTrack(-1);
+                applyOnlineResume();
+            }
             if(status==QMediaPlayer::EndOfMedia){
                 // Seek/cancel notifications are not a natural track ending.
-                if(m_onlinePending||m_onlineSeekWaiting||m_onlineResumePosition>=0||player->duration()<=0||player->position()+250<player->duration())return;
+                const auto end=duration();
+                if(m_onlinePending||m_onlineSeekWaiting||m_onlineResumePosition>=0||end<=0||player->position()+250<end)return;
                 sampleOnline(true,true);const auto id=current().id;const auto operation=m_operation,seekSerial=m_onlineSeekSerial;
                 QTimer::singleShot(0,this,[this,player,id,operation,seekSerial]{
                     if(isShutdown()||!player||player!=m_onlinePlayer.get()||!m_onlineActive||m_onlinePending||m_onlineSeekWaiting||m_onlineResumePosition>=0||current().id!=id||m_operation!=operation||m_onlineSeekSerial!=seekSerial||player->mediaStatus()!=QMediaPlayer::EndOfMedia)return;
@@ -202,11 +282,16 @@ void PlaybackFacade::clearOnlineSource(){
 }
 void PlaybackFacade::requestOnlineCurrent(bool resume,bool retry,bool autoplay){
     if(!m_onlineActive||isShutdown())return;
+    m_onlineQualityFallback={};
+    m_onlineVideoQualityFallback={};
+    m_onlineQualityRetryPending=false;
+    m_keepOnlineQualityFailure=false;
     m_onlineRetryTimer.stop();m_onlinePending=true;m_onlineFailed=false;m_onlineAutoPlay=autoplay;
     if(!retry){finishOnlineSession();m_onlineRetryCount=0;}
     if(!resume){
         m_onlineResumePosition=-1;
         if(!retry&&current().hash.startsWith("bilibili:")){
+            setOnlinePreview(current().id,std::nullopt);
             auto track=current();const auto pages=track.onlineMetadata.value("pages").toArray();
             if(!pages.isEmpty()){
                 const auto first=pages.first().toObject();const auto cid=first.value("cid");
@@ -256,7 +341,7 @@ void PlaybackFacade::setOnlineVideoVisible(bool visible){
 }
 void PlaybackFacade::updateOnlineVideoMode(){
     if(isShutdown())return;
-    if(!m_onlineActive||!current().hash.startsWith("bilibili:")){publish();return;}
+    if(!m_onlineActive||(!m_dash&&!current().hash.startsWith("bilibili:"))){publish();return;}
     const bool video=wantsOnlineVideo();
     if(!m_dash){
         // Legacy combined files cannot stop video transfer independently. At
@@ -303,7 +388,10 @@ void PlaybackFacade::startOnlineVideo(const QUrl &source){
     });
     connect(player,&QMediaPlayer::mediaStatusChanged,this,[this,player](QMediaPlayer::MediaStatus status){
         if(!player||player!=m_onlineVideoPlayer.get())return;
-        if(status==QMediaPlayer::LoadedMedia||status==QMediaPlayer::BufferedMedia)syncOnlineVideo();
+        if(status==QMediaPlayer::LoadedMedia||status==QMediaPlayer::BufferedMedia){
+            if(m_dash&&m_dash->combined()&&player->activeAudioTrack()!=-1)player->setActiveAudioTrack(-1);
+            syncOnlineVideo();
+        }
     });
     connect(player,&QMediaPlayer::seekableChanged,this,[this,player]{if(player&&player==m_onlineVideoPlayer.get())syncOnlineVideo();});
     connect(player,&QMediaPlayer::errorOccurred,this,[this,player]{
@@ -350,6 +438,11 @@ void PlaybackFacade::finishOnlineVideoSeek(){
 }
 void PlaybackFacade::failOnlineVideo(const QString &message){
     if(isShutdown()||!m_onlineActive||!m_dash||!wantsOnlineVideo())return;
+    if(m_onlineQualityRetryPending)return;
+    if(m_onlineVideoQualityFallback){
+        retryOnlineQuality(std::move(m_onlineVideoQualityFallback));
+        return;
+    }
     stopOnlineVideo(true);m_onlineVideoFailed=true;m_dash->setVideoEnabled(false);
     emit error(message);publish();
 }
@@ -375,20 +468,35 @@ bool PlaybackFacade::selectOnlinePart(int page,bool automatic){
     const auto videoTitle=track.onlineMetadata.value("videoTitle").toString(track.title);
     const auto length=qint64(selected.value("duration").toDouble()*1000);
     auto resume=automatic?0:qMax<qint64>(0,qint64(positions.value(cid).toDouble()));if(length>0&&resume>=length)resume=0;
-    finishOnlineSession();track.onlineMetadata["partProgress"]=positions;track.onlineMetadata["videoTitle"]=videoTitle;
+    finishOnlineSession();
+    for(const auto &key:{"preview","previewStartMs","previewDurationMs","fullDurationMs"})track.onlineMetadata.remove(key);
+    track.onlineMetadata["partProgress"]=positions;track.onlineMetadata["videoTitle"]=videoTitle;
     track.onlineMetadata["cid"]=cid;track.onlineMetadata["page"]=page;
     track.title=parts.size()>1?selected.value("part").toString(videoTitle):videoTitle;track.duration=length;
     m_onlineResumePosition=resume;m_queueFailures.clear();updateOnlineTrack(track);
     requestOnlineCurrent(true,false,autoplay);return true;
 }
+void PlaybackFacade::setOnlineCombinedVideoSource(qint64 id,const QList<QUrl> &urls,const QMap<QByteArray,QByteArray> &headers){
+    if(!m_onlineActive||isShutdown()||current().id!=id)return;
+    QJsonArray sources;
+    for(const auto &url:urls)sources.append(url.toString());
+    startOnlineVideoStreams(id,std::make_unique<DashStream>(DiskCache::online(m_library),duration(),
+        QJsonObject{},QJsonObject{{"urls",sources}},headers,true));
+}
 void PlaybackFacade::setOnlineDashSource(qint64 id,const QJsonObject &video,const QJsonObject &audio,const QMap<QByteArray,QByteArray> &headers){
     if(!m_onlineActive||isShutdown()||current().id!=id)return;
+    startOnlineVideoStreams(id,std::make_unique<DashStream>(DiskCache::online(m_library),duration(),video,audio,headers));
+}
+void PlaybackFacade::startOnlineVideoStreams(qint64 id,std::unique_ptr<DashStream> stream){
     m_onlineRetryTimer.stop();m_onlinePending=true;m_onlineFailed=false;m_preload.reset();
-    m_dash=std::make_unique<DashStream>(DiskCache::online(m_library),duration(),video,audio,headers);
+    m_dash=std::move(stream);
     m_dash->setVideoEnabled(wantsOnlineVideo());
     connect(m_dash.get(),&DashStream::ready,this,[this](const QUrl &source){
         m_onlinePending=false;m_onlineFailed=false;m_onlineHealth.restart();m_onlineStableSince=m_onlineClock.elapsed();
-        applyVideoSink();m_onlinePlayer->setSource(source);if(m_onlineAutoPlay)m_onlinePlayer->play();else m_onlinePlayer->pause();publish();
+        applyVideoSink();m_onlinePlayer->setSource(source);
+        if(m_onlineAutoPlay&&(!m_dash->combined()||m_onlineResumePosition<0))m_onlinePlayer->play();
+        else m_onlinePlayer->pause();
+        publish();
     });
     connect(m_dash.get(),&DashStream::videoReady,this,&PlaybackFacade::startOnlineVideo);
     connect(m_dash.get(),&DashStream::videoFailed,this,[this](const QString &message){
@@ -405,8 +513,12 @@ void PlaybackFacade::applyOnlineResume(){
     if(isShutdown()||!m_onlinePlayer||!m_onlineActive||m_onlineResumePosition<0||!m_onlinePlayer->isSeekable())return;
     const auto status=m_onlinePlayer->mediaStatus();
     if(status!=QMediaPlayer::LoadedMedia&&status!=QMediaPlayer::BufferedMedia)return;
-    const auto target=m_onlinePlayer->duration()>0?qMin(m_onlineResumePosition,m_onlinePlayer->duration()-1):m_onlineResumePosition;
+    const auto length=duration();
+    const auto target=length<=0?m_onlineResumePosition:
+        m_onlineResumePosition>=length&&current().onlineMetadata.value("preview").toBool()?0:
+        qMin(m_onlineResumePosition,length-1);
     resetOnlineBuffer();m_onlinePlayer->setPosition(target);m_onlineLastPosition=target;m_onlineLastWall=m_onlineClock.elapsed();m_onlineResumePosition=-1;
+    if(m_dash&&m_dash->combined()&&m_onlineAutoPlay)m_onlinePlayer->play();
 }
 void PlaybackFacade::updateOnlineTrack(const Track &track){
     if(!m_onlineTracks.contains(track.id))return;
@@ -419,29 +531,88 @@ void PlaybackFacade::updateOnlineTrack(const Track &track){
     emit onlineTrackUpdated(track.id);
     if(m_onlineActive)publish();
 }
-void PlaybackFacade::failOnlineSource(qint64 id,const QString &message,bool transient){
-    if(!m_onlineActive||isShutdown()||current().id!=id||m_onlineRetryTimer.isActive())return;
+void PlaybackFacade::setOnlineQualityFallback(qint64 id,std::function<void()> audio,std::function<void()> video){
+    if(!m_onlineActive||isShutdown()||current().id!=id)return;
+    m_onlineQualityFallback=std::move(audio);
+    m_onlineVideoQualityFallback=std::move(video);
+    m_keepOnlineQualityFailure=true;
+}
+void PlaybackFacade::retryOnlineQuality(std::function<void()> fallback){
+    const auto id=current().id;
+    const auto operation=m_operation;
+    m_onlineResumePosition=qMax(position(),m_onlineResumePosition);
+    m_onlinePending=true;
+    m_onlineQualityRetryPending=true;
+    m_onlineQualityFallback={};
+    m_onlineVideoQualityFallback={};
+    QTimer::singleShot(0,this,[this,id,operation,fallback=std::move(fallback)]{
+        if(!m_onlineActive||isShutdown()||current().id!=id||m_operation!=operation||!m_onlineQualityRetryPending)return;
+        m_onlineQualityRetryPending=false;
+        clearOnlineSource();
+        m_preload.reset();
+        m_dash.reset();
+        fallback();
+        publish();
+    });
+}
+void PlaybackFacade::failOnlineSource(qint64 id,const QString &message,bool transient,bool keepCurrent){
+    if(!m_onlineActive||isShutdown()||current().id!=id||m_onlineRetryTimer.isActive()||m_onlineQualityRetryPending)return;
     const auto resume=qMax<qint64>(0,position());
     m_onlineDecoded.clear();m_onlineFailed=true;
-    if(transient&&m_onlineRetryCount<2){
+    if(m_onlineQualityFallback){
+        retryOnlineQuality(std::move(m_onlineQualityFallback));
+        return;
+    }
+    if(transient&&!m_keepOnlineQualityFailure&&m_onlineRetryCount<2){
         ++m_onlineRetryCount;m_onlinePending=true;m_onlineResumePosition=resume;
         m_onlineRetryTimer.start(600*m_onlineRetryCount);publish();return;
     }
-    // A Qishui account/protocol/codec failure can affect every item in a list.
-    // Keep the selected track and the actual failure instead of scanning it all.
     const auto track=current();
-    if(track.hash.startsWith("qishui:")&&!track.onlineMetadata.value("queueOrigin").toObject().contains("customPlaylistKey")){
-        stopUnavailableCurrent(message);return;
+    if((keepCurrent||m_keepOnlineQualityFailure||track.hash.startsWith("qishui:"))
+        &&!track.onlineMetadata.value("queueOrigin").toObject().contains("customPlaylistKey")){
+        const auto operation=m_operation;
+        m_onlinePending=true;
+        m_onlineQualityRetryPending=true;
+        QTimer::singleShot(0,this,[this,id,operation,message]{
+            if(!m_onlineActive||isShutdown()||current().id!=id||m_operation!=operation||!m_onlineQualityRetryPending)return;
+            m_onlineQualityRetryPending=false;
+            stopUnavailableCurrent(message);
+        });
+        return;
     }
     skipUnavailableCurrent(message);
 }
 void PlaybackFacade::stopOnline(){
     if(!m_onlineActive)return;
     finishOnlineSession();
+    m_onlineQualityFallback={};
+    m_onlineVideoQualityFallback={};
+    m_onlineQualityRetryPending=false;
+    m_keepOnlineQualityFailure=false;
     m_onlineRetryTimer.stop();m_onlineDecoded.clear();m_onlineActive=false;m_onlinePending=false;m_onlineFailed=false;
     m_onlineResumePosition=-1;m_onlineFader.reset();
     clearOnlineSource();
     m_preload.reset();m_dash.reset();emit trackChanged();emit stateChanged();publish();
+}
+void PlaybackFacade::rewindOnlineForQueueClear() {
+    finishOnlineSession();
+    m_onlineAutoPlay = false;
+    m_onlineSeekAutoplay = false;
+    m_onlineSeekWaiting = false;
+    m_onlineSeekClock.invalidate();
+    ++m_onlineSeekSerial;
+    m_onlineResumePosition = -1;
+    m_onlineFader.reset(0);
+    if (m_onlinePlayer && !m_onlinePlayer->source().isEmpty()) {
+        if (m_onlinePlayer->isSeekable()) {
+            m_onlinePlayer->pause();
+            m_onlinePlayer->setPosition(0);
+        } else {
+            m_onlinePlayer->stop();
+        }
+    }
+    if (m_onlineVideoPlayer) m_onlineVideoPlayer->pause();
+    resetOnlineBuffer();
 }
 void PlaybackFacade::beginOnlineSession(){
     auto track=current();
@@ -490,7 +661,7 @@ bool PlaybackFacade::saveOnlineState(){
             QJsonArray tracks;
             for(auto id:m_onlineQueue.items){
                 const auto track=this->track(id);QJsonObject metadata;
-                for(const auto &key:QStringList{"queueOrigin","id","mid","mediaMid","songType","albumId","audioId","bvid","cid","page","videoTitle","partProgress","cover","thumbnail","provider","preview","previewStartMs","previewDurationMs","fullDurationMs"})
+                for(const auto &key:QStringList{"queueOrigin","id","mid","mediaMid","songType","albumId","audioId","kugouHashes","bvid","cid","page","videoTitle","partProgress","cover","thumbnail","provider","preview","previewStartMs","previewDurationMs","fullDurationMs","tryStartMs"})
                     if(track.onlineMetadata.contains(key))metadata[key]=track.onlineMetadata.value(key);
                 tracks.append(QJsonObject{{"id",QString::number(id)},{"hash",track.hash},{"title",track.title},{"artist",track.artist},{"album",track.album},{"duration",double(track.duration)},{"cover",track.cover},{"vip",track.requiresSubscription},{"metadata",metadata}});
             }

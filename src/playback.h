@@ -21,6 +21,7 @@ class Playback : public QObject {
     explicit Playback(Library *library, QObject *parent = nullptr, bool decodeOnly = false);
     ~Playback() override;
     void play(const QVector<qint64> &ids, qint64 start = 0);
+    bool replacePlayingQueue(const QVector<qint64> &ids,qint64 start);
     void toggle();
     void pause();
     void pauseForQueue();
@@ -30,7 +31,8 @@ class Playback : public QObject {
     void next();
     QVector<qint64> upcoming() {return m_queue.upcoming();}
     void playUpcoming(int index);
-    bool editUpcoming(const QVector<qint64> &order);
+    bool editUpcoming(const QVector<qint64> &order, bool rewind = false);
+    void rewindForQueueClear();
     void previous();
     void seek(qint64 position);
     void setMode(Mode mode);

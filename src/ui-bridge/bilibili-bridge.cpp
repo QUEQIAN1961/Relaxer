@@ -11,6 +11,7 @@
 // See REFERENCES.md and docs/third-party/wiliwili/LICENSE.
 #include "bilibili-bridge.h"
 #include "online-catalog-memory.h"
+#include "online-download-quality.h"
 #include <QScopeGuard>
 #include "disk-cache.h"
 #include "../../third_party/qrcodegen/qrcodegen.hpp"
@@ -39,6 +40,13 @@ QString qrData(const QString &text){
     const int cell=5,border=4;QImage image((qr.getSize()+border*2)*cell,(qr.getSize()+border*2)*cell,QImage::Format_RGB32);image.fill(Qt::white);QPainter painter(&image);
     for(int y=0;y<qr.getSize();++y)for(int x=0;x<qr.getSize();++x)if(qr.getModule(x,y))painter.fillRect((x+border)*cell,(y+border)*cell,cell,cell,Qt::black);
     painter.end();QByteArray png;QBuffer buffer(&png);buffer.open(QIODevice::WriteOnly);image.save(&buffer,"PNG");return "data:image/png;base64,"+QString::fromLatin1(png.toBase64());
+}
+bool isPreview(const QJsonObject &data){
+    return data.value("is_preview").toVariant().toBool();
+}
+void addDashUrls(QJsonObject &track,const QList<QUrl> &sources){
+    QJsonArray urls;for(const auto &url:sources)urls.append(url.toString());
+    track.insert("urls",urls);
 }
 QUrl api(const QString &path,const QMap<QString,QString> &query={}){QUrl url("https://api.bilibili.com"+path);QUrlQuery parameters;for(auto it=query.begin();it!=query.end();++it)parameters.addQueryItem(it.key(),it.value());url.setQuery(parameters);return url;}
 }
@@ -113,7 +121,8 @@ void BilibiliBridge::get(const QUrl &url,const QString &purpose,Done done){
     QNetworkRequest request(url);request.setTransferTimeout(15000);request.setAttribute(QNetworkRequest::Http2AllowedAttribute,false);request.setRawHeader("User-Agent","Mozilla/5.0");request.setRawHeader("Referer","https://www.bilibili.com/");
     auto *reply=m_transport->get(request);m_requests.insert(reply,purpose);emit changed();
     connect(reply,&QNetworkReply::finished,this,[this,reply,done=std::move(done)]{
-        const auto body=reply->readAll();const auto object=QJsonDocument::fromJson(body).object();const bool ok=reply->error()==QNetworkReply::NoError&&!object.isEmpty();
+        const auto body=reply->readAll();auto object=QJsonDocument::fromJson(body).object();const bool ok=reply->error()==QNetworkReply::NoError&&!object.isEmpty();
+        if(!ok)object["_relaxer_http_status"]=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         m_requests.remove(reply);reply->deleteLater();done(object,ok);emit changed();
     });
 }
@@ -259,8 +268,8 @@ QVector<Track> BilibiliBridge::tracksFor(const QStringList &ids){
         if(m_artwork)m_artwork->prepare(track,QUrl(row.value("thumbnail").toString()),QUrl(track.cover),QDir(DiskCache::online(m_library)).filePath("bilibili-cover-"+id+".png"));if(!m_currentPlaylist.value("id").toString().isEmpty())track.onlineMetadata["queueOrigin"]=QJsonObject{{"provider","bilibili"},{"kind",m_kind},{"id",m_currentPlaylist.value("id").toString()},{"name",m_currentPlaylist.value("name").toString()}};tracks.append(track);
     }return tracks;
 }
-void BilibiliBridge::playSong(const QString &id){QStringList ids;for(const auto &row:m_songs)ids.append(row.toMap().value("id").toString());playSongs(ids,id);}
-void BilibiliBridge::playSongs(const QStringList &ids,const QString &start){const auto tracks=tracksFor(ids);if(!tracks.isEmpty())m_facade->playOnline(tracks,internalId(start));}
+void BilibiliBridge::playSong(const QString &id,bool keepPlaying){QStringList ids;for(const auto &row:m_songs)ids.append(row.toMap().value("id").toString());playSongs(ids,id,keepPlaying);}
+void BilibiliBridge::playSongs(const QStringList &ids,const QString &start,bool keepPlaying){const auto tracks=tracksFor(ids);if(!tracks.isEmpty())m_facade->playOnline(tracks,internalId(start),keepPlaying);}
 bool BilibiliBridge::batchSongs(const QStringList &ids,const QString &action){return m_facade->batchOnline(tracksFor(ids),action);}
 void BilibiliBridge::readVideoInfo(const QString &bvid,Done done){
     const bool pending=m_videoInfoPending.contains(bvid);
@@ -302,6 +311,91 @@ void BilibiliBridge::ensureVideoParts(){
 }
 int BilibiliBridge::currentPart()const{return m_facade->current().onlineMetadata.value("page").toInt(1);}
 bool BilibiliBridge::selectPart(int page){return m_facade->selectOnlinePart(page);}
+void BilibiliBridge::resolveDownload(const QVariantMap &song,const QString &quality){
+    const auto bvid=song.value("bvid",song.value("id")).toString();
+    if(bvid.isEmpty()){emit downloadFailed(song,"缺少 B 站视频标识");return;}
+    activate();
+    get(api("/x/web-interface/view",{{"bvid",bvid}}),"download-info",[this,song,bvid,quality](const QJsonObject &object,bool ok){
+        const auto data=object.value("data").toObject();
+        const auto pages=data.value("pages").toArray();
+        if(!ok||object.value("code").toInt(-1)!=0||pages.isEmpty()){
+            emit downloadFailed(song,"B 站视频不可用，可能需要登录或当前账号没有权限");
+            return;
+        }
+        auto part=pages.first().toObject();
+        const auto requested=song.value("cid").toString();
+        if(!requested.isEmpty()){
+            part={};
+            for(const auto &page:pages)if(identifier(page.toObject().value("cid"))==requested){part=page.toObject();break;}
+        }
+        const auto cid=identifier(part.value("cid"));
+        if(part.isEmpty()||cid=="0"){emit downloadFailed(song,"无法取得所选 B 站分 P");return;}
+        auto row=song;
+        row["duration"]=qint64(part.value("duration").toDouble()*1000);
+        const auto fallbackTitle=data.value("title").toString(song.value("title").toString());
+        row["title"]=pages.size()>1?part.value("part").toString(fallbackTitle):fallbackTitle;
+        row["cover"]=imageUrl(data.value("pic").toString(song.value("cover").toString()));
+        row["_downloadReferer"]=("https://www.bilibili.com/video/"+bvid).toUtf8();
+        requestDownloadQuality(row,bvid,cid,quality.isEmpty()?m_quality:quality,
+                               song.value("_downloadAudioQuality",m_audioQuality).toString());
+    });
+}
+
+void BilibiliBridge::requestMediaQuality(const QString &bvid,const QString &cid,const QString &quality,const QString &purpose,MediaDone done){
+    signedGet("/x/player/wbi/playurl",{{"bvid",bvid},{"cid",cid},{"qn",quality},{"fnval","4048"},{"fnver","0"},{"fourk","1"}},
+        purpose,[done=std::move(done),quality](const QJsonObject &response,bool ok){done(response,ok,quality);});
+}
+
+void BilibiliBridge::requestDownloadQuality(const QVariantMap &song,const QString &bvid,const QString &cid,
+                                          const QString &quality,const QString &audioQuality){
+    requestMediaQuality(bvid,cid,quality,"download-source",[this,song,bvid,cid,audioQuality](
+        const QJsonObject &response,bool ok,const QString &ceiling){
+        const auto lower=lowerBilibiliVideoQuality(ceiling);
+        const auto code=response.value("code").toInt(-1);
+        const auto http=response.value("_relaxer_http_status").toInt();
+        const auto data=response.value("data").toObject();
+        if(isPreview(data)){
+            if(!lower.isEmpty()){requestDownloadQuality(song,bvid,cid,lower,audioQuality);return;}
+            emit downloadFailed(song,"B 站只返回了试听片段");return;
+        }
+        const auto dash=selectDash(data,ceiling.toInt(),audioQuality);
+        const bool withVideo=song.value("_downloadVideo").toBool();
+        auto audio=playbackUrls(dash.second);
+        auto video=withVideo?playbackUrls(dash.first):QList<QUrl>{};
+        const bool matchedDash=!audio.isEmpty()&&(!withVideo||!video.isEmpty());
+        const auto merged=data.value("durl").toArray();
+        if((!ok||code!=0||(!matchedDash&&merged.isEmpty()))&&!lower.isEmpty()
+            &&(http==401||http==403||(ok&&code!=-412&&code!=-404))){
+            requestDownloadQuality(song,bvid,cid,lower,audioQuality);
+            return;
+        }
+        if(ok&&code==0&&!matchedDash&&merged.size()==1
+            &&data.value("quality").toInt(ceiling.toInt())<=ceiling.toInt()){
+            audio=playbackUrls(merged.first().toObject());
+            video.clear();
+        }else if(!ok||code!=0||!matchedDash){
+            emit downloadFailed(song,merged.size()>1?"B 站只返回了多段视频，当前无法合并为一个文件":
+                "B 站未提供可下载的音视频轨");
+            return;
+        }
+        if(audio.isEmpty()){emit downloadFailed(song,"B 站未返回可用的媒体地址");return;}
+        QVariantList backups,videoUrls;
+        for(const auto &url:audio.mid(1))backups.append(url);
+        for(const auto &url:video)videoUrls.append(url);
+        auto row=song;
+        row["_downloadBackups"]=backups;
+        row["_downloadVideoUrls"]=videoUrls;
+        row["_downloadQuality"]=ceiling;
+        if(matchedDash){
+            const auto lowerAudio=lowerBilibiliAudioQuality(audioQuality);
+            if(!lowerAudio.isEmpty()&&selectDash(data,ceiling.toInt(),lowerAudio).second!=dash.second)
+                row["_nextDownloadAudioQuality"]=lowerAudio;
+            if(withVideo)row["_nextDownloadVideoQuality"]=lowerBilibiliVideoQuality(QString::number(dash.first.value("id").toInt()));
+        }else row["_nextDownloadVideoQuality"]=lowerBilibiliVideoQuality(QString::number(data.value("quality").toInt(ceiling.toInt())));
+        emit downloadReady(row,audio.first(),withVideo?"mp4":"m4a");
+    });
+}
+
 QVariantList BilibiliBridge::videoParts()const{
     const auto track=m_facade->current();
     return track.hash.startsWith("bilibili:")?track.onlineMetadata.value("pages").toArray().toVariantList():QVariantList{};
@@ -315,30 +409,103 @@ void BilibiliBridge::requestSource(qint64 id){
         for(const auto &value:pages)if(requested.isEmpty()||identifier(value.toObject().value("cid"))==requested){selected=value.toObject();break;}
         const auto cid=selected.isEmpty()?QString():identifier(selected.value("cid"));
         if(!ok||object.value("code").toInt(-1)!=0||cid.isEmpty()){m_facade->failOnlineSource(id,"B站视频暂不可用或需要登录",!ok);return;}
+        m_facade->setOnlinePreview(id,std::nullopt);
         auto track=m_facade->track(id);const auto title=data.value("title").toString(track.onlineMetadata.value("videoTitle").toString(track.title));
+        if(track.cover.isEmpty())track.cover=imageUrl(data.value("pic").toString());
         track.onlineMetadata["cid"]=cid;track.onlineMetadata["bvid"]=bvid;track.onlineMetadata["pages"]=pages;track.onlineMetadata["page"]=selected.value("page").toInt(1);track.onlineMetadata["videoTitle"]=title;
         track.title=pages.size()>1?selected.value("part").toString(title):title;const auto length=qint64(selected.value("duration").toDouble()*1000);if(length>0)track.duration=length;
         m_facade->updateOnlineTrack(track);
-        signedGet("/x/player/wbi/playurl",{{"bvid",bvid},{"cid",cid},{"qn",m_quality},{"fnval","4048"},{"fnver","0"},{"fourk","1"}},"playback",[this,id,bvid,revision](const QJsonObject &object,bool ok){
-            if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=id)return;
-            const auto data=object.value("data").toObject();
-            const auto selection=selectDash(data,m_quality.toInt(),m_audioQuality);
-            if(ok&&object.value("code").toInt(-1)==0&&(!m_facade->wantsOnlineVideo()||!selection.first.isEmpty())&&!selection.second.isEmpty()){
-                auto video=selection.first,audio=selection.second;
-                for(auto *track:{&video,&audio}){QJsonArray urls;for(const auto &url:playbackUrls(*track))urls.append(url.toString());track->insert("urls",urls);}
-                auto current=m_facade->track(id);const auto length=qint64(data.value("timelength").toDouble());if(length>0){current.duration=length;m_facade->updateOnlineTrack(current);}
-                m_facade->setOnlineDashSource(id,video,audio,{{"Referer",("https://www.bilibili.com/video/"+bvid).toUtf8()}});
-                status("正在播放 · 哔哩哔哩");return;
-            }
-            if(ok&&object.value("code").toInt(-1)==0&&!m_facade->wantsOnlineVideo()){
-                const auto message=QStringLiteral("此视频未提供独立音轨，暂不支持只音频播放；可展开并切换为视频播放");status(message);m_facade->failOnlineSource(id,message,false);return;
-            }
-            const auto streams=data.value("durl").toArray();
-            const auto urls=streams.size()==1?playbackUrls(streams.first().toObject()):QList<QUrl>{};
-            if(!ok||object.value("code").toInt(-1)!=0||urls.isEmpty()){const auto message=streams.size()>1?QStringLiteral("此视频包含多个独立分段，当前请在 B站官网播放"):QStringLiteral("当前账号没有可用的单路视频地址，请检查权限或在官网播放");status(message);m_facade->failOnlineSource(id,message,!ok);return;}
-            m_facade->setOnlineSource(id,urls.first(),{{"Referer",("https://www.bilibili.com/video/"+bvid).toUtf8()}},urls.mid(1));status("正在播放 · 哔哩哔哩");
-        });
+        requestPlaybackQuality(id,revision,bvid,cid,m_quality,m_audioQuality);
     });
+}
+
+void BilibiliBridge::requestPlaybackQuality(qint64 id,quint64 revision,const QString &bvid,const QString &cid,
+                                          const QString &quality,const QString &audioQuality,const QJsonObject &preview){
+    requestMediaQuality(bvid,cid,quality,"playback",[this,id,revision,bvid,cid,audioQuality,preview](
+        const QJsonObject &object,bool ok,const QString &ceiling){
+        if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=id)return;
+        const auto data=object.value("data").toObject();
+        const auto selection=selectDash(data,ceiling.toInt(),audioQuality);
+        const auto code=object.value("code").toInt(-1);
+        const auto http=object.value("_relaxer_http_status").toInt();
+        const auto lower=lowerBilibiliVideoQuality(ceiling);
+        const bool wantsVideo=m_facade->wantsOnlineVideo();
+        const auto streams=data.value("durl").toArray();
+        const bool trial=ok&&code==0&&isPreview(data);
+        auto available=preview;
+        if(trial&&available.isEmpty()&&(!selection.second.isEmpty()||
+            (streams.size()==1&&!playbackUrls(streams.first().toObject()).isEmpty())))available=data;
+        if(ok&&code==0&&!trial&&(!wantsVideo||!selection.first.isEmpty())&&!selection.second.isEmpty()){
+            auto video=selection.first,audio=selection.second;
+            addDashUrls(video,playbackUrls(video));addDashUrls(audio,playbackUrls(audio));
+            const auto lowerAudio=lowerBilibiliAudioQuality(audioQuality);
+            const auto lowerVideo=lowerBilibiliVideoQuality(QString::number(selection.first.value("id").toInt()));
+            std::function<void()> audioFallback,videoFallback;
+            if(!lowerAudio.isEmpty()&&selectDash(data,ceiling.toInt(),lowerAudio).second!=selection.second)
+                audioFallback=[this,id,revision,bvid,cid,ceiling,lowerAudio,available]{
+                    requestPlaybackQuality(id,revision,bvid,cid,ceiling,lowerAudio,available);
+                };
+            else if(!lower.isEmpty())
+                audioFallback=[this,id,revision,bvid,cid,lower,audioQuality,available]{
+                    requestPlaybackQuality(id,revision,bvid,cid,lower,audioQuality,available);
+                };
+            else if(!available.isEmpty())
+                audioFallback=[this,id,bvid,audioQuality,available]{playPreview(id,bvid,audioQuality,available);};
+            if(!lowerVideo.isEmpty())
+                videoFallback=[this,id,revision,bvid,cid,lowerVideo,audioQuality,available]{
+                    requestPlaybackQuality(id,revision,bvid,cid,lowerVideo,audioQuality,available);
+                };
+            m_facade->setOnlineQualityFallback(id,std::move(audioFallback),std::move(videoFallback));
+            auto current=m_facade->track(id);
+            const auto length=qint64(data.value("timelength").toDouble());
+            if(length>0){current.duration=length;m_facade->updateOnlineTrack(current);}
+            m_facade->setOnlineDashSource(id,video,audio,{{"Referer",("https://www.bilibili.com/video/"+bvid).toUtf8()}});
+            status("正在播放 · 哔哩哔哩");return;
+        }
+        if(!lower.isEmpty()&&(trial||http==401||http==403||(ok&&code!=-412&&code!=-404&&(code!=0||streams.isEmpty())))){
+            requestPlaybackQuality(id,revision,bvid,cid,lower,audioQuality,available);
+            return;
+        }
+        const auto actual=data.value("quality").toInt(ceiling.toInt());
+        const auto urls=!trial&&wantsVideo&&streams.size()==1&&actual<=ceiling.toInt()
+            ?playbackUrls(streams.first().toObject()):QList<QUrl>{};
+        if(!ok||code!=0||urls.isEmpty()){
+            if(playPreview(id,bvid,audioQuality,available))return;
+            const auto message=ok&&code==0&&!wantsVideo?QStringLiteral("此视频未提供独立音轨，暂不支持只音频播放；可展开并切换为视频播放"):
+                streams.size()>1?QStringLiteral("此视频包含多个独立分段，当前请在 B 站官网播放"):
+                QStringLiteral("当前账号没有可用的视频地址，请检查权限或在官网播放");
+            status(message);m_facade->failOnlineSource(id,message,!ok&&http!=401&&http!=403,true);return;
+        }
+        const auto lowerVideo=lowerBilibiliVideoQuality(QString::number(actual));
+        std::function<void()> fallback;
+        if(!lowerVideo.isEmpty())fallback=[this,id,revision,bvid,cid,lowerVideo,audioQuality,available]{
+            requestPlaybackQuality(id,revision,bvid,cid,lowerVideo,audioQuality,available);
+        };
+        else if(!available.isEmpty())fallback=[this,id,bvid,audioQuality,available]{playPreview(id,bvid,audioQuality,available);};
+        m_facade->setOnlineQualityFallback(id,std::move(fallback));
+        m_facade->setOnlineSource(id,urls.first(),{{"Referer",("https://www.bilibili.com/video/"+bvid).toUtf8()}},urls.mid(1));
+        status("正在播放 · 哔哩哔哩");
+    });
+}
+bool BilibiliBridge::playPreview(qint64 id,const QString &bvid,const QString &audioQuality,const QJsonObject &data){
+    if(data.isEmpty())return false;
+    auto [video,audio]=selectDash(data,m_quality.toInt(),audioQuality);
+    const auto streams=data.value("durl").toArray();
+    auto urls=streams.size()==1?playbackUrls(streams.first().toObject()):QList<QUrl>{};
+    const auto duration=data.value("timelength").toInteger();
+    const bool useDash=duration>0&&!audio.isEmpty()&&!video.isEmpty()&&m_facade->wantsOnlineVideo();
+    if(urls.isEmpty())urls=playbackUrls(audio);
+    if(!useDash&&urls.isEmpty())return false;
+
+    const QMap<QByteArray,QByteArray> headers{{"Referer",("https://www.bilibili.com/video/"+bvid).toUtf8()}};
+    m_facade->setOnlineQualityFallback(id,{});
+    m_facade->setOnlinePreview(id,OnlinePreview{0,useDash?duration:0});
+    if(useDash){
+        addDashUrls(video,playbackUrls(video));addDashUrls(audio,playbackUrls(audio));
+        m_facade->setOnlineDashSource(id,video,audio,headers);
+    }else m_facade->setOnlineSource(id,urls.first(),headers,urls.mid(1));
+    status("正在试听 · 哔哩哔哩");
+    return true;
 }
 void BilibiliBridge::trimCatalog(){
     QSet<QString> songs;for(const auto &v:m_songs)songs.insert(v.toMap().value("id").toString());trimCatalogMap(m_catalog,songs);

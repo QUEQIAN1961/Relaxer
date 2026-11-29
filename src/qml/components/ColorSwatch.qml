@@ -7,6 +7,7 @@ ShellButton {
     id: control
     property color swatchColor: "#ffffff"
     property string caption: ""
+    property bool showColorValue: true
     readonly property real gray: swatchColor.r * .299 + swatchColor.g * .587 + swatchColor.b * .114
     readonly property color displayColor: enabled ? swatchColor : Qt.rgba(swatchColor.r * .55 + gray * .45, swatchColor.g * .55 + gray * .45, swatchColor.b * .55 + gray * .45, 1)
     readonly property color swatchInk: displayColor.r * .299 + displayColor.g * .587 + displayColor.b * .114 > .58 ? "#202027" : "#ffffff"
@@ -15,7 +16,8 @@ ShellButton {
     Layout.minimumWidth: 0
     font.pixelSize: 14
     font.weight: Font.Normal
-    text: caption + "  " + swatchColor
+    text: showColorValue ? caption + "  " + swatchColor : caption
+    Accessible.name: caption + " " + swatchColor
     contentItem: UiText {
         text: control.text; textFormat: Text.PlainText; font: control.font
         color: control.swatchInk; opacity: control.enabled ? 1 : .5

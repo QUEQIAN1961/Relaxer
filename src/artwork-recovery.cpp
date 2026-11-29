@@ -72,12 +72,6 @@ bool isLegacyArtwork(const Track &t) {
     if(t.id>0&&safe.match(t.hash).hasMatch()&&isVideoFile(t.file)&&t.cover.isEmpty()&&(t.coverOrigin.isEmpty()||t.coverOrigin=="none"))return true;
     return t.id>0 && t.coverOrigin.isEmpty() && safe.match(t.hash).hasMatch() && t.cover=="Artwork/"+t.hash+".png";
 }
-bool managedArtworkSource(const QString &root,const Track &track) {
-    if(QDir::isAbsolutePath(track.file)||QDir::cleanPath(track.file)!=track.file||!track.file.startsWith("Music/"))return false;
-    const auto dir=QFileInfo(QDir(root).filePath("Music")).canonicalFilePath();
-    const auto source=artworkFileVersion(QDir(root).filePath(track.file));
-    return !dir.isEmpty() && source.size>=0 && source.canonical.startsWith(dir+"/",Qt::CaseInsensitive);
-}
 QString artworkAttemptKey(const QString &root,const Track &track) {
     return track.hash+":"+track.file+":"+track.cover+":"+
         artworkVersionKey(artworkFileVersion(QDir(root).filePath(track.file)))+":"+

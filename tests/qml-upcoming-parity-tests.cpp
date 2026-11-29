@@ -1,6 +1,7 @@
 #include "ui-bridge/playback-bridge.h"
 #include "ui-bridge/upcoming-model.h"
 #include "ui-bridge/library-bridge.h"
+#include "importer.h"
 #include <QAbstractItemModelTester>
 #include <QDataStream>
 #include <QFile>
@@ -169,8 +170,9 @@ class UpcomingParityTests : public QObject {
         QVERIFY(!model.activate(0)); bridge.next(); bridge.previous(); bridge.playUpcoming(0); bridge.toggleFavorite();
         library.reset(); QCOMPARE(model.count(), 0); QVERIFY(bridge.coverUrl().isEmpty()); QVERIFY(!bridge.currentFavorite());
     }
-    void editPendingKeepsAudioAndPersistsEmptyState() {
+    void editPendingKeepsAudioAndClearPausesAndRewinds() {
         QTemporaryDir dir;Library library(dir.path());QVERIFY(library.open());const auto ids=seed(library,4);QCOMPARE(ids.size(),4);
+        QVERIFY(library.setSetting("playbackFade", true));
         {
             PlaybackFacade facade(&library,nullptr,true);UpcomingModel model(&library,&facade);
             facade.play(ids,ids[0]);QTRY_VERIFY(facade.playing());QTRY_VERIFY(facade.seekable());QTRY_COMPARE(model.count(),4);
@@ -182,17 +184,21 @@ class UpcomingParityTests : public QObject {
             QVERIFY(model.removeTracks({QString::number(ids[2]),QString::number(ids[3])}));QCOMPARE(model.ids(),(QVector<qint64>{ids[1]}));
             QCOMPARE(facade.current().id,ids[0]);QCOMPARE(facade.mode(),Mode::ListLoop);QVERIFY(facade.playing());
             QTRY_VERIFY(facade.position()>before+300);
-            const auto position=facade.position();
+            QSignalSpy cleared(&model, &UpcomingModel::pendingCleared);
             QVERIFY(model.clearPending());QCOMPARE(model.count(),0);QCOMPARE(facade.queue().items,(QVector<qint64>{ids[0]}));
-            QTRY_COMPARE(media->playbackState(),QMediaPlayer::PausedState);
+            QCOMPARE(media->playbackState(),QMediaPlayer::PausedState);
+            QTRY_COMPARE(facade.position(), qint64(0));
             for(auto mode:{Mode::Sequential,Mode::SingleLoop,Mode::Shuffle,Mode::ListLoop}){facade.setMode(mode);QTRY_COMPARE(model.count(),0);}
             QCOMPARE(facade.current().id,ids[0]);QVERIFY(!facade.playing());QCOMPARE(media->source(),source);QCOMPARE(sources.size(),0);QCOMPARE(attempts.size(),0);
-            QVERIFY(facade.position()>=position);
+            QCOMPARE(cleared.size(), 1);
             QVERIFY(!model.clearPending());QVERIFY(!facade.playing());
             QVERIFY(facade.save());QVERIFY(facade.shutdown());
         }
         PlaybackFacade restored(&library,nullptr,true);UpcomingModel projection(&library,&restored);restored.restore();
-        QTRY_COMPARE(restored.current().id,ids[0]);QTRY_COMPARE(projection.count(),0);QVERIFY(!restored.playing());QVERIFY(restored.shutdown());
+        QTRY_COMPARE(restored.current().id,ids[0]);QTRY_COMPARE(projection.count(),0);QVERIFY(!restored.playing());QCOMPARE(restored.position(),qint64(0));
+        restored.toggle();
+        QTRY_VERIFY(restored.playing() && restored.position() > 0);
+        QVERIFY(restored.shutdown());
     }
     void editedMixedQueuePersistsAndKeepsOnlineAudioRunning() {
         QTemporaryDir dir;Library library(dir.path());QVERIFY(library.open());const auto ids=seed(library,3);QCOMPARE(ids.size(),3);
@@ -216,14 +222,76 @@ class UpcomingParityTests : public QObject {
             QMediaPlayer *player=nullptr;for(auto *p:restored.findChildren<QMediaPlayer *>())if(p!=restored.backend()->media())player=p;QVERIFY(player);
             QSignalSpy sources(player,&QMediaPlayer::sourceChanged),attempts(&restored,&PlaybackFacade::playbackAttemptStarted);
             const auto start=restored.position();QTRY_VERIFY(restored.position()>start+200);
-            const auto position=restored.position();
-            QVERIFY(model.clearPending());QCOMPARE(model.count(),0);QCOMPARE(restored.queue().items,(QVector<qint64>{online.id}));
-            QTRY_COMPARE(player->playbackState(),QMediaPlayer::PausedState);QVERIFY(!restored.playing());
+            QSignalSpy cleared(&model, &UpcomingModel::pendingCleared);
+            QVERIFY(model.removeTracks(model.selectableKeys()));
+            QCOMPARE(cleared.size(), 1);
+            QCOMPARE(model.count(),0);QCOMPARE(restored.queue().items,(QVector<qint64>{online.id}));
+            QCOMPARE(player->playbackState(),QMediaPlayer::PausedState);QVERIFY(!restored.playing());
             QCOMPARE(restored.current().id,online.id);QCOMPARE(sources.size(),0);QCOMPARE(attempts.size(),0);
-            QVERIFY(restored.position()>=position);
+            QTRY_COMPARE(restored.position(), qint64(0));
             QVERIFY(restored.save());QVERIFY(restored.shutdown());
         }
-        PlaybackFacade empty(&library,nullptr,true);UpcomingModel model(&library,&empty);empty.restore(true);QTRY_COMPARE(empty.current().id,online.id);QTRY_COMPARE(model.count(),0);QVERIFY(!empty.playing());QVERIFY(empty.shutdown());
+        PlaybackFacade empty(&library,nullptr,true);UpcomingModel model(&library,&empty);empty.restore(true);QTRY_COMPARE(empty.current().id,online.id);QTRY_COMPARE(model.count(),0);QVERIFY(!empty.playing());QCOMPARE(empty.position(),qint64(0));QVERIFY(empty.shutdown());
+    }
+    void clearingDuringLocalTranscodePreventsLateAutoplay() {
+        if (toolPath("ffmpeg").isEmpty()) QSKIP("This case needs the FFmpeg CLI");
+        QTemporaryDir dir;
+        Library library(dir.path());
+        QVERIFY(library.open());
+        const auto ids = seed(library, 2);
+        QCOMPARE(ids.size(), 2);
+        // FFmpeg detects the input by content. The .ogg suffix exercises the
+        // player's asynchronous conversion path with the existing PCM fixture.
+        Track converted = library.track(ids.first());
+        const auto original = library.absolute(converted.file);
+        converted.file = "Music/pending.ogg";
+        converted.hash = "upcoming-pending-transcode";
+        QVERIFY(QFile::copy(original, library.absolute(converted.file)));
+        const auto key = library.insert(converted);
+        QVERIFY(key && key != ids.first());
+        PlaybackFacade facade(&library, nullptr, true);
+        UpcomingModel model(&library, &facade);
+        facade.play({key, ids.last()}, key);
+        model.refresh();
+        QVERIFY(model.count() > 0);
+        QVERIFY(!facade.playing());
+        auto *media = facade.backend()->media();
+        QSignalSpy states(media, &QMediaPlayer::playbackStateChanged);
+        QVERIFY(model.clearPending());
+        QTRY_VERIFY(media->isSeekable());
+        QTest::qWait(350);
+        for (const auto &state : states)
+            QVERIFY(state.first().value<QMediaPlayer::PlaybackState>() != QMediaPlayer::PlayingState);
+        QCOMPARE(facade.position(), qint64(0));
+        QCOMPARE(model.count(), 0);
+        facade.toggle();
+        QTRY_VERIFY(facade.playing() && facade.position() > 0);
+    }
+    void clearingBeforeAnOnlineSourceArrivesPreventsLateAutoplay() {
+        QTemporaryDir dir;
+        Library library(dir.path());
+        QVERIFY(library.open());
+        const auto ids = seed(library, 2);
+        QCOMPARE(ids.size(), 2);
+        Track online;
+        online.id = 5000000000832LL;
+        online.hash = "netease:832";
+        online.title = "Pending online source";
+        online.duration = 10000;
+        PlaybackFacade facade(&library, nullptr, true);
+        UpcomingModel model(&library, &facade);
+        const auto source = QUrl::fromLocalFile(library.absolute(library.track(ids.first()).file));
+        facade.playOnline({online, library.track(ids.last())}, online.id);
+        QTRY_VERIFY(model.count() > 0);
+        QVERIFY(model.clearPending());
+        facade.setOnlineSource(online.id, source);
+        QTRY_VERIFY(facade.seekable());
+        QTest::qWait(350);
+        QVERIFY(!facade.playing());
+        QCOMPARE(facade.position(), qint64(0));
+        QCOMPARE(model.count(), 0);
+        facade.toggle();
+        QTRY_VERIFY(facade.playing() && facade.position() > 0);
     }
     void queueSourceChoosesPinnedThenDiscoveryAndDeletedLocalFallsBack() {
         QTemporaryDir dir;Library library(dir.path());QVERIFY(library.open());const auto ids=seed(library,3);

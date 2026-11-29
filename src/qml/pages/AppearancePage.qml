@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Fusion as Fusion
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import "../components"
@@ -11,6 +10,7 @@ Item {
     objectName: "appearancePage"
     signal backRequested()
     signal leaveRejected()
+    readonly property bool compactEditor: width < 620
     property string imageKey: "sourceLeft"
     property string renameId: ""
     property string removeId: ""
@@ -37,30 +37,107 @@ Item {
     Component.onCompleted: initialized = true
     onVisibleChanged: if (initialized && !visible && !retainDraftWhenHidden) settingsBridge.discardAppearance()
 
-    ColumnLayout {
-      anchors.fill: parent; anchors.leftMargin: 34; anchors.rightMargin: 34
-      anchors.topMargin: 28; anchors.bottomMargin: 16; spacing: 18
-      RowLayout {
-        objectName: "appearanceToolbar"; Layout.fillWidth: true; spacing: 8
-        ShellButton { objectName: "appearanceBack"; text: "返回设置"; font.pixelSize: 14; onClicked: page.requestBack() }
-        UiText { Layout.fillWidth: true; Layout.minimumWidth: 0; text: "自定义外观"; color: Theme.text; basePixelSize: 23; font.weight: Font.DemiBold; elide: Text.ElideRight }
-        ShellButton { objectName: "appearanceNewSave"; text: "新建并保存"; font.pixelSize: 14; visible: settingsBridge.appearanceMode >= 3; onClicked: if (settingsBridge.saveAppearance(false)) page.backRequested() }
-        ShellButton { objectName: "appearanceOverwriteSave"; text: "覆盖并保存"; font.pixelSize: 14; visible: settingsBridge.appearanceMode >= 3; enabled: settingsBridge.activeAppearanceId.length > 0; onClicked: if (settingsBridge.saveAppearance(true)) page.backRequested() }
-        ShellButton { objectName: "appearanceSavePreset"; text: "保存并退出"; font.pixelSize: 14; visible: settingsBridge.appearanceMode < 3; onClicked: if (settingsBridge.saveAppearance(false)) page.backRequested() }
-        ShellButton { objectName: "appearanceReset"; text: "恢复默认配色"; font.pixelSize: 14; onClicked: settingsBridge.resetAppearance() }
-      }
-      RowLayout {
-        Layout.fillWidth: true; spacing: 18
+    component EditorSwatch: ColorSwatch {
+        showColorValue: !page.compactEditor
+        leftPadding: page.compactEditor ? 6 : 15
+        rightPadding: leftPadding
+    }
+    component ModeButton: ShellButton {
+        required property int mode
+        objectName: "appearanceMode" + mode
+        Layout.fillWidth: true
+        Layout.minimumWidth: implicitWidth
+        implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
+        leftPadding: page.compactEditor ? 8 : 15
+        rightPadding: leftPadding
+        primary: settingsBridge.appearanceMode === mode
+        onClicked: settingsBridge.setAppearanceMode(mode)
+    }
+    component HistoryAction: ShellButton {
+        implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
+        leftPadding: page.compactEditor ? 8 : 15
+        rightPadding: leftPadding
+    }
+    component HistoryPreview: RowLayout {
+        id: preview
+        required property var colors
+        property string label: ""
+        property bool imageMode: false
+        property bool single: false
+        spacing: page.compactEditor ? 4 : 6
+        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+        UiText {
+            visible: preview.label.length > 0
+            text: preview.label
+            basePixelSize: 12
+            horizontalAlignment: Text.AlignRight
+            color: Theme.secondary
+        }
+        Image {
+            visible: preview.imageMode
+            source: visible ? preview.colors.leftImageUrl || "" : ""
+            sourceSize: Qt.size(128, 84)
+            Layout.preferredWidth: page.compactEditor ? (preview.single ? 58 : 38) : (preview.single ? 92 : 64)
+            Layout.preferredHeight: preview.single ? 58 : 30
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+        }
         Repeater {
-            model: ["浅色", "深色", "跟随系统", "调色盘", "图片"]
-            delegate: ShellButton {
+            model: ["left", "right", "accent"]
+            delegate: Rectangle {
                 required property string modelData
-                required property int index
-                objectName: "appearanceMode" + index
-                Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.minimumWidth: 0
-                text: modelData; primary: settingsBridge.appearanceMode === index
-                onClicked: settingsBridge.setAppearanceMode(index)
+                Layout.preferredWidth: page.compactEditor ? 14 : 22
+                Layout.preferredHeight: preview.single ? 48 : 26
+                color: preview.colors[modelData] || "#ffffff"
+                border.color: Theme.border
+                radius: 4
             }
+        }
+    }
+
+    ColumnLayout {
+      anchors.fill: parent
+      anchors.leftMargin: page.compactEditor ? Theme.pageMargin : 34
+      anchors.rightMargin: anchors.leftMargin
+      anchors.topMargin: 28; anchors.bottomMargin: 16; spacing: page.compactEditor ? 10 : 18
+      GridLayout {
+        objectName: "appearanceToolbar"
+        Layout.fillWidth: true
+        columns: page.compactEditor ? 1 : 2
+        columnSpacing: 8; rowSpacing: 8
+        RowLayout {
+            Layout.fillWidth: true; spacing: 8
+            ShellButton { objectName: "appearanceBack"; text: "返回设置"; font.pixelSize: 14; onClicked: page.requestBack() }
+            UiText { Layout.fillWidth: true; Layout.minimumWidth: 0; text: "自定义外观"; color: Theme.text; basePixelSize: 23; font.weight: Font.DemiBold; elide: Text.ElideRight }
+        }
+        RowLayout {
+            objectName: "appearanceToolbarActions"
+            Layout.minimumWidth: implicitWidth
+            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+            spacing: 8
+            ShellButton { objectName: "appearanceNewSave"; text: "新建并保存"; font.pixelSize: 14; visible: settingsBridge.appearanceMode >= 3; onClicked: if (settingsBridge.saveAppearance(false)) page.backRequested() }
+            ShellButton { objectName: "appearanceOverwriteSave"; text: "覆盖并保存"; font.pixelSize: 14; visible: settingsBridge.appearanceMode >= 3; enabled: settingsBridge.activeAppearanceId.length > 0; onClicked: if (settingsBridge.saveAppearance(true)) page.backRequested() }
+            ShellButton { objectName: "appearanceSavePreset"; text: "保存并退出"; font.pixelSize: 14; visible: settingsBridge.appearanceMode < 3; onClicked: if (settingsBridge.saveAppearance(false)) page.backRequested() }
+            ShellButton { objectName: "appearanceReset"; text: "恢复默认配色"; font.pixelSize: 14; onClicked: settingsBridge.resetAppearance() }
+        }
+      }
+      GridLayout {
+        objectName: "appearanceModes"
+        Layout.fillWidth: true
+        columns: page.compactEditor ? 1 : 2
+        columnSpacing: 18; rowSpacing: 6
+        RowLayout {
+            Layout.fillWidth: true; Layout.preferredWidth: 3
+            spacing: page.compactEditor ? 8 : 18
+            ModeButton { mode: 0; text: "浅色" }
+            ModeButton { mode: 1; text: "深色" }
+            ModeButton { mode: 2; text: "跟随系统" }
+        }
+        RowLayout {
+            Layout.fillWidth: true; Layout.preferredWidth: 2
+            spacing: page.compactEditor ? 8 : 18
+            ModeButton { mode: 3; text: "调色盘" }
+            ModeButton { mode: 4; text: "图片" }
         }
       }
     ScrollView {
@@ -79,11 +156,43 @@ Item {
                 Layout.fillWidth: true
                 spacing: 14
                 RowLayout {
+                    objectName: "appearanceSystemVariants"
+                    Layout.fillWidth: true
+                    spacing: 8
+                    ToggleButton {
+                        objectName: "appearanceFollowSystem"
+                        text: "跟随系统"
+                        checked: settingsBridge.appearanceDraft.followSystem
+                        onClicked: settingsBridge.setAppearanceFollowsSystem(checked)
+                    }
+                    ShellButton {
+                        objectName: "appearanceEditLight"
+                        text: "浅色"
+                        enabled: settingsBridge.appearanceDraft.followSystem
+                        primary: enabled && !settingsBridge.appearanceDraft.editingDark
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.checkable: true
+                        Accessible.checked: primary
+                        onClicked: settingsBridge.selectAppearanceScheme(false)
+                    }
+                    ShellButton {
+                        objectName: "appearanceEditDark"
+                        text: "深色"
+                        enabled: settingsBridge.appearanceDraft.followSystem
+                        primary: enabled && settingsBridge.appearanceDraft.editingDark
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.checkable: true
+                        Accessible.checked: primary
+                        onClicked: settingsBridge.selectAppearanceScheme(true)
+                    }
+                    Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                }
+                RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
                     Repeater {
                         model: [{key:"left",name:"左侧底色"},{key:"right",name:"右侧底色"},{key:"accent",name:"主题色"}]
-                        delegate: ColorSwatch {
+                        delegate: EditorSwatch {
                             required property var modelData
                             objectName: "appearanceColor-" + modelData.key
                             caption: modelData.name; swatchColor: settingsBridge.appearanceDraft[modelData.key] || "#ffffff"
@@ -91,18 +200,20 @@ Item {
                         }
                     }
                 }
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: 8
+                    columns: page.compactEditor ? 3 : 4
+                    columnSpacing: 8; rowSpacing: 6
                     ToggleButton {
                         objectName: "appearanceCustomText"
-                        Layout.preferredWidth: 206
+                        Layout.columnSpan: page.compactEditor ? 3 : 1
+                        Layout.preferredWidth: page.compactEditor ? implicitWidth : 206
                         text: "自定义文字颜色"; checked: !!settingsBridge.appearanceDraft.customText
                         onClicked: settingsBridge.editAppearance("customText", checked)
                     }
                     Repeater {
                         model: [{key:"leftInk",name:"左侧文字",effective:"sideText"},{key:"rightInk",name:"右侧主要文字",effective:"text"},{key:"muted",name:"右侧小字",effective:"secondary"}]
-                        delegate: ColorSwatch {
+                        delegate: EditorSwatch {
                             required property var modelData
                             objectName: "appearanceColor-" + modelData.key
                             enabled: !!settingsBridge.appearanceDraft.customText
@@ -112,19 +223,21 @@ Item {
                         }
                     }
                 }
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: 8
+                    columns: page.compactEditor ? 2 : 3
+                    columnSpacing: 8; rowSpacing: 6
                     ToggleButton {
                         objectName: "appearanceCustomProgressColors"
-                        Layout.preferredWidth: 206
+                        Layout.columnSpan: page.compactEditor ? 2 : 1
+                        Layout.preferredWidth: page.compactEditor ? implicitWidth : 206
                         text: "自定义进度条颜色"
                         checked: !!settingsBridge.appearanceDraft.customProgressColors
                         onClicked: settingsBridge.editAppearance("customProgressColors", checked)
                     }
                     Repeater {
                         model: [{key:"progressFill",name:"已填充与滑块"},{key:"progressTrack",name:"未填充"}]
-                        delegate: ColorSwatch {
+                        delegate: EditorSwatch {
                             required property var modelData
                             objectName: "appearanceColor-" + modelData.key
                             enabled: !!settingsBridge.appearanceDraft.customProgressColors
@@ -139,12 +252,12 @@ Item {
                     Layout.fillWidth: true; spacing: 8
                     ToggleButton {
                         objectName: "appearanceCustomFooter"
-                        Layout.preferredWidth: 206
+                        Layout.preferredWidth: page.compactEditor ? implicitWidth : 206
                         text: "自定义底栏颜色"
                         checked: !!settingsBridge.appearanceDraft.customFooter
                         onClicked: settingsBridge.editAppearance("customFooter", checked)
                     }
-                    ColorSwatch {
+                    EditorSwatch {
                         objectName: "appearanceColor-footer"
                         enabled: !!settingsBridge.appearanceDraft.customFooter
                         caption: "底栏颜色"
@@ -175,27 +288,47 @@ Item {
                     visible: settingsBridge.appearanceMode === 4
                     spacing: 12
                     Repeater {
-                        model: [{key:"sourceLeft",name:"左侧图片"},{key:"sourceRight",name:"右侧图片"}]
-                        delegate: RowLayout {
+                        model: [
+                            {key: "sourceLeft", name: "左侧图片"},
+                            {key: "sourceRight", name: "右侧图片"},
+                            {key: "sourceFooter", name: "底栏图片"}
+                        ]
+                        delegate: GridLayout {
                             required property var modelData
                             Layout.fillWidth: true
-                            visible: modelData.key !== "sourceRight" || !settingsBridge.appearanceDraft.shareLR
-                            UiText { text: modelData.name; Layout.preferredWidth: 72; color: Theme.secondary }
-                            EntryField { Layout.fillWidth: true; readOnly: true; selectByMouse: true; text: settingsBridge.appearanceDraft[modelData.key] || ""; placeholderText: "请选择背景图片" }
-                            ShellButton { text: "选择图片"; onClicked: page.chooseImage(modelData.key) }
+                            columns: page.compactEditor ? 2 : 3
+                            columnSpacing: 8; rowSpacing: 6
+                            visible: !(modelData.key === "sourceRight" && settingsBridge.appearanceDraft.shareLR)
+                                && !(modelData.key === "sourceFooter" && settingsBridge.appearanceDraft.shareFooter)
+                            UiText {
+                                text: modelData.name
+                                Layout.row: 0; Layout.column: 0
+                                Layout.fillWidth: page.compactEditor
+                                Layout.preferredWidth: page.compactEditor ? implicitWidth : 72
+                                color: Theme.secondary
+                            }
+                            EntryField {
+                                objectName: "appearanceImagePath-" + modelData.key
+                                Layout.row: page.compactEditor ? 1 : 0
+                                Layout.column: page.compactEditor ? 0 : 1
+                                Layout.columnSpan: page.compactEditor ? 2 : 1
+                                Layout.fillWidth: true; Layout.minimumWidth: 0
+                                readOnly: true; selectByMouse: true
+                                text: settingsBridge.appearanceDraft[modelData.key] || ""
+                                placeholderText: "请选择背景图片"
+                            }
+                            ShellButton {
+                                objectName: "appearanceChooseImage-" + modelData.key
+                                Layout.row: 0; Layout.column: page.compactEditor ? 1 : 2
+                                text: "选择图片"
+                                onClicked: page.chooseImage(modelData.key)
+                            }
                         }
-                    }
-                    RowLayout {
-                        visible: !settingsBridge.appearanceDraft.shareFooter
-                        Layout.fillWidth: true
-                        UiText { text: "底栏图片"; Layout.preferredWidth: 72; color: Theme.secondary }
-                        EntryField { Layout.fillWidth: true; readOnly: true; selectByMouse: true; text: settingsBridge.appearanceDraft.sourceFooter || "" }
-                        ShellButton { text: "选择图片"; onClicked: page.chooseImage("sourceFooter") }
                     }
                 }
                 GridLayout {
                     objectName: "appearanceBlurGrid"
-                    Layout.fillWidth: true; columns: 2; columnSpacing: 20; rowSpacing: 14
+                    Layout.fillWidth: true; columns: page.compactEditor ? 1 : 2; columnSpacing: 20; rowSpacing: 14
                     Repeater {
                         model: [{key:"blurLeft",name:"左侧列表模糊"},{key:"blurRight",name:"右侧列表模糊"},{key:"blurFooter",name:"底栏模糊"},{key:"blurExpanded",name:"展开播放背景模糊"}]
                         delegate: ColumnLayout {
@@ -212,9 +345,12 @@ Item {
                                     value: settingsBridge.appearanceDraft[modelData.key] || 0
                                     onMoved: settingsBridge.editAppearance(modelData.key, value)
                                 }
-                                Fusion.SpinBox {
+                                SettingsNumber {
                                     objectName: "appearanceBlur-" + modelData.key
-                                    Layout.preferredWidth: 94; implicitHeight: 36
+                                    controlPrefix: objectName
+                                    suffix: ""
+                                    Layout.preferredWidth: 106
+                                    inputMethodHints: Qt.ImhFormattedNumbersOnly
                                     font.family: Theme.fontFamily; font.pixelSize: 14
                                     from: 0; to: 500; editable: true
                                     value: Math.round(Number(settingsBridge.appearanceDraft[modelData.key] || 0) * 10)
@@ -240,46 +376,44 @@ Item {
                     color: Theme.card
                     radius: 10
                     border.color: history.modelData.active ? Theme.accent : Theme.border
-                    ColumnLayout {
+                    GridLayout {
                         id: historyBody
                         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
-                        spacing: 8
-                        RowLayout {
-                            Layout.fillWidth: true
-                            UiText {
-                                Layout.fillWidth: true
-                                text: history.modelData.name + (history.modelData.mode === "image" ? " · 图片" : " · 调色盘") + (history.modelData.active ? " · 正在使用" : "")
-                                elide: Text.ElideRight
-                                color: Theme.text
-                                font.weight: Font.DemiBold
-                            }
-                            Image {
-                                visible: history.modelData.mode === "image"
-                                source: history.modelData.leftImageUrl || ""
-                                sourceSize: Qt.size(128, 84)
-                                Layout.preferredWidth: 64
-                                Layout.preferredHeight: 42
-                                fillMode: Image.PreserveAspectCrop
-                                asynchronous: true
-                            }
-                            Repeater {
-                                model: ["left", "right", "accent"]
-                                delegate: Rectangle {
-                                    required property string modelData
-                                    Layout.preferredWidth: 22
-                                    Layout.preferredHeight: 34
-                                    color: history.modelData[modelData] || "#ffffff"
-                                    border.color: Theme.border
-                                    radius: 4
-                                }
-                            }
+                        columns: 2; columnSpacing: 8; rowSpacing: 8
+                        UiText {
+                            Layout.row: 0; Layout.column: 0
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            text: history.modelData.name + (history.modelData.mode === "image" ? " · 图片" : " · 调色盘") + (history.modelData.active ? " · 正在使用" : "")
+                            wrapMode: page.compactEditor ? Text.Wrap : Text.NoWrap
+                            maximumLineCount: page.compactEditor ? 2 : 1
+                            elide: Text.ElideRight
+                            color: Theme.text
+                            font.weight: Font.DemiBold
                         }
                         Flow {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            ShellButton { text: "使用"; onClicked: if (settingsBridge.useAppearance(history.modelData.id)) page.backRequested() }
-                            ShellButton { text: "重命名"; onClicked: { page.renameId = history.modelData.id; renameField.text = history.modelData.name; renameDialog.open() } }
-                            ShellButton { text: "删除"; onClicked: { page.removeId = history.modelData.id; removeDialog.open() } }
+                            Layout.row: 1; Layout.column: 0
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            spacing: page.compactEditor ? 5 : 8
+                            HistoryAction { text: "使用"; onClicked: if (settingsBridge.useAppearance(history.modelData.id)) page.backRequested() }
+                            HistoryAction { text: "重命名"; onClicked: { page.renameId = history.modelData.id; renameField.text = history.modelData.name; renameDialog.open() } }
+                            HistoryAction { text: "删除"; onClicked: { page.removeId = history.modelData.id; removeDialog.open() } }
+                        }
+                        HistoryPreview {
+                            objectName: "appearanceHistoryLight-" + history.modelData.id
+                            Layout.row: 0; Layout.column: 1
+                            Layout.rowSpan: single ? 2 : 1
+                            single: !history.modelData.followSystem
+                            label: single ? "" : "浅色"
+                            imageMode: history.modelData.mode === "image"
+                            colors: history.modelData.lightPreview
+                        }
+                        HistoryPreview {
+                            objectName: "appearanceHistoryDark-" + history.modelData.id
+                            Layout.row: 1; Layout.column: 1
+                            visible: history.modelData.followSystem
+                            label: "深色"
+                            imageMode: history.modelData.mode === "image"
+                            colors: history.modelData.darkPreview || ({})
                         }
                     }
                 }

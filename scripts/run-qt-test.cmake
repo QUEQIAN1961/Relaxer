@@ -29,7 +29,7 @@ file(REMOVE "${RELAXER_TEST_LOG}")
 get_filename_component(report_name "${RELAXER_TEST_LOG}" NAME)
 message("QtTest starting: executable=${RELAXER_TEST_EXECUTABLE}; platform=$ENV{QT_QPA_PLATFORM}; pluginPath=$ENV{QT_PLUGIN_PATH}; qpaPluginPath=$ENV{QT_QPA_PLATFORM_PLUGIN_PATH}")
 execute_process(
-  COMMAND "${RELAXER_TEST_EXECUTABLE}" -v1 -o "${report_name},txt" -o "-,txt"
+  COMMAND "${RELAXER_TEST_EXECUTABLE}" ${RELAXER_TEST_CASE} -v1 -o "${report_name},txt" -o "-,txt"
   WORKING_DIRECTORY "${report_directory}"
   RESULT_VARIABLE test_result)
 set(test_report "")

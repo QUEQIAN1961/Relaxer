@@ -11,7 +11,7 @@ QString AppBridge::legalNotice() const {
     QFile license(":/qml/legal/GPL-3.0.txt"),references(":/qml/legal/REFERENCES.md");
     license.open(QIODevice::ReadOnly);references.open(QIODevice::ReadOnly);
     auto notice=QString::fromUtf8(references.readAll())+QStringLiteral("\n\n----- GNU GPL v3 -----\n\n")+QString::fromUtf8(license.readAll());
-    for(const auto &name:{"kugou-MIT.txt","qishui-MIT.txt","qishui-car-MIT.txt"}){
+    for(const auto &name:{"kugou-MIT.txt","qishui-MIT.txt","qishui-car-MIT.txt","music-key-MIT.txt","qishui-decrypt-MIT.txt"}){
         QFile file(QStringLiteral(":/qml/legal/")+QString::fromLatin1(name));
         if(file.open(QIODevice::ReadOnly))notice+=QStringLiteral("\n\n----- ")+QString::fromLatin1(name)+QStringLiteral(" -----\n\n")+QString::fromUtf8(file.readAll());
     }

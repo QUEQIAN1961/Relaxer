@@ -60,7 +60,19 @@ Item {
         Binding {
             target:playerBackdrop;property:"source"
             when:page.windowActive||!page.visible;restoreMode:Binding.RestoreNone
-            value:!page.visible ? "" : settingsBridge.values.playerCoverBackground ? "image://relaxer/blur?file="+encodeURIComponent(playbackBridge.coverUrl)+"&seed="+encodeURIComponent(playbackBridge.hasTrack?playbackBridge.title:"Relaxer")+"&rev="+playbackBridge.artworkRevision+"&blur="+Number(settingsBridge.palette.blurExpanded||0) : String(settingsBridge.palette.expandedImage||"").length?"image://relaxer/background?file="+encodeURIComponent(String(settingsBridge.palette.expandedImage))+"&blur="+Number(settingsBridge.palette.blurExpanded||0):""
+            value:{
+                if(!page.visible)return ""
+                const blur=Number(settingsBridge.palette.blurExpanded||0)
+                if(!settingsBridge.values.playerCoverBackground){
+                    const image=String(settingsBridge.palette.expandedImage||"")
+                    return image.length?"image://relaxer/background?file="+encodeURIComponent(image)+"&blur="+blur:""
+                }
+                const file=String(playbackBridge.coverUrl)
+                if(playbackBridge.onlineActive&&playbackBridge.video&&(!file.length||/^https?:/i.test(file)))return ""
+                const title=playbackBridge.hasTrack?playbackBridge.title:"Relaxer"
+                return "image://relaxer/blur?file="+encodeURIComponent(file)+"&seed="+encodeURIComponent(title)
+                    +"&rev="+playbackBridge.artworkRevision+"&blur="+blur
+            }
         }
         asynchronous:true;cache:false;retainWhileLoading:true
         sourceSize.width:720;sourceSize.height:720;fillMode:Image.PreserveAspectCrop
@@ -180,22 +192,34 @@ Item {
                 text:"?";font.pixelSize: 14;opacity:page.toolsVisible||tools.opened?1:0;enabled:opacity>0
                 background:Rectangle{radius:10;color:Theme.hover;border.color:Theme.border}
                 onHoveredChanged: { if(hovered) {page.toolsVisible=true;idle.stop()} else if(!tools.hovered) idle.restart() }
-                onClicked:{if(tools.opened)tools.close();else{page.delayOpen=false;tools.open()}}
+                onClicked: { if (tools.visible) tools.close(); else tools.open() }
                 Behavior on opacity{NumberAnimation{duration:settingsBridge.values.reduceMotion?0:140}}
             }
             Timer{id:idle;interval:3000;onTriggered:if(!question.hovered&&!tools.hovered){page.toolsVisible=false;tools.close()}}
             Popup { popupType: Popup.Item;
                 id:tools;objectName:"lyricToolsMenu";property bool hovered:false
-                x:Math.max(0,lyricSide.width-width-28);y:Math.max(0,lyricSide.height-height-30)
+                parent: question
+                x: Math.max(0, lyricSide.width - width - 28) - question.x
+                y: Math.max(0, lyricSide.height - height - 30) - question.y
                 width:page.delayOpen?320:210;padding:12
-                closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
                 background:Rectangle{radius:12;color:Theme.card;border.color:Theme.border}
                 HoverHandler{onHoveredChanged:{tools.hovered=hovered;if(hovered)idle.stop();else if(!question.hovered)idle.restart()}}
                 onClosed:{page.delayOpen=false;idle.restart()}
                 contentItem:ColumnLayout{
                     spacing:8
                     ShellButton{objectName:"lyricDelayEntry";Layout.fillWidth:true;visible:!page.delayOpen;text:lyricsModel.timed?"歌词延时":"歌词延时 · 查找滚动歌词";enabled:playbackBridge.hasTrack;onClicked:{if(lyricsModel.timed){page.delayOpen=true;idle.stop()}else{tools.close();page.translationRequested()}}}
-                    CheckBox{visible:!page.delayOpen;text:"显示译文";checked:settingsBridge.values.showLyricTranslation;onClicked:settingsBridge.setPreference("showLyricTranslation",checked)}
+                    ToggleButton {
+                        objectName: "toggleLyricTranslation"
+                        Layout.fillWidth: true
+                        visible: !page.delayOpen
+                        text: "显示译文"
+                        checked: settingsBridge.values.showLyricTranslation
+                        onClicked: {
+                            if (!settingsBridge.setPreference("showLyricTranslation", checked))
+                                checked = Qt.binding(() => settingsBridge.values.showLyricTranslation)
+                        }
+                    }
                     ShellButton{visible:!page.delayOpen;Layout.fillWidth:true;text:"查找歌词…";enabled:playbackBridge.hasTrack;onClicked:{tools.close();page.translationRequested()}}
                     ShellButton{visible:page.delayOpen;text:"‹ 返回";onClicked:page.delayOpen=false}
                     RowLayout{

@@ -7,6 +7,7 @@ class AppearanceStore {
   public:
     explicit AppearanceStore(Library *library) : m_library(library), m_settings(library) {}
     static QJsonObject defaults();
+    static QJsonObject forColorScheme(const QJsonObject &theme, bool dark);
     QJsonObject state() const;
     QJsonObject active() const;
     QJsonObject draft(QJsonObject theme) const;

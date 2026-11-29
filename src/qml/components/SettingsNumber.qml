@@ -7,6 +7,7 @@ SpinBox {
     property string controlPrefix:"threshold"
     width:Math.min(180,parent.width);implicitHeight:Theme.controlHeight
     leftPadding:30;rightPadding:30;editable:true
+    inputMethodHints: Qt.ImhDigitsOnly
     validator:RegularExpressionValidator {regularExpression:/\d*\s*(%|MB|px)?/}
     textFromValue:value=>value+suffix
     valueFromText:text=>Number(text.replace(suffix.trim(),"").trim())
@@ -14,7 +15,7 @@ SpinBox {
     contentItem:TextInput {
         text:control.textFromValue(control.value,control.locale);font:control.font;color:Theme.text
         horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter
-        readOnly:!control.editable;validator:control.validator;selectByMouse:true;inputMethodHints:Qt.ImhDigitsOnly
+        readOnly:!control.editable;validator:control.validator;selectByMouse:true;inputMethodHints:control.inputMethodHints
     }
     up.indicator:Rectangle {
         objectName:control.controlPrefix+"Increase";x:control.width-width;width:30;height:control.height;radius:8

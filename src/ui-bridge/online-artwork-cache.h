@@ -1,5 +1,7 @@
 #pragma once
 #include "playback-facade.h"
+#include <QCache>
+#include <QImage>
 #include <QNetworkAccessManager>
 #include <QSet>
 #include <QTimer>
@@ -22,6 +24,7 @@ public:
     ~OnlineArtworkCache() override;
     Q_INVOKABLE QUrl coverImageUrl(const QUrl &source) const;
     QQuickAsyncImageProvider *createImageProvider();
+    QImage decodedCover(const QUrl &providerUrl,const QSize &requestedSize);
     void prepare(Track &track,const QUrl &thumbnail,const QUrl &original,const QString &originalPath);
     void setExpanded(bool expanded);
     void setPresentationActive(bool active);
@@ -38,6 +41,7 @@ private:
     Library *m_library;PlaybackFacade *m_facade;QNetworkAccessManager m_network;
     QHash<qint64,Entry> m_entries;QSet<QNetworkReply *> m_requests;QTimer m_prefetch,m_trim;
     QSet<OnlineCoverResponse *> m_coverResponses;
+    QCache<QByteArray,QImage> m_decodedCovers; // Cost in KiB.
     QThreadPool m_decodePool;int m_decoding=0;quint64 m_generation=0;
     std::shared_ptr<std::atomic_bool> m_decodeTicket=std::make_shared<std::atomic_bool>(true);
     bool m_expanded=false,m_presentationActive=true;

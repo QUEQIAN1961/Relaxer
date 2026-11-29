@@ -4,7 +4,7 @@
 #include <QDataStream>
 #include <QFile>
 #include <QFileInfo>
-#include <QSaveFile>
+#include <QTemporaryFile>
 #include <QThread>
 #include <array>
 #ifdef Q_OS_WIN
@@ -46,11 +46,17 @@ NcmRestoreResult restoreNcm(const QString &input,const QString &outputBase){
     auto decode=[&](QByteArray &data){for(int i=0;i<data.size();++i)data[i]=char(quint8(data[i])^mask[(position+i)&255]);position+=data.size();};decode(bytes);
     const auto format=bytes.startsWith("fLaC")?QString("flac"):(bytes.startsWith("ID3")||(bytes.size()>1&&quint8(bytes[0])==255&&(quint8(bytes[1])&224)==224))?QString("mp3"):QString();
     if(format.isEmpty())return {{},"NCM 内的音频不是 MP3 或 FLAC"};const auto path=QFileInfo(outputBase+"."+format).absoluteFilePath();
-    if(QFileInfo::exists(path))return {{},"本地文件已存在，已阻止重复下载"};QSaveFile output(path);if(!output.open(QIODevice::WriteOnly))return {{},"无法创建本地音频文件"};
+    if(QFileInfo::exists(path))return {{},"本地文件已存在，已阻止重复下载"};
+    QTemporaryFile output(outputBase+".relaxer-XXXXXX");
+    if(!output.open())return {{},"无法创建本地音频文件"};
     while(!bytes.isEmpty()){
         if(QThread::currentThread()->isInterruptionRequested())return {{},"已取消下载"};
         if(output.write(bytes)!=bytes.size())return {{},"音频文件写入失败"};bytes=file.read(32768);decode(bytes);
     }
-    if(file.error()!=QFile::NoError||!output.commit())return {{},"音频保存失败"};return {path,{}};
+    if(file.error()!=QFile::NoError||!output.flush())return {{},"音频保存失败"};
+    output.close();
+    if(!output.rename(path))return {{},"音频保存失败，输出路径可能已存在"};
+    output.setAutoRemove(false);
+    return {path,{}};
 }
 }

@@ -50,8 +50,8 @@ Item {
     Artwork {
         objectName: "playlistCover"
         width: header.coverSize+header.coverExtra; height: header.coverSize;videoCover:header.videoCollection;
-        resolution: 384; animated: false
-        file: header.details.cover || ""; seed: header.playlistName
+        resolution: 384; animated: false; reuseDecoded: true
+        file: header.details.cover || ""; seed: header.details.name || header.playlistName
         Accessible.name: "歌单封面"
     }
     Row {

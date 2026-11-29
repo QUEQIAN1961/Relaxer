@@ -7,6 +7,15 @@ Item {
     required property string playlistKey
     required property string name
     required property bool cloud
+    required property string provider
+    readonly property int cloudMarkMode:cloud?settingsBridge.values.cloudPlaylistMarkMode:0
+    readonly property string cloudLogo:cloudMarkMode===2?({
+        netease:"qrc:/music-platforms/netease.ico",
+        qq:"qrc:/music-platforms/qq.ico",
+        qishui:"qrc:/music-platforms/qishui.svg",
+        kugou:"qrc:/music-platforms/kugou.png",
+        bilibili:"qrc:/music-platforms/bilibili.ico"
+    })[provider]||"":""
     required property ListView listView
     required property var orderModel
     property bool sorting:false
@@ -65,7 +74,10 @@ Item {
     }
     NavigationButton {
         x:22*row.sortingReveal;width:parent.width-x;height:parent.height
-        compact:row.compact;compactWidth:48-x;text:row.name;selected:row.selected;cloud:row.cloud
+        compact:row.compact;compactWidth:48-x;text:row.name;selected:row.selected
+        cloud:row.cloudMarkMode===1||(row.cloudMarkMode===2&&!row.cloudLogo)
+        cloudLogo:row.cloudLogo
+        cloudLogoClip:row.provider==="kugou"?Qt.rect(0,0,160,160):Qt.rect(0,0,0,0)
         marker:row.marker;textMarker:row.textMarker
         onClicked:if(!row.sorting)row.activated()
     }

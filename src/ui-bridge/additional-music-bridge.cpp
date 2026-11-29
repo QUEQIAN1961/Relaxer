@@ -8,6 +8,9 @@
 #include "account-membership.h"
 #include "qishui-protocol.h"
 #include "kugou-protocol.h"
+#include "kugou-track-metadata.h"
+#include "private-audio.h"
+#include "online-download-quality.h"
 #include "../../third_party/qrcodegen/qrcodegen.hpp"
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -46,9 +49,57 @@ QString imageUrl(const QJsonValue &value){
     return firstText(o,{"url","uri","template"});
 }
 QString kugouHash(const QJsonObject &o){
-    auto hash=firstText(o,{"hash","FileHash","filehash","fileHash","Hash","audio_hash"});
+    auto hash=firstText(o,{"hash","FileHash","filehash","fileHash","Hash","audio_hash","hash_128"});
     if(hash.isEmpty())hash=firstText(o.value("audio_info").toObject(),{"hash","hash_128"});
     return hash;
+}
+QString kugouArtist(const QJsonObject &song){
+    const auto name=firstText(song,{"singername","SingerName","author_name","singer_name","artist"}).trimmed();
+    if(!name.isEmpty())return name;
+    for(const auto *key:{"singerinfo","singer_info","singers","authors","artists","author_info"}){
+        const auto field=song.value(key);
+        const auto entries=field.isArray()?field.toArray():QJsonArray{field};
+        QStringList names;
+        for(const auto &entry:entries){
+            const auto singer=(entry.isString()?entry.toString():firstText(entry.toObject(),{"name","author_name","singer_name"})).trimmed();
+            if(!singer.isEmpty()&&!names.contains(singer))names.append(singer);
+        }
+        if(!names.isEmpty())return names.join(" / ");
+    }
+    return {};
+}
+qint64 kugouDuration(const QJsonObject &song){
+    const auto ms=firstText(song,{"timelen","timelength","duration_ms","durationMs"}).toLongLong();
+    if(ms>0)return ms;
+    return firstText(song,{"duration","Duration","time_length"}).toLongLong()*1000;
+}
+QVariantMap kugouQualityHashes(const QJsonObject &song){
+    QVariantMap hashes;
+    static const QRegularExpression hashPattern("^[a-fA-F0-9]{32}$");
+    const auto insert=[&](const QString &tier,const QString &hash){
+        if(!hashes.contains(tier)&&hashPattern.match(hash).hasMatch())hashes.insert(tier,hash);
+    };
+    insert("standard",firstText(song,{"hash_128","FileHash","filehash"}));
+    insert("exhigh",firstText(song,{"HQFileHash","hash_320","320hash"}));
+    insert("lossless",firstText(song,{"SQFileHash","hash_flac","sqhash"}));
+    insert("hires",firstText(song,{"ResFileHash","hash_hires","reshash"}));
+    for(const auto &item:song.value("relate_goods").toArray()){
+        const auto entry=item.toObject();
+        switch(entry.value("level").toVariant().toInt()){
+        case 2:insert("standard",kugouHash(entry));break;
+        case 4:insert("exhigh",kugouHash(entry));break;
+        case 5:insert("lossless",kugouHash(entry));break;
+        case 6:insert("hires",kugouHash(entry));break;
+        }
+    }
+    return hashes;
+}
+bool kugouReturnedLowerQuality(const QJsonObject &source,const QString &quality){
+    const auto format=source.value("format").toString();
+    const auto bitrate=source.value("bitrate").toInt();
+    if(quality=="exhigh")return bitrate>0&&bitrate<256;
+    return (quality=="hires"||quality=="lossless")&&
+        (format=="mp3"||format=="ogg"||format=="aac");
 }
 QString kugouCover(const QJsonObject &song,int pixels=800){
     // These are song/album artwork fields. Author/user pictures are not covers.
@@ -88,9 +139,10 @@ void visit(const QJsonValue &value,const std::function<bool(const QJsonObject &)
 }
 QString sourceExtension(const QJsonObject &source){
     const auto format=source.value("format").toString().toLower();
-    if(QStringList{"mp3","flac","m4a","ogg","wav"}.contains(format))return format;
+    if(QStringList{"mp3","flac","m4a","ogg","wav","aac","opus"}.contains(format)||!privateAudioFormat({},"file."+format).isEmpty())return format;
     const auto suffix=QFileInfo(QUrl(source.value("url").toString()).path()).suffix().toLower();
-    return QStringList{"mp3","flac","m4a","ogg","wav"}.contains(suffix)?suffix:QStringLiteral("mp3");
+    return QStringList{"mp3","flac","m4a","ogg","wav","aac","opus"}.contains(suffix)
+        ||!privateAudioFormat({},"file."+suffix).isEmpty()?suffix:QStringLiteral("mp3");
 }
 bool sodaMediaUrl(const QUrl &url){
     if(url.scheme()!="https"||!url.userInfo().isEmpty()||(url.port()!=-1&&url.port()!=443))return false;
@@ -99,7 +151,7 @@ bool sodaMediaUrl(const QUrl &url){
         if(url.host()==host||url.host().endsWith("."+host))return true;
     return false;
 }
-QJsonObject sodaAudio(const QJsonObject &response,const QString &quality,bool preview=false){
+QJsonObject sodaAudio(const QJsonObject &response,const QString &quality,bool preview,bool download){
     // Full and preview are separate platform-issued resources. Protected
     // streams are never handed to the player as plaintext audio.
     QJsonArray candidates;QString playerInfo;bool encrypted=false,invalidUrl=false;
@@ -117,12 +169,16 @@ QJsonObject sodaAudio(const QJsonObject &response,const QString &quality,bool pr
             const auto variants=model.value("video_list").toObject();for(const auto &v:variants)candidates.append(v);
             return true;
         }
-        if(o.contains("MainPlayUrl")||o.contains("BackupPlayUrl"))candidates.append(o);
+        if(o.contains("MainPlayUrl")||o.contains("BackupPlayUrl")||o.contains("main_url")||o.contains("backup_url"))
+            candidates.append(o);
         return false;
     });
-    QJsonObject best,fallback;int bestRank=-1,fallbackRank=100;double bestRate=-1,fallbackRate=-1;const int wanted=quality=="hires"?4:quality=="lossless"?3:quality=="exhigh"?2:0;
+    QJsonObject best;int bestRank=-1;double bestRate=-1;const int wanted=quality=="hires"?4:quality=="lossless"?3:quality=="exhigh"?2:1;
     for(const auto &v:candidates){const auto item=v.toObject();const auto protection=item.value("encrypt_info").toObject();
-        if(protection.value("encrypt").toVariant().toBool()||!protection.value("spade_a").toString().isEmpty()||!item.value("spade_a").toString().isEmpty()||!item.value("PlayAuth").toString().isEmpty()||item.value("Encrypt").toVariant().toBool()){encrypted=true;continue;}
+        const auto suppliedKey=protection.value("spade_a").toString(item.value("spade_a").toString(item.value("SpadeA").toString()));
+        const bool protectedTrack=protection.value("encrypt").toVariant().toBool()||!suppliedKey.isEmpty()
+            ||!item.value("PlayAuth").toString().isEmpty()||item.value("Encrypt").toVariant().toBool();
+        if(protectedTrack){encrypted=true;if(!download||preview)continue;}
         QStringList urls;
         for(const auto &key:{"main_url","MainPlayUrl","backup_url","BackupPlayUrl"}){
             auto raw=item.value(key).toString();if(raw.isEmpty())continue;
@@ -133,11 +189,12 @@ QJsonObject sodaAudio(const QJsonObject &response,const QString &quality,bool pr
         if(urls.isEmpty())continue;
         const auto level=firstText(item.value("video_meta").toObject(),{"quality"});const int rank=qMax(0,levels.indexOf(level.isEmpty()?item.value("Quality").toString():level));
         const auto rate=item.value("video_meta").toObject().value("bitrate").toDouble(item.value("Bitrate").toDouble());
-        const QJsonObject source{{"url",urls.first()},{"backups",QJsonArray::fromStringList(urls.mid(1))},{"format",firstText(item,{"format","codec_type"})}};
+        const auto actual=rank==4?"hires":rank==3?"lossless":rank==2?"exhigh":"standard";
+        QJsonObject source{{"url",urls.first()},{"backups",QJsonArray::fromStringList(urls.mid(1))},{"quality",actual},
+            {"format",protectedTrack?QString("qishui"):firstText(item,{"format","codec_type"})}};
+        if(protectedTrack&&!suppliedKey.isEmpty())source["fileKey"]=suppliedKey;
         if(rank<=wanted&&(rank>bestRank||(rank==bestRank&&rate>bestRate))){bestRank=rank;bestRate=rate;best=source;}
-        if(rank<fallbackRank||(rank==fallbackRank&&rate>fallbackRate)){fallbackRank=rank;fallbackRate=rate;fallback=source;}
     }
-    if(best.isEmpty())best=fallback;
     if(best.isEmpty()){
         if(!playerInfo.isEmpty())best={{"playerInfoUrl",playerInfo},{"encrypted",encrypted}};
         else best={{"encrypted",encrypted},{"failureKind",encrypted?"protected":invalidUrl?"address":"no-source"}};
@@ -168,6 +225,36 @@ QVariantList AdditionalMusicBridge::normalizeSongs(Platform platform,const QJson
     QVariantList rows;QSet<QString> seen;
     visit(response,[&](const QJsonObject &raw){
         auto o=raw;
+        if(platform==Kugou){
+            const auto audio=raw.value("audio_info").toObject();
+            const auto id=kugouHash(raw);
+            if(id.isEmpty())return false;
+            auto title=firstText(raw,{"songname","SongName","song_name","OriSongName"}).trimmed();
+            const bool combined=title.isEmpty();
+            if(combined)title=firstText(raw,{"audio_name","FileName","filename","name"});
+            if(title.trimmed().isEmpty())title=firstText(audio,{"audio_name","songname","name"}).trimmed();
+            if(title.isEmpty())return false;
+            if(seen.contains(id))return true;seen.insert(id);
+            auto artist=kugouArtist(raw);
+            if(artist.isEmpty())artist=kugouArtist(audio);
+            splitKugouFileName(title,artist,combined);
+            auto album=firstText(raw,{"album_name","AlbumName"});
+            if(album.isEmpty())album=firstText(raw.value("albuminfo").toObject(),{"name"});
+            if(album.isEmpty())album=firstText(raw.value("album_info").toObject(),{"name","album_name"});
+            auto duration=kugouDuration(raw);
+            if(duration<=0)duration=kugouDuration(audio);
+            auto hashes=kugouQualityHashes(raw);
+            const auto audioHashes=kugouQualityHashes(audio);
+            for(auto it=audioHashes.cbegin();it!=audioHashes.cend();++it)if(!hashes.contains(it.key()))hashes.insert(it.key(),it.value());
+            const auto number=[&](const char *key){return raw.value(key).toVariant().toInt();};
+            const auto vip=number("pay_type")!=0||number("PayType")!=0||number("privilege")==8||number("feetype")!=0;
+            rows.append(QVariantMap{{"id",id},{"title",title},{"artist",artist},{"album",album},
+                {"cover",kugouCover(raw)},{"thumbnail",kugouCover(raw,240)},{"duration",duration},{"reason",QString()},
+                {"requiresSubscription",vip},{"albumId",firstText(raw,{"album_id","AlbumID"})},
+                {"audioId",firstText(raw,{"album_audio_id","MixSongID","mixsongid","add_mixsongid"})},
+                {"kugouHashes",hashes}});
+            return true;
+        }
         if(platform==Qishui&&raw.contains("base_info")){
             const auto base=raw.value("base_info").toObject();
             if(!base.contains("duration_ms"))return false;
@@ -176,18 +263,18 @@ QVariantList AdditionalMusicBridge::normalizeSongs(Platform platform,const QJson
             auto album=o.value("album").toObject();album["url_cover"]=raw.value("display_info").toObject().value("cover_url");o["album"]=album;
             o["is_vip"]=raw.value("commerce_info").toObject().value("is_vip");
         }
-        const auto id=platform==Kugou?kugouHash(o):firstText(o,{"id","track_id"});
-        auto title=platform==Kugou?firstText(o,{"songname","SongName","song_name","audio_name","FileName","filename","name"}):firstText(o,{"name","trackName"});
+        const auto id=firstText(o,{"id","track_id"});
+        const auto title=firstText(o,{"name","trackName"});
         if(id.isEmpty()||title.isEmpty())return false;
         if(platform==Qishui&&!o.contains("artists")&&!o.contains("duration")&&!o.contains("duration_ms"))return false;
         if(seen.contains(id))return true;seen.insert(id);
-        const auto album=o.value("album").toObject();QString artist,cover;
-        if(platform==Kugou){artist=firstText(o,{"singername","SingerName","author_name","singer_name"});cover=kugouCover(o);}
-        else{QStringList artists;for(const auto &v:o.value("artists").toArray()){const auto a=v.toObject();auto s=firstText(a,{"name","simple_display_name"});if(s.isEmpty())s=a.value("user_info").toObject().value("nickname").toString();if(!s.isEmpty())artists.append(s);}artist=artists.join(" / ");cover=imageUrl(album.value("url_cover"));if(cover.isEmpty())cover=imageUrl(album.value("cover_url"));}
-        const auto duration=platform==Kugou?o.value("duration").toInteger(o.value("Duration").toInteger(o.value("time_length").toInteger()))*1000:o.value("duration_ms").toInteger(o.value("duration").toInteger());
-        const bool vip=platform==Kugou?o.value("pay_type").toInt()!=0||o.value("PayType").toInt()!=0||o.value("privilege").toInt()==8||o.value("feetype").toInt()!=0:o.value("is_vip").toBool()||o.value("privilege").toObject().value("is_vip").toBool();
-        rows.append(QVariantMap{{"id",id},{"title",title},{"artist",artist},{"album",platform==Kugou?firstText(o,{"album_name","AlbumName"}):album.value("name").toString()},
-            {"cover",cover},{"thumbnail",platform==Kugou?kugouCover(o,240):cover},{"duration",duration},{"reason",QString()},{"requiresSubscription",vip},
+        const auto album=o.value("album").toObject();
+        QStringList artists;for(const auto &v:o.value("artists").toArray()){const auto a=v.toObject();auto s=firstText(a,{"name","simple_display_name"});if(s.isEmpty())s=a.value("user_info").toObject().value("nickname").toString();if(!s.isEmpty())artists.append(s);}
+        auto cover=imageUrl(album.value("url_cover"));if(cover.isEmpty())cover=imageUrl(album.value("cover_url"));
+        const auto duration=o.value("duration_ms").toInteger(o.value("duration").toInteger());
+        const bool vip=o.value("is_vip").toBool()||o.value("privilege").toObject().value("is_vip").toBool();
+        rows.append(QVariantMap{{"id",id},{"title",title},{"artist",artists.join(" / ")},{"album",album.value("name").toString()},
+            {"cover",cover},{"thumbnail",cover},{"duration",duration},{"reason",QString()},{"requiresSubscription",vip},
             {"albumId",firstText(o,{"album_id","AlbumID"})},{"audioId",firstText(o,{"album_audio_id","mixsongid"})}});
         return true;
     });return rows;
@@ -307,7 +394,7 @@ void AdditionalMusicBridge::kg(const QString &host,const QString &path,QMap<QStr
         });return;
     }
     const auto router=QUrl(host).host();
-    const bool gateway=router.endsWith(".service.kugou.com")||router=="pubsongscdn.kugou.com";
+    const bool gateway=router.endsWith(".service.kugou.com")||router=="pubsongscdn.kugou.com"||router=="usercenter.kugou.com";
     const QMap<QByteArray,QByteArray> headers=gateway?QMap<QByteArray,QByteArray>{{"x-router",router.toUtf8()}}:QMap<QByteArray,QByteArray>{};
     request(kugouUrl(gateway?QStringLiteral("https://gateway.kugou.com"):host,path,query,m_device,m_credential,QDateTime::currentSecsSinceEpoch(),web,body,audioKey),body,!post&&body.isEmpty()?QByteArray():QByteArray("application/json"),purpose,
         [this,host,path,query,purpose,done=std::move(done),web,body,audioKey,post,retryDevice](const QJsonObject &o,bool ok){
@@ -461,12 +548,49 @@ void AdditionalMusicBridge::pollLogin(){
     };
     kg("https://login-user.kugou.com","/v2/get_userinfo_qrcode",{{"plat","4"},{"appid","1005"},{"srcappid","2919"},{"qrcode",m_qrKey}},"login",std::move(done),true);
 }
+void AdditionalMusicBridge::refreshKugouNickname(quint64 revision){
+    const auto userId=text(m_credential.value("userid")).toLongLong();
+    if(!userId)return;
+    const auto now=QDateTime::currentSecsSinceEpoch();
+    const QJsonObject identity{{"token",m_credential.value("token")},{"clienttime",now}};
+    const auto proof=kugou::portrait(QJsonDocument(identity).toJson(QJsonDocument::Compact));
+    if(proof.isEmpty())return;
+    const QJsonObject body{{"visit_time",now},{"usertype",1},{"p",QString::fromLatin1(proof)},{"userid",userId}};
+    kg("https://usercenter.kugou.com","/v3/get_my_info",{{"plat","1"}},"login",
+        [this,revision,userId](const QJsonObject &response,bool ok){
+            if(!ok||revision!=m_loginRevision||!m_loggedIn||text(m_credential.value("userid")).toLongLong()!=userId)return;
+            const auto profile=response.value("data").toObject();
+            const auto profileId=text(profile.value("userid")).toLongLong();
+            if(profileId&&profileId!=userId)return;
+            const auto nickname=firstText(profile,{"nickname","username","user_name"}).trimmed();
+            if(nickname.isEmpty())return;
+            m_nickname=nickname;
+            m_credential["nickname"]=nickname;
+            const auto avatar=firstText(profile,{"pic","picurl","avatar","userpic"});
+            if(!avatar.isEmpty()){
+                m_avatar=QUrl(avatar);
+                m_credential["pic"]=avatar;
+            }
+            status("已登录酷狗音乐 · "+m_nickname);
+            saveSession();
+        },false,QJsonDocument(body).toJson(QJsonDocument::Compact));
+}
 void AdditionalMusicBridge::refreshAccount(){
     const auto revision=m_loginRevision;
     if(m_platform==Kugou){
-        m_loggedIn=!m_credential.value("token").toString().isEmpty();m_nickname=firstText(m_credential,{"nickname","username","user_name"});if(m_nickname.isEmpty())m_nickname="酷狗账号 "+text(m_credential.value("userid"));m_avatar=QUrl(firstText(m_credential,{"pic","picurl","avatar","userpic"}));
+        m_loggedIn=!m_credential.value("token").toString().isEmpty();
+        m_nickname=firstText(m_credential,{"nickname","username","user_name"}).trimmed();
+        const bool needsNickname=m_nickname.isEmpty();
+        if(needsNickname)m_nickname="酷狗账号 "+text(m_credential.value("userid"));
+        m_avatar=QUrl(firstText(m_credential,{"pic","picurl","avatar","userpic"}));
         m_membership=accountMembership("kugou",m_credential);status(m_loggedIn?"已登录酷狗音乐 · "+m_nickname:"请扫码登录酷狗音乐");
-        if(m_loggedIn){saveSession();if(!m_qrKey.isEmpty()){m_qrKey.clear();emit loginCompleted();}if(m_kind=="mine"||m_kind=="daily")showPage(m_kind,m_argument);}return;
+        if(m_loggedIn){
+            saveSession();
+            if(needsNickname)refreshKugouNickname(revision);
+            if(!m_qrKey.isEmpty()){m_qrKey.clear();emit loginCompleted();}
+            if(m_kind=="mine"||m_kind=="daily")showPage(m_kind,m_argument);
+        }
+        return;
     }
     if(m_credential.value("ticket").toString().isEmpty()){status("汽水登录协议已更新，请重新扫码登录");return;}
     m_device=m_credential.value("deviceId").toString();const auto expectedUser=m_credential.value("userId").toString();
@@ -541,7 +665,7 @@ void AdditionalMusicBridge::requestSodaPlaylist(const QString &id,Done done,bool
     }else sodaPlatform("/playlist/detail/",{{"playlist_id",id},{"owner_id",m_currentPlaylist.value("ownerId").toString()},
         {"count",100},{"cursor","0"},{"type",type.isValid()&&type.toInt()==1?QJsonValue(1):QJsonValue(QJsonValue::Null)}},"catalog",std::move(received));
 }
-void AdditionalMusicBridge::loadKugouCovers(quint64 revision,const QStringList &ids,int offset){
+void AdditionalMusicBridge::loadKugouMetadata(quint64 revision,const QStringList &ids,int offset){
     if(revision!=m_listRevision||offset>=ids.size())return;
     QJsonArray batch;for(int i=offset;i<qMin(offset+50,int(ids.size()));++i)batch.append(QJsonObject{{"hash",ids[i]},{"audio_id",0}});
     const auto time=QDateTime::currentMSecsSinceEpoch();
@@ -554,27 +678,52 @@ void AdditionalMusicBridge::loadKugouCovers(quint64 revision,const QStringList &
         [this,revision,ids,offset](const QJsonObject &o,bool ok){
             if(revision!=m_listRevision)return;
             if(ok&&text(o.value("status"))!="0"&&o.value("error_code").toInt()==0){
-                QHash<QString,QPair<QString,QString>> covers;
+                QHash<QString,QVariantMap> details;
                 visit(o,[&](const QJsonObject &metadata){
-                    const auto hash=kugouHash(metadata).toUpper();const auto cover=kugouCover(metadata);
-                    if(hash.isEmpty()||cover.isEmpty())return false;
-                    covers[hash]={cover,kugouCover(metadata,240)};return true;
+                    const auto hash=kugouHash(metadata).toUpper();
+                    if(hash.isEmpty())return false;
+                    const auto normalized=normalizeSongs(Kugou,metadata);
+                    auto detail=normalized.isEmpty()?QVariantMap{}:normalized.first().toMap();
+                    if(detail.value("id").toString().compare(hash,Qt::CaseInsensitive)!=0)detail.clear();
+                    if(detail.isEmpty()){
+                        const auto cover=kugouCover(metadata);
+                        if(cover.isEmpty())return false;
+                        detail={{"cover",cover},{"thumbnail",kugouCover(metadata,240)}};
+                    }
+                    details.insert(hash,detail);return true;
                 });
                 auto rows=m_songs;bool changed=false;
                 for(auto &value:rows){
-                    auto row=value.toMap();if(!row.value("cover").toString().isEmpty())continue;
-                    const auto found=covers.constFind(row.value("id").toString().toUpper());if(found==covers.cend())continue;
-                    row["cover"]=found->first;row["thumbnail"]=found->second;value=row;changed=true;
+                    auto row=value.toMap();
+                    const auto found=details.constFind(row.value("id").toString().toUpper());if(found==details.cend())continue;
+                    if(row.value("artist").toString().isEmpty()&&!found->value("artist").toString().isEmpty()){
+                        row["artist"]=found->value("artist");row["title"]=found->value("title");
+                    }
+                    for(const auto *key:{"cover","thumbnail","album","albumId","audioId"})
+                        if(row.value(key).toString().isEmpty()&&!found->value(key).toString().isEmpty())row[key]=found->value(key);
+                    if(row.value("duration").toLongLong()<=0&&found->value("duration").toLongLong()>0)row["duration"]=found->value("duration");
+                    auto hashes=row.value("kugouHashes").toMap();
+                    const auto extra=found->value("kugouHashes").toMap();
+                    for(auto it=extra.cbegin();it!=extra.cend();++it)if(!hashes.contains(it.key()))hashes.insert(it.key(),it.value());
+                    row["kugouHashes"]=hashes;
+                    if(row==value.toMap())continue;
+                    value=row;changed=true;
                     auto track=m_facade->track(row.value("internalId").toLongLong());
                     if(track.id&&track.hash==provider()+":"+row.value("id").toString()){
-                        track.onlineMetadata=QJsonObject::fromVariantMap(row);
-                        m_artwork->prepare(track,QUrl(found->second),QUrl(found->first),QDir(DiskCache::online(m_library)).filePath(provider()+"-"+QString::number(track.id)+".png"));
+                        const auto metadata=QJsonObject::fromVariantMap(row);
+                        for(auto it=metadata.begin();it!=metadata.end();++it)track.onlineMetadata.insert(it.key(),it.value());
+                        track.title=row.value("title").toString();track.artist=row.value("artist").toString();
+                        track.album=row.value("album").toString();
+                        if(track.duration<=0)track.duration=row.value("duration").toLongLong();
+                        if(track.cover.isEmpty()&&!row.value("cover").toString().isEmpty())
+                            m_artwork->prepare(track,QUrl(row.value("thumbnail").toString()),QUrl(row.value("cover").toString()),
+                                QDir(DiskCache::online(m_library)).filePath(provider()+"-"+QString::number(track.id)+".png"));
                         m_facade->updateOnlineTrack(track);
                     }
                 }
                 if(changed){registerSongs(std::move(rows));cachePage();if(m_kind=="playlist"&&m_library->setting("online.kugou.pinned").toObject().contains(m_argument))savePinnedPlaylist(m_argument);}
             }
-            loadKugouCovers(revision,ids,offset+50);
+            loadKugouMetadata(revision,ids,offset+50);
         },false,QJsonDocument(body).toJson(QJsonDocument::Compact));
 }
 void AdditionalMusicBridge::registerSongs(QVariantList rows){
@@ -583,8 +732,17 @@ void AdditionalMusicBridge::registerSongs(QVariantList rows){
         auto row=v.toMap();
         const auto id=row.value("id").toString(),key=provider()+":"+id;
         const auto previous=m_catalog.value(id);
-        if(m_platform==Kugou&&row.value("cover").toString().isEmpty()&&!previous.value("cover").toString().isEmpty()){
-            row["cover"]=previous.value("cover");row["thumbnail"]=previous.value("thumbnail");
+        if(m_platform==Kugou){
+            auto title=row.value("title").toString(),artist=row.value("artist").toString();
+            splitKugouFileName(title,artist,!row.contains("kugouHashes"));
+            row["title"]=title;row["artist"]=artist;
+            for(const auto *key:{"cover","thumbnail","album","albumId","audioId"})
+                if(row.value(key).toString().isEmpty()&&!previous.value(key).toString().isEmpty())row[key]=previous.value(key);
+            if(row.value("duration").toLongLong()<=0&&previous.value("duration").toLongLong()>0)row["duration"]=previous.value("duration");
+            auto hashes=previous.value("kugouHashes").toMap();
+            const auto advertised=row.value("kugouHashes").toMap();
+            for(auto it=advertised.cbegin();it!=advertised.cend();++it)hashes.insert(it.key(),it.value());
+            row["kugouHashes"]=hashes;
         }
         row["internalId"]=QString::number(stableAdditionalTrackId(key));
         row["provider"]=provider();row["key"]=key;m_catalog[id]=row;v=row;
@@ -641,7 +799,15 @@ void AdditionalMusicBridge::readCatalog(const QString &kind,const QString &argum
             else status(name()+"读取失败"+(http>=400?QString("（HTTP %1），请刷新或重新登录").arg(http):error.isEmpty()?QStringLiteral("，请刷新或重新登录"):QStringLiteral("（平台错误码 ")+error+QStringLiteral("），请刷新或重新登录")));return;
         }
         if(kind=="featured"||kind=="mine"){
-            m_playlists=normalizePlaylists(m_platform,o);for(const auto &row:m_playlists){const auto playlist=row.toMap();m_playlistCatalog[playlist.value("id").toString()]=playlist;}status(m_playlists.isEmpty()?"平台暂未返回可用歌单，可尝试搜索歌曲":name()+" · "+QString::number(m_playlists.size())+" 个歌单");emit changed();return;
+            m_playlists=normalizePlaylists(m_platform,o);
+            for(auto &row:m_playlists){
+                auto playlist=row.toMap();
+                if(m_platform==Kugou&&kind=="mine"&&!playlist.value("listId").toString().isEmpty()){
+                    playlist["catalogProtocol"]="cloudlist";row=playlist;
+                }
+                m_playlistCatalog[playlist.value("id").toString()]=playlist;
+            }
+            status(m_playlists.isEmpty()?"平台暂未返回可用歌单，可尝试搜索歌曲":name()+" · "+QString::number(m_playlists.size())+" 个歌单");emit changed();return;
         }
         if(kind=="playlist"){
             const auto previous=m_currentPlaylist;const auto lists=normalizePlaylists(m_platform,o);
@@ -656,8 +822,13 @@ void AdditionalMusicBridge::readCatalog(const QString &kind,const QString &argum
             const auto pinned=m_library->setting("online."+provider()+".pinned").toObject();if(pinned.contains(argument))savePinnedPlaylist(argument);}
         status(m_songs.isEmpty()?"平台暂未返回歌曲；请检查登录状态或更换关键词":name()+" · "+QString::number(m_songs.size())+" 首歌曲");
         if(m_platform==Kugou){
-            QStringList missing;for(const auto &value:m_songs){const auto row=value.toMap();if(row.value("cover").toString().isEmpty())missing.append(row.value("id").toString());}
-            loadKugouCovers(revision,missing);
+            QStringList missing;
+            for(const auto &value:m_songs){
+                const auto row=value.toMap();
+                if(row.value("cover").toString().isEmpty()||row.value("artist").toString().isEmpty()||row.value("duration").toLongLong()<=0)
+                    missing.append(row.value("id").toString());
+            }
+            loadKugouMetadata(revision,missing);
         }
     };
     if((kind=="mine"||kind=="daily")&&!m_loggedIn){m_catalogLoading=false;status("请先登录"+name());return;}
@@ -668,7 +839,11 @@ void AdditionalMusicBridge::readCatalog(const QString &kind,const QString &argum
         if(kind=="search")kg("https://complexsearch.kugou.com","/v2/search/song",{{"keyword",argument},{"page","1"},{"pagesize","50"},{"platform","AndroidFilter"},{"iscorrection","1"},{"privilegefilter","0"},{"area_code","1"},{"dopicfull","1"}},"catalog",std::move(done));
         else if(kind=="playlist"){
             const auto listId=m_currentPlaylist.value("listId").toString();
-            if(!listId.isEmpty()&&m_loggedIn){
+            const auto parts=argument.split('_');
+            const auto userId=text(m_credential.value("userid"));
+            const bool owned=parts.size()>=5&&parts[0]=="collection"&&parts[2]==userId;
+            const bool cloudList=m_currentPlaylist.value("catalogProtocol").toString()=="cloudlist"||owned||listId==argument;
+            if(!listId.isEmpty()&&m_loggedIn&&cloudList){
                 const QJsonObject body{{"listid",listId.toLongLong()},{"userid",text(m_credential.value("userid")).toLongLong()},
                     {"area_code",1},{"show_relate_goods",0},{"pagesize",100},{"allplatform",1},{"show_cover",1},{"type",0},{"token",m_credential.value("token")},{"page",1}};
                 kg("https://cloudlist.service.kugou.com","/v4/get_list_all_file",{},"catalog",std::move(done),false,QJsonDocument(body).toJson(QJsonDocument::Compact));
@@ -700,18 +875,18 @@ void AdditionalMusicBridge::readCatalog(const QString &kind,const QString &argum
         else{m_catalogLoading=false;status("汽水每日推荐接口暂不可用，可使用推荐歌单或搜索");}
     }
 }
-void AdditionalMusicBridge::playSong(const QString &id){QStringList ids;for(const auto &v:m_songs)ids.append(v.toMap().value("id").toString());playSongs(ids,id);}
+void AdditionalMusicBridge::playSong(const QString &id,bool keepPlaying){QStringList ids;for(const auto &v:m_songs)ids.append(v.toMap().value("id").toString());playSongs(ids,id,keepPlaying);}
 QVector<Track> AdditionalMusicBridge::tracksFor(const QStringList &ids){
     QVector<Track> tracks;
     for(const auto &id:ids){const auto row=m_catalog.value(id);if(row.isEmpty())continue;Track t;t.onlineMetadata=QJsonObject::fromVariantMap(row);t.id=row.value("internalId").toLongLong();t.title=row.value("title").toString();t.artist=row.value("artist").toString();t.album=row.value("album").toString();t.duration=row.value("duration").toLongLong();t.requiresSubscription=row.value("requiresSubscription").toBool();t.hash=provider()+":"+id;
         m_artwork->prepare(t,QUrl(row.value("thumbnail").toString()),QUrl(row.value("cover").toString()),QDir(DiskCache::online(m_library)).filePath(provider()+"-"+QString::number(t.id)+".png"));if(!m_currentPlaylist.value("id").toString().isEmpty())t.onlineMetadata["queueOrigin"]=QJsonObject{{"provider",provider()},{"kind",m_kind},{"id",m_currentPlaylist.value("id").toString()},{"name",m_currentPlaylist.value("name").toString()}};tracks.append(t);}
     return tracks;
 }
-void AdditionalMusicBridge::playSongs(const QStringList &ids,const QString &start){
+void AdditionalMusicBridge::playSongs(const QStringList &ids,const QString &start,bool keepPlaying){
     const auto tracks=tracksFor(ids);if(tracks.isEmpty())return;
     qint64 first=tracks.first().id;
     for(const auto &track:tracks)if(track.hash.endsWith(":"+start)||track.id==0+start.toLongLong())first=track.id;
-    m_facade->playOnline(tracks,first);
+    m_facade->playOnline(tracks,first,keepPlaying);
 }
 bool AdditionalMusicBridge::batchSongs(const QStringList &ids,const QString &action){
     const bool ok=m_facade->batchOnline(tracksFor(ids),action);
@@ -722,14 +897,15 @@ bool AdditionalMusicBridge::batchSongs(const QStringList &ids,const QString &act
 void AdditionalMusicBridge::savePinnedPlaylist(const QString &id){
     QJsonObject records=m_library->setting("online."+provider()+".pinned").toObject();QJsonArray songs;for(const auto &v:m_songs)songs.append(QJsonObject::fromVariantMap(v.toMap()));records[id]=QJsonObject{{"playlist",QJsonObject::fromVariantMap(m_currentPlaylist)},{"songs",songs}};m_library->setSetting("online."+provider()+".pinned",records);
 }
-void AdditionalMusicBridge::resolveSodaAudio(const QJsonObject &response,const QString &quality,Done done,bool preview){
-    const auto source=sodaAudio(response,quality,preview);
-    auto finish=[this,response,quality,preview,done=std::move(done)](const QJsonObject &resolved,bool ok)mutable{
+void AdditionalMusicBridge::resolveSodaAudio(const QJsonObject &response,const QString &quality,Done done,bool preview,bool download){
+    const auto source=sodaAudio(response,quality,preview,download);
+    auto finish=[this,response,quality,preview,download,done=std::move(done)](const QJsonObject &resolved,bool ok)mutable{
         if(!ok&&!preview){
             bool hasPreview=false;visit(response,[&](const QJsonObject &o){
                 if(!o.contains("player_info"))return false;
                 hasPreview=!o.value("player_info").toObject().value("preview").toObject().isEmpty();return true;
             });
+            if(hasPreview&&download){auto previewSource=resolved;previewSource["preview"]=true;done(previewSource,false);return;}
             if(hasPreview){resolveSodaAudio(response,quality,std::move(done),true);return;}
         }
         done(resolved,ok);
@@ -737,29 +913,82 @@ void AdditionalMusicBridge::resolveSodaAudio(const QJsonObject &response,const Q
     const QUrl info(source.value("playerInfoUrl").toString());
     if(info.isEmpty()){finish(source,!source.value("url").toString().isEmpty());return;}
     if(!sodaMediaUrl(info)){finish({{"failureKind","address"}},false);return;}
-    request(info,{}, {},"media",[quality,preview,source,finish=std::move(finish)](const QJsonObject &vod,bool ok)mutable{
+    request(info,{}, {},download?"download-media":"media",[quality,preview,download,source,finish=std::move(finish)](const QJsonObject &vod,bool ok)mutable{
         if(!ok){finish(sodaRequestFailure(vod),false);return;}
-        auto resolved=sodaAudio(vod,quality,preview);
-        if(preview){resolved["previewStartMs"]=source.value("previewStartMs");resolved["previewDurationMs"]=source.value("previewDurationMs");}
+        auto resolved=sodaAudio(vod,quality,preview,download);
+        if(preview)for(const auto &key:{"previewStartMs","previewDurationMs"})
+            if(source.value(key).toInteger()>0)resolved[key]=source.value(key);
         if(resolved.value("url").toString().isEmpty()&&source.value("encrypted").toBool()&&resolved.value("failureKind").toString()=="no-source"){
             resolved["encrypted"]=true;resolved["failureKind"]="protected";
         }
         finish(resolved,!resolved.value("url").toString().isEmpty());
     });
 }
-void AdditionalMusicBridge::resolveSource(const QVariantMap &song,const QString &quality,Done done){
+void AdditionalMusicBridge::resolveKugouSource(const QVariantMap &song,const QString &quality,const QString &hash,
+                                               const QString &purpose,Done done,bool allowPreview){
+    const auto q=quality=="hires"?"hires":quality=="lossless"?"flac":quality=="exhigh"?"320":"128";
+    const auto numericId=[&](const QString &key){
+        const auto value=song.value(key).toString().trimmed();
+        return value.toLongLong()>0?value:QStringLiteral("0");
+    };
+    kg("https://trackercdn.kugou.com","/v5/url",{{"hash",hash.toLower()},{"album_id",numericId("albumId")},
+        {"album_audio_id",numericId("audioId")},{"quality",q},{"area_code","1"},{"ssa_flag","is_fromtrack"},
+        {"version","11430"},{"page_id","151369488"},{"behavior","play"},{"pid","2"},{"cmd","26"},
+        {"pidversion","3001"},{"IsFreePart",allowPreview?"1":"0"},{"ppage_id","463467626,350369493,788954147"},{"cdnBackup","1"},
+        {"module",""},{"clientver","11430"}},purpose,[this,song,quality,hash,purpose,allowPreview,done=std::move(done)](const QJsonObject &o,bool ok){
+        const auto data=o.value("data").toObject();
+        const auto field=[&](const char *key){return o.contains(key)?o.value(key):data.value(key);};
+        QStringList urls;
+        const auto append=[&](const QJsonValue &value){
+            const auto candidates=value.isArray()?value.toArray():QJsonArray{value};
+            for(const auto &candidate:candidates){
+                QUrl url(candidate.isObject()?candidate.toObject().value("url").toString():candidate.toString());
+                if(url.scheme().isEmpty()&&!url.host().isEmpty())url.setScheme("https");
+                if((url.scheme()=="http"||url.scheme()=="https")&&!url.host().isEmpty()&&url.userInfo().isEmpty()&&!urls.contains(url.toString()))
+                    urls.append(url.toString());
+            }
+        };
+        for(const auto *key:{"url","backupUrl","backup_url"}){
+            append(o.value(key));append(data.value(key));
+        }
+        const auto rate=field("bitRate").toVariant().toInt();
+        const auto expected=song.value("duration").toLongLong();
+        const auto seconds=field("timeLength").toVariant().toLongLong();
+        const auto duration=seconds>0&&seconds<31536000?seconds*1000:0;
+        const auto clip=field("hash_offset").toObject();
+        const auto startMs=qMax<qint64>(0,clip.value("start_ms").toVariant().toLongLong());
+        const auto endMs=clip.value("end_ms").toVariant().toLongLong();
+        const bool shortStream=duration>0&&expected>15000&&duration<expected-qMax<qint64>(3000,expected/10);
+        const bool preview=field("is_free_part").toVariant().toBool()||field("is_preview").toVariant().toBool()||shortStream
+            ||(!field("is_full_audio").toVariant().toBool()&&
+                (allowPreview||!clip.value("clip_hash").toString().isEmpty()||
+                 (urls.isEmpty()&&field("status").toVariant().toInt()==2&&!clip.isEmpty())));
+        const auto http=o.value("_relaxer_http_status").toInt();
+        const auto original=song.value("id").toString();
+        if(ok&&urls.isEmpty()&&!preview&&hash.compare(original,Qt::CaseInsensitive)!=0){
+            resolveKugouSource(song,quality,original,purpose,done,allowPreview);
+            return;
+        }
+        const auto url=urls.isEmpty()?QString():urls.takeFirst();
+        done(QJsonObject{{"url",url},{"backups",QJsonArray::fromStringList(urls)},{"bitrate",rate>1000?rate/1000:rate},
+            {"format",field("extName").toString().toLower()},{"preview",preview},
+            {"duration",duration},{"previewStartMs",preview?startMs:0},
+            {"previewDurationMs",preview?(endMs>startMs?endMs-startMs:shortStream?duration:0):0},
+            {"canTryOtherQuality",ok||http==401||http==403},
+            {"temporary",!ok&&http!=401&&http!=403}},ok&&!url.isEmpty());
+    },false,{},true);
+}
+void AdditionalMusicBridge::resolveSource(const QVariantMap &song,const QString &quality,Done done,bool download,bool previewOnly){
     if(m_platform==Kugou){
-        const auto q=quality=="hires"?"hires":quality=="lossless"?"flac":quality=="exhigh"?"320":"128";
-        kg("https://trackercdn.kugou.com","/v5/url",{{"hash",song.value("id").toString().toLower()},{"album_id",song.value("albumId").toString()},{"album_audio_id",song.value("audioId").toString()},{"quality",q},{"area_code","1"},{"ssa_flag","is_fromtrack"},{"version","11430"},{"page_id","151369488"},{"behavior","play"},{"pid","2"},{"cmd","26"},{"pidversion","3001"},{"IsFreePart","0"},{"ppage_id","463467626,350369493,788954147"},{"cdnBackup","1"},{"module",""},{"clientver","11430"}},"media",[done=std::move(done)](const QJsonObject &o,bool ok){
-            auto urls=o.value("url").toArray();auto data=o.value("data").toObject();if(urls.isEmpty())urls=data.value("url").toArray();const auto url=urls.isEmpty()?o.value("url").toString():urls.first().toString();done(QJsonObject{{"url",url},{"format",o.value("extName")} },ok&&!url.isEmpty());
-        },false,{},true);
-    }else{
-        sodaPlatform("/media/mget/",{{"media_list",QJsonArray{QJsonObject{{"id",song.value("id").toString()},{"type","track"}}}},{"card_context",QJsonObject{}}},"media",
-            [this,quality,done=std::move(done)](const QJsonObject &o,bool ok){
-                if(!ok){done(sodaRequestFailure(o),false);return;}
-                resolveSodaAudio(o,quality,std::move(done));
-            });
+        const auto hash=song.value("kugouHashes").toMap().value(quality,song.value("id")).toString();
+        resolveKugouSource(song,quality,hash,download?"download-media":"media",std::move(done));
+        return;
     }
+    sodaPlatform("/media/mget/",{{"media_list",QJsonArray{QJsonObject{{"id",song.value("id").toString()},{"type","track"}}}},{"card_context",QJsonObject{}}},download?"download-media":"media",
+        [this,quality,download,previewOnly,done=std::move(done)](const QJsonObject &o,bool ok){
+            if(!ok){done(sodaRequestFailure(o),false);return;}
+            resolveSodaAudio(o,quality,std::move(done),previewOnly,download);
+        });
 }
 void AdditionalMusicBridge::requestSource(qint64 internal){
     const auto track=m_facade->track(internal);
@@ -767,33 +996,157 @@ void AdditionalMusicBridge::requestSource(qint64 internal){
     if(!track.hash.startsWith(prefix))return;
     const auto id=track.hash.mid(prefix.size());
     auto row=m_catalog.value(id);
-    if(row.isEmpty())row=track.onlineMetadata.toVariantMap();
+    if(row.isEmpty()){
+        row=track.onlineMetadata.toVariantMap();
+        row["duration"]=track.duration;
+    }
     if(id.isEmpty()){m_facade->failOnlineSource(internal,"缺少平台歌曲标识");return;}
     row["id"]=id;
     activate();const auto revision=++m_playRevision;
     const auto fullDuration=row.value("fullDurationMs",row.value("duration",track.duration)).toLongLong();
-    status("正在获取"+name()+"播放资源…");resolveSource(row,m_quality,[this,revision,internal,fullDuration](const QJsonObject &source,bool ok){
+    row["duration"]=fullDuration;
+    status("正在获取"+name()+"播放资源…");
+    requestPlaybackQuality(internal,revision,row,m_quality,fullDuration);
+}
+void AdditionalMusicBridge::requestPlaybackQuality(qint64 internal,quint64 revision,const QVariantMap &row,
+                                                    const QString &quality,qint64 fullDuration,const QJsonObject &previewOffer){
+    resolveSource(row,quality,[this,revision,internal,row,quality,fullDuration,previewOffer](const QJsonObject &source,bool ok){
         if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=internal)return;
-        if(!ok){const auto error=m_platform==Qishui?sodaFailureMessage(source):name()+"未返回当前账号可播放的资源";status(error);m_facade->failOnlineSource(internal,error,m_platform==Qishui&&source.value("failureKind").toString()=="network");return;}
-        const QUrl url(source.value("url").toString());if(url.scheme()!="https"&&url.scheme()!="http"){m_facade->failOnlineSource(internal,"平台返回了无效播放地址");return;}
-        QList<QUrl> backups;for(const auto &value:source.value("backups").toArray())backups.append(QUrl(value.toString()));
-        const QMap<QByteArray,QByteArray> headers=m_platform==Qishui?QMap<QByteArray,QByteArray>{{"User-Agent","LunaOpenSDK/1.0.10"}}:QMap<QByteArray,QByteArray>{};
-        const bool preview=m_platform==Qishui&&source.value("preview").toBool();
-        if(m_platform==Qishui){
-            auto track=m_facade->track(internal);track.onlineMetadata["preview"]=preview;track.onlineMetadata["fullDurationMs"]=fullDuration;
-            track.onlineMetadata["previewStartMs"]=source.value("previewStartMs");track.onlineMetadata["previewDurationMs"]=source.value("previewDurationMs");
-            track.duration=preview?source.value("previewDurationMs").toInteger():fullDuration;
-            m_facade->updateOnlineTrack(track);
+        const auto lower=lowerOnlineQuality(quality);
+        const QUrl url(source.value("url").toString());
+        const bool preview=source.value("preview").toBool();
+        const bool kugou=m_platform==Kugou;
+        const bool protectedAudio=kugou&&!privateAudioFormat({},"file."+sourceExtension(source)).isEmpty();
+        const bool valid=ok&&(url.scheme()=="https"||url.scheme()=="http")&&!url.host().isEmpty();
+        auto available=previewOffer;
+        if(kugou&&preview&&available.value("url").toString().isEmpty()){
+            available=source;
+            if(!valid||protectedAudio)available.remove("url");
         }
-        m_facade->setOnlineSource(internal,url,headers,backups);if(!source.value("lyrics").toString().isEmpty())m_lyrics->setOnlineLyrics(internal,source.value("lyrics").toString().toUtf8());status((preview?"正在试听 · ":"正在播放 · ")+name());
+        if(kugou&&source.value("canTryOtherQuality").toBool()&&!lower.isEmpty()&&
+            (!valid||preview||protectedAudio||kugouReturnedLowerQuality(source,quality))){
+            requestPlaybackQuality(internal,revision,row,lower,fullDuration,available);
+            return;
+        }
+        if(!valid||(kugou&&preview)||protectedAudio){
+            if(kugou&&!available.isEmpty()){
+                requestKugouPreview(internal,revision,row,fullDuration,available);
+                return;
+            }
+            const auto error=m_platform==Qishui?sodaFailureMessage(source):
+                protectedAudio?QString("酷狗返回了当前播放器无法读取的受保护音轨"):
+                QString("酷狗未返回当前账号可播放的资源");
+            status(error);
+            m_facade->failOnlineSource(internal,error,source.value("temporary").toBool()||
+                source.value("failureKind").toString()=="network",true);
+            return;
+        }
+        const auto next=lowerOnlineQuality(source.value("quality").toString(quality));
+        std::function<void()> fallback;
+        if(!preview&&!next.isEmpty())
+            fallback=[this,internal,revision,row,next,fullDuration,available]{
+                requestPlaybackQuality(internal,revision,row,next,fullDuration,available);
+            };
+        else if(kugou&&!available.isEmpty())
+            fallback=[this,internal,revision,row,fullDuration,available]{
+                requestKugouPreview(internal,revision,row,fullDuration,available);
+            };
+        else if(!kugou&&!preview)
+            fallback=[this,internal,revision,row,fullDuration]{requestSodaPreview(internal,revision,row,fullDuration);};
+        startResolvedPlayback(internal,source,fullDuration,std::move(fallback));
     });
 }
+void AdditionalMusicBridge::requestKugouPreview(qint64 internal,quint64 revision,const QVariantMap &row,
+                                                 qint64 fullDuration,const QJsonObject &available){
+    if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=internal)return;
+    if(!available.value("url").toString().isEmpty()){
+        startResolvedPlayback(internal,available,fullDuration,[this,internal,revision,row,fullDuration]{
+            requestKugouPreview(internal,revision,row,fullDuration);
+        });
+        return;
+    }
+    const auto hash=row.value("kugouHashes").toMap().value("standard",row.value("id")).toString();
+    resolveKugouSource(row,"standard",hash,"media",[this,internal,revision,fullDuration](const QJsonObject &source,bool ok){
+        if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=internal)return;
+        if(!ok||!privateAudioFormat({},"file."+sourceExtension(source)).isEmpty()){
+            const auto message=QStringLiteral("酷狗试听音源暂不可用");
+            status(message);
+            m_facade->failOnlineSource(internal,message,false,true);
+            return;
+        }
+        startResolvedPlayback(internal,source,fullDuration);
+    },true);
+}
+void AdditionalMusicBridge::requestSodaPreview(qint64 internal,quint64 revision,const QVariantMap &row,qint64 fullDuration){
+    if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=internal)return;
+    resolveSource(row,m_quality,[this,internal,revision,fullDuration](const QJsonObject &source,bool ok){
+        if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=internal)return;
+        if(ok){startResolvedPlayback(internal,source,fullDuration);return;}
+        const auto message=sodaFailureMessage(source);
+        status(message);m_facade->failOnlineSource(internal,message,false,true);
+    },false,true);
+}
+void AdditionalMusicBridge::startResolvedPlayback(qint64 internal,const QJsonObject &source,qint64 fullDuration,
+                                                   std::function<void()> fallback){
+    const bool kugou=m_platform==Kugou;
+    const bool preview=source.value("preview").toBool();
+    auto track=m_facade->track(internal);
+    if(kugou)splitKugouFileName(track.title,track.artist,!track.onlineMetadata.contains("kugouHashes"));
+    track.onlineMetadata["preview"]=preview;
+    track.onlineMetadata["fullDurationMs"]=fullDuration;
+    track.onlineMetadata["previewStartMs"]=source.value("previewStartMs").toInteger();
+    const auto previewDuration=source.value("previewDurationMs").toInteger();
+    track.onlineMetadata["previewDurationMs"]=previewDuration;
+    track.duration=preview?previewDuration:fullDuration>0?fullDuration:source.value("duration").toInteger();
+    m_facade->updateOnlineTrack(track);
+
+    QList<QUrl> backups;
+    for(const auto &value:source.value("backups").toArray())backups.append(QUrl(value.toString()));
+    const QMap<QByteArray,QByteArray> headers=kugou?QMap<QByteArray,QByteArray>{{"Referer","https://www.kugou.com/"}}:
+        QMap<QByteArray,QByteArray>{{"User-Agent","LunaOpenSDK/1.0.10"}};
+    m_facade->setOnlineQualityFallback(internal,std::move(fallback));
+    m_facade->setOnlineSource(internal,QUrl(source.value("url").toString()),headers,backups);
+    if(!source.value("lyrics").toString().isEmpty())
+        m_lyrics->setOnlineLyrics(internal,source.value("lyrics").toString().toUtf8());
+    status((preview?"正在试听 · ":"正在播放 · ")+name());
+}
 void AdditionalMusicBridge::resolveDownload(const QVariantMap &song,const QString &quality){
-    resolveSource(song,quality,[this,song](const QJsonObject &source,bool ok){
+    activate();
+    if(song.value("id").toString().isEmpty()){emit downloadFailed(song,"缺少平台歌曲标识");return;}
+    auto row=song;
+    if(!row.contains("_requestedDownloadQuality"))row["_requestedDownloadQuality"]=quality;
+    resolveDownloadAtQuality(row,quality);
+}
+void AdditionalMusicBridge::resolveDownloadAtQuality(const QVariantMap &song,const QString &quality){
+    resolveSource(song,quality,[this,song,quality](const QJsonObject &source,bool ok){
         const QUrl url(source.value("url").toString());
-        if(ok&&source.value("preview").toBool()){emit downloadFailed(song,"平台仅提供试听片段，可直接试听，暂不能作为完整歌曲下载");return;}
-        if(!ok||(url.scheme()!="https"&&url.scheme()!="http")){emit downloadFailed(song,source.value("encrypted").toBool()?"汽水返回了加密音频，暂不支持下载此资源":name()+"未返回当前账号可下载的资源");return;}
-        auto row=song;row["provider"]=provider();row["key"]=provider()+":"+row.value("id").toString();emit downloadReady(row,url,sourceExtension(source));
-    });
+        const bool preview=source.value("preview").toBool();
+        const bool available=ok&&(url.scheme()=="https"||url.scheme()=="http");
+        const auto actual=source.value("quality").toString(quality);
+        const bool lossless=actual=="lossless"||actual=="hires";
+        if(preview||!available||(m_platform==Kugou&&kugouReturnedLowerQuality(source,quality))){
+            const auto lower=lowerOnlineQuality(quality);
+            if(m_platform==Kugou&&source.value("canTryOtherQuality").toBool()&&!lower.isEmpty()){
+                resolveDownloadAtQuality(song,lower);
+                return;
+            }
+            const auto error=preview?QString("平台仅提供试听片段，无法下载完整歌曲"):
+                source.value("encrypted").toBool()?QString("汽水返回了加密音频，暂不支持下载此资源"):
+                name()+"未返回当前账号可下载的资源";
+            emit downloadFailed(song,error);
+            return;
+        }
+        auto row=song;
+        row["provider"]=provider();
+        row["key"]=provider()+":"+row.value("id").toString();
+        row["_downloadBackups"]=source.value("backups").toArray().toVariantList();
+        row["_downloadKey"]=source.value("fileKey").toString();
+        row["_downloadCheckDuration"]=true;
+        row["_downloadLossless"]=lossless;
+        row["_downloadQuality"]=actual;
+        if(row.value("duration").toLongLong()<=0&&source.value("duration").toInteger()>0)
+            row["duration"]=source.value("duration").toInteger();
+        emit downloadReady(row,url,sourceExtension(source));
+    },true);
 }
 }

@@ -1,4 +1,5 @@
 #include "qq-music-bridge.h"
+#include "online-download-quality.h"
 #include "online-catalog-memory.h"
 #include "disk-cache.h"
 #include "account-membership.h"
@@ -27,9 +28,26 @@ QUrl urlWithQuery(const QString &base,const QJsonObject &params){
 QByteArray formBody(const QJsonObject &params){
     QByteArray body;for(auto it=params.begin();it!=params.end();++it){if(!body.isEmpty())body+='&';body+=QUrl::toPercentEncoding(it.key())+'='+QUrl::toPercentEncoding(idText(it.value()));}return body;
 }
+QString visibleNickname(QString value){
+    value=value.trimmed();
+    for(const auto ch:value){
+        if(!ch.isSpace()&&ch.category()!=QChar::Other_Format&&ch.unicode()!=0x3164&&ch.unicode()!=0xffa0)
+            return value;
+    }
+    return {};
+}
 QString nicknameIn(const QJsonObject &data){
-    for(const auto &key:{"nick","nickname","name"})if(!data.value(key).toString().isEmpty())return data.value(key).toString();
-    for(const auto &key:{"info","userInfo","userinfo","user_info"}){const auto child=data.value(key).toObject();for(const auto &name:{"nick","nickname","name"})if(!child.value(name).toString().isEmpty())return child.value(name).toString();}
+    for(const auto &field:{"nick","nickname","name"}){
+        const auto name=visibleNickname(data.value(field).toString());
+        if(!name.isEmpty())return name;
+    }
+    for(const auto &key:{"info","userInfo","userinfo","user_info"}){
+        const auto child=data.value(key).toObject();
+        for(const auto &field:{"nick","nickname","name"}){
+            const auto name=visibleNickname(child.value(field).toString());
+            if(!name.isEmpty())return name;
+        }
+    }
     return {};
 }
 QString decodeLyric(const QString &value){return value.startsWith('[')||value.contains('\n')?value:QString::fromUtf8(QByteArray::fromBase64(value.toLatin1()));}
@@ -57,6 +75,7 @@ QqMusicBridge::QqMusicBridge(Library *library,PlaybackFacade *facade,LyricsModel
     restoreQuality();connect(library,&Library::settingsUpdated,this,[restoreQuality](const QStringList &keys){if(keys.contains("online.quality"))restoreQuality();});
     connect(&m_poll,&QTimer::timeout,this,&QqMusicBridge::pollLogin);
     connect(facade,&PlaybackFacade::onlineSourceRequested,this,&QqMusicBridge::requestSource);
+    connect(lyrics,&LyricsModel::onlineLyricsRequested,this,&QqMusicBridge::requestLyrics);
     connect(m_ai->requests(),&ai::AiRequestCoordinator::completionFinished,this,[this](quint64 task,const QString &,const ai::ChatCompletionResult &result){
         if(task!=m_aiTask)return;m_aiTask=0;emit changed();if(m_aiRevision!=m_listRevision)return;
         if(!result.ok()){setStatus("AI 推荐失败："+result.error.message);return;}
@@ -241,14 +260,29 @@ void QqMusicBridge::acceptCredential(const QJsonObject &data,quint64 revision){
     m_credential=data;if(!m_credential.contains("loginType"))m_credential.insert("loginType",m_loginChannel=="wx"?1:2);
     installMusicCookies();saveSession();refreshAccount();
 }
+QString QqMusicBridge::qqLoginNickname() const {
+    if(m_credential.value("loginType").toInt()!=2)return {};
+    const auto id=userId().toULongLong();
+    if(!id)return {};
+    // QQ's login cookie is keyed by the account. Other accounts' saved
+    // cookies can still be present when the user switches login channels.
+    const auto name="ptnick_"+QByteArray::number(id);
+    const auto cookies=m_cookies->cookiesForUrl(QUrl("https://ssl.ptlogin2.qq.com/ptqrlogin"));
+    for(const auto &cookie:cookies)
+        if(cookie.name()==name)return visibleNickname(QUrl::fromPercentEncoding(cookie.value()));
+    return {};
+}
 void QqMusicBridge::refreshAccount(){
     const auto credential=m_credential;
     cgi("music.UserInfo.userInfoServer","GetLoginUserInfo",{},[this,credential](const QJsonObject &result){
         if(credential!=m_credential)return;const int code=result.value("code").toInt();
         if(code!=0){m_loggedIn=false;m_nickname.clear();m_avatarUrl.clear();setStatus(QString("QQ 音乐账号读取失败（%1），请重新扫码登录").arg(code));return;}
-        m_loggedIn=true;m_nickname=nicknameIn(result.value("data").toObject());if(m_nickname.isEmpty())m_nickname=nicknameIn(m_credential);if(m_nickname.isEmpty())m_nickname="QQ 音乐账号";
+        m_loggedIn=true;
+        m_nickname=nicknameIn(result.value("data").toObject());
+        if(m_nickname.isEmpty())m_nickname=nicknameIn(m_credential);
+        if(m_nickname.isEmpty())m_nickname=qqLoginNickname();
         m_avatarUrl=QUrl(result.value("data").toObject().value("info").toObject().value("logo").toString());
-        setStatus("已登录 QQ 音乐 · "+m_nickname);
+        setStatus(m_nickname.isEmpty()?QStringLiteral("已登录 QQ 音乐"):"已登录 QQ 音乐 · "+m_nickname);
         if(!m_qrKey.isEmpty()){m_qrKey.clear();emit loginCompleted();}
         cgi("VipLogin.VipLoginInter","vip_login_base",{},[this,credential](const QJsonObject &vip){
             if(credential!=m_credential||!m_loggedIn||vip.value("code").toInt()!=0)return;const auto data=vip.value("data").toObject();
@@ -263,9 +297,10 @@ void QqMusicBridge::logout(){
     if(m_facade->onlineActive()&&m_facade->current().hash.startsWith("qqmusic:"))m_facade->stopOnline();setStatus("已退出 QQ 音乐账号");
 }
 QVariantMap QqMusicBridge::song(const QJsonObject &object) const {
-    const auto value=object.contains("track")?object.value("track").toObject():object;const auto album=value.value("album").toObject();QStringList artists;
+    const auto value=object.contains("track")?object.value("track").toObject():object;const auto album=value.value("album").toObject();const auto file=value.value("file").toObject();QStringList artists;
     for(const auto &artist:value.value("singer").toArray())artists.append(artist.toObject().value("name").toString());const auto albumMid=album.value("mid").toString();
-    return {{"id",idText(value.value("id"))},{"mid",value.value("mid").toString()},{"mediaMid",value.value("file").toObject().value("media_mid").toString()},
+    return {{"id",idText(value.value("id"))},{"mid",value.value("mid").toString()},{"mediaMid",file.value("media_mid").toString()},
+        {"tryStartMs",file.value("try_begin").toVariant().toLongLong()},
         {"songType",value.value("type").toInt()},{"requiresSubscription",value.value("pay").toObject().value("pay_play").toInt()!=0},
         {"title",value.value("name").toString()},{"artist",artists.join(" / ")},{"album",album.value("name").toString()},
         {"cover",albumMid.isEmpty()?QString():"https://y.gtimg.cn/music/photo_new/T002M000"+albumMid+".jpg"},
@@ -395,8 +430,8 @@ void QqMusicBridge::fetchPlaylistPage(const std::shared_ptr<PlaylistLoad> &load)
         setSongs(load->songs);setStatus(QString("QQ 音乐歌单 · %1 首歌曲").arg(m_songs.size())+(more?"（其余曲目暂不可读取）":""));
     });
 }
-void QqMusicBridge::playSong(const QString &id){
-    if(!m_catalog.contains(id.toLongLong()))return;QStringList ids;for(const auto &value:m_songs)ids.append(value.toMap().value("id").toString());playSongs(ids,id);
+void QqMusicBridge::playSong(const QString &id,bool keepPlaying){
+    if(!m_catalog.contains(id.toLongLong()))return;QStringList ids;for(const auto &value:m_songs)ids.append(value.toMap().value("id").toString());playSongs(ids,id,keepPlaying);
 }
 QVector<Track> QqMusicBridge::tracksFor(const QStringList &ids){
     QVector<Track> tracks;
@@ -406,11 +441,11 @@ QVector<Track> QqMusicBridge::tracksFor(const QStringList &ids){
         m_artwork->prepare(track,QUrl(thumbnail),QUrl(original),QDir(DiskCache::online(m_library)).filePath(QString("qq-cover-%1.png").arg(row.value("id").toString())));if(!m_currentPlaylist.value("id").toString().isEmpty())track.onlineMetadata["queueOrigin"]=QJsonObject{{"provider","qq"},{"kind",m_currentPlaylist.value("kind","playlist").toString()},{"id",m_currentPlaylist.value("id").toString()},{"name",m_currentPlaylist.value("name").toString()}};tracks.append(track);}
     return tracks;
 }
-void QqMusicBridge::playSongs(const QStringList &ids,const QString &start){
+void QqMusicBridge::playSongs(const QStringList &ids,const QString &start,bool keepPlaying){
     const auto tracks=tracksFor(ids);if(tracks.isEmpty())return;
     qint64 first=tracks.first().id;
     for(const auto &track:tracks)if(track.hash.endsWith(":"+start)||track.id==TrackBase+start.toLongLong())first=track.id;
-    m_facade->playOnline(tracks,first);
+    m_facade->playOnline(tracks,first,keepPlaying);
 }
 bool QqMusicBridge::batchSongs(const QStringList &ids,const QString &action){
     const bool ok=m_facade->batchOnline(tracksFor(ids),action);
@@ -422,46 +457,139 @@ void QqMusicBridge::downloadSong(const QString &id){
     auto row=m_catalog.value(id.toLongLong());row["provider"]="qq";if(!row.value("id").toString().isEmpty())resolveDownload(row,m_quality);
 }
 void QqMusicBridge::resolveDownload(const QVariantMap &song,const QString &quality){
-    const auto row=song;
-    const auto mid=row.value("mid").toString(),media=row.value("mediaMid").toString(),guid=QString::number(QRandomGenerator::global()->generate());
-    const auto prefix=quality=="hires"?QString("RS01"):quality=="lossless"?QString("F000"):quality=="exhigh"?QString("M800"):QString("M500");const auto format=quality=="hires"||quality=="lossless"?QString("flac"):QString("mp3");
-    cgi("music.vkey.GetVkey","UrlGetVkey",{{"guid",guid},{"uin",userId().isEmpty()?"0":userId()},{"filename",QJsonArray{prefix+(media.isEmpty()?mid+mid:media)+"."+format}},{"songmid",QJsonArray{mid}},{"songtype",QJsonArray{row.value("songType").toInt()}},{"ctx",0},{"loginflag",1},{"platform","20"},{"xcdn",1}},[this,row,mid,guid,format](const QJsonObject &result)mutable{
-        const auto data=result.value("data").toObject();const auto entries=data.value("midurlinfo").toArray();const auto path=entries.isEmpty()?QString():entries.first().toObject().value("purl").toString();
-        if(result.value("code").toInt()!=0||path.isEmpty()){const QString error="当前 QQ 音乐账号未取得这首歌的下载资源";if(!row.contains("_downloadTask"))setStatus(error);emit downloadFailed(row,error);return;}
-        auto ready=[this,row,mid,path,format](const QJsonArray &servers)mutable{QUrl url(path);if(url.isRelative()){if(servers.isEmpty()){emit downloadFailed(row,"QQ 音乐未返回下载服务器，请重试");return;}url=QUrl(servers.first().toString()).resolved(url);}row["provider"]="qq";row["key"]="qqmusic:"+mid;emit downloadReady(row,url,format);};
-        const auto servers=data.value("sip").toArray();if(QUrl(path).isRelative()&&servers.isEmpty())cgi("CDN.SrfCdnDispatchServer","GetCdnDispatch",{{"guid",guid},{"uid","0"},{"use_new_domain",1},{"use_ipv6",1}},[ready=std::move(ready)](const QJsonObject &dispatch)mutable{ready(dispatch.value("data").toObject().value("sip").toArray());});else ready(servers);
+    activate();
+    auto row=song;
+    if(!row.contains("_requestedDownloadQuality"))row["_requestedDownloadQuality"]=quality;
+    resolveDownloadAtQuality(row,quality);
+}
+void QqMusicBridge::requestQualityResource(const QVariantMap &row,const QString &quality,QualityResourceDone done,bool previewOnly){
+    const auto mid=row.value("mid").toString();
+    if(mid.isEmpty()){done({{}, {}, "缺少 QQ 音乐曲目标识"});return;}
+    const auto media=row.value("mediaMid").toString();
+    const auto guid=QString::number(QRandomGenerator::global()->generate());
+    const auto prefix=previewOnly?QString("RS02"):quality=="hires"?QString("RS01"):quality=="lossless"?QString("F000"):quality=="exhigh"?QString("M800"):QString("M500");
+    const auto format=!previewOnly&&(quality=="hires"||quality=="lossless")?QString("flac"):QString("mp3");
+    cgi("music.vkey.GetVkey","UrlGetVkey",{{"guid",guid},{"uin",userId().isEmpty()?"0":userId()},
+        {"filename",QJsonArray{prefix+(media.isEmpty()?mid+mid:media)+"."+format}},{"songmid",QJsonArray{mid}},
+        {"songtype",QJsonArray{row.value("songType").toInt()}},{"ctx",0},{"loginflag",1},{"platform","20"},{"xcdn",1}},
+        [this,guid,format,previewOnly,done=std::move(done)](const QJsonObject &result){
+        const auto data=result.value("data").toObject();
+        const auto entries=data.value("midurlinfo").toArray();
+        const auto entry=entries.isEmpty()?QJsonObject{}:entries.first().toObject();
+        const auto path=entry.value("purl").toString();
+        const auto code=result.value("code").toInt();
+        const bool preview=previewOnly||entry.value("is_try").toVariant().toBool()||entry.value("is_preview").toVariant().toBool();
+        if(code!=0||path.isEmpty()){
+            const bool temporary=result.isEmpty()||code==-1||code==-2||code==429||(code>=500&&code<600);
+            const auto error=temporary?QString("QQ 音乐连接失败，请稍后重试"):
+                previewOnly?QString("QQ 音乐未提供可播放的试听片段"):
+                !m_loggedIn?QString("请先登录 QQ 音乐账号"):
+                QString("当前 QQ 音乐账号未取得这首歌的完整音源");
+            done({{},format,error,!temporary,temporary,preview});
+            return;
+        }
+        QUrl resource(path);
+        if(resource.scheme().isEmpty()&&!resource.host().isEmpty())resource.setScheme("https");
+        auto ready=[resource,format,preview,done](const QJsonArray &servers){
+            QList<QUrl> urls;
+            const auto add=[&urls](const QUrl &url){
+                if((url.scheme()=="https"||url.scheme()=="http")&&!url.host().isEmpty()&&url.userInfo().isEmpty()&&!urls.contains(url))
+                    urls.append(url);
+            };
+            if(resource.isRelative()){
+                for(const auto &server:servers)add(QUrl(server.toString()).resolved(resource));
+            }else add(resource);
+            done({urls,format,urls.isEmpty()?QStringLiteral("QQ 音乐未返回可用的媒体地址"):QString(),true,false,preview});
+        };
+        const auto servers=data.value("sip").toArray();
+        if(resource.isRelative()&&servers.isEmpty())
+            cgi("CDN.SrfCdnDispatchServer","GetCdnDispatch",{{"guid",guid},{"uid","0"},{"use_new_domain",1},{"use_ipv6",1}},
+                [ready](const QJsonObject &dispatch){ready(dispatch.value("data").toObject().value("sip").toArray());});
+        else ready(servers);
+    });
+}
+void QqMusicBridge::resolveDownloadAtQuality(const QVariantMap &row,const QString &quality){
+    requestQualityResource(row,quality,[this,row,quality](const QualityResource &resource){
+        const auto &urls=resource.urls;
+        const auto &format=resource.format;
+        if(urls.isEmpty()||resource.preview){
+            const auto lower=lowerOnlineQuality(quality);
+            if(resource.tryLower&&!lower.isEmpty()){resolveDownloadAtQuality(row,lower);return;}
+            const auto error=resource.preview?QStringLiteral("QQ 音乐只返回了试听片段"):resource.error;
+            if(!row.contains("_downloadTask"))setStatus(error);
+            emit downloadFailed(row,error);return;
+        }
+        auto resolved=row;
+        resolved["provider"]="qq";resolved["key"]="qqmusic:"+row.value("mid").toString();
+        QVariantList backups;
+        for(const auto &url:urls.mid(1))backups.append(url);
+        resolved["_downloadBackups"]=backups;
+        resolved["_downloadCheckDuration"]=true;
+        resolved["_downloadLossless"]=format=="flac";
+        resolved["_downloadQuality"]=quality;
+        const auto url=urls.first();
+        const auto suffix=QFileInfo(url.path()).suffix().toLower();
+        const bool privateSuffix=suffix.startsWith("qmc")||suffix.startsWith("mgg")||suffix.startsWith("mflac")
+            ||suffix=="mmp4"||suffix=="tkm";
+        emit downloadReady(resolved,url,privateSuffix?suffix:format);
     });
 }
 void QqMusicBridge::requestSource(qint64 id){
-    if(id<TrackBase||id>=TrackBase+OnlineMusicBridge::TrackBase)return;auto row=m_catalog.value(id-TrackBase);if(row.isEmpty())row=m_facade->track(id).onlineMetadata.toVariantMap();if(row.isEmpty())return;activate();
-    const auto revision=++m_playRevision;const auto mid=row.value("mid").toString(),media=row.value("mediaMid").toString();
-    const auto guid=QString::number(QRandomGenerator::global()->generate());
-    const auto file=m_quality=="hires"?QString("RS01"):m_quality=="lossless"?QString("F000"):m_quality=="exhigh"?QString("M800"):QString("M500");const auto extension=m_quality=="hires"||m_quality=="lossless"?".flac":".mp3";
+    if(id<TrackBase||id>=TrackBase+OnlineMusicBridge::TrackBase)return;
+    auto row=m_catalog.value(id-TrackBase);
+    if(row.isEmpty())row=m_facade->track(id).onlineMetadata.toVariantMap();
+    activate();
+    const auto revision=++m_playRevision;
     setStatus("正在获取 QQ 音乐播放地址…");
-    cgi("music.vkey.GetVkey","UrlGetVkey",{{"guid",guid},{"uin",userId().isEmpty()?"0":userId()},{"filename",QJsonArray{file+(media.isEmpty()?mid+mid:media)+extension}},
-        {"songmid",QJsonArray{mid}},{"songtype",QJsonArray{row.value("songType").toInt()}},{"ctx",0},{"loginflag",1},{"platform","20"},{"xcdn",1}},[this,id,revision,guid](const QJsonObject &result){
+    requestPlaybackQuality(id,revision,row,m_quality);
+}
+void QqMusicBridge::requestPlaybackQuality(qint64 id,quint64 revision,const QVariantMap &row,const QString &quality,
+                                           const QList<QUrl> &preview){
+    requestQualityResource(row,quality,[this,id,revision,row,quality,preview](const QualityResource &resource){
         if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=id)return;
-        const auto data=result.value("data").toObject();const auto entries=data.value("midurlinfo").toArray();const auto entry=entries.isEmpty()?QJsonObject():entries.first().toObject();const auto path=entry.value("purl").toString();
-        trace(QString("playback code=%1 result=%2 urlPresent=%3").arg(result.value("code").toInt()).arg(entry.value("result").toInt()).arg(!path.isEmpty()));
-        if(result.value("code").toInt()!=0||path.isEmpty()){
-            const auto message=!m_loggedIn?QString("请先登录 QQ 音乐账号，再播放这首歌"):QString("当前 QQ 音乐账号或所选音质暂无播放权限，可切换音质或检查会员状态");setStatus(message);m_facade->failOnlineSource(id,message);return;
+        const auto lower=lowerOnlineQuality(quality);
+        const auto available=preview.isEmpty()&&resource.preview?resource.urls:preview;
+        if(resource.urls.isEmpty()||resource.preview){
+            if(resource.tryLower&&!lower.isEmpty()){requestPlaybackQuality(id,revision,row,lower,available);return;}
+            if(!available.isEmpty()||resource.tryLower){requestPreview(id,revision,row,available);return;}
+            setStatus(resource.error);m_facade->failOnlineSource(id,resource.error,resource.temporary,true);return;
         }
-        auto start=[this,id,revision,path](const QJsonArray &servers){
-            if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=id)return;
-            QUrl url(path);if(url.isRelative()){if(servers.isEmpty()){setStatus("QQ 音乐未返回播放服务器，请稍后重试");m_facade->failOnlineSource(id,m_status);return;}url=QUrl(servers.first().toString()).resolved(url);}
-            if(url.scheme()!="https"&&url.scheme()!="http"){setStatus("QQ 音乐播放地址无效，请稍后重试");m_facade->failOnlineSource(id,m_status);return;}
-            setStatus("正在播放 · QQ 音乐");m_facade->setOnlineSource(id,url);loadExtras(id);
-        };
-        const auto servers=data.value("sip").toArray();
-        if(QUrl(path).isRelative()&&servers.isEmpty()){
-            cgi("CDN.SrfCdnDispatchServer","GetCdnDispatch",{{"guid",guid},{"uid","0"},{"use_new_domain",1},{"use_ipv6",1}},[start=std::move(start)](const QJsonObject &dispatch){start(dispatch.value("data").toObject().value("sip").toArray());});
-        }else start(servers);
+        m_facade->setOnlineQualityFallback(id,[this,id,revision,row,lower,available]{
+            if(lower.isEmpty())requestPreview(id,revision,row,available);
+            else requestPlaybackQuality(id,revision,row,lower,available);
+        });
+        m_facade->setOnlinePreview(id,std::nullopt);
+        setStatus("正在播放 · QQ 音乐");
+        m_facade->setOnlineSource(id,resource.urls.first(),{},resource.urls.mid(1));
     });
 }
-void QqMusicBridge::loadExtras(qint64 id){
-    auto row=m_catalog.value(id-TrackBase);if(row.isEmpty())row=m_facade->track(id).onlineMetadata.toVariantMap();const auto mid=row.value("mid").toString();
-    cgi("music.musichallSong.PlayLyricInfo","GetPlayLyricInfo",{{"songID",id-TrackBase},{"songMID",mid},{"qrc",0},{"trans",0},{"roma",0},{"crypt",0},{"lrc",1},{"type",0}},[this,id](const QJsonObject &result){
-        if(result.value("code").toInt()!=0)return;const auto data=result.value("data").toObject();m_lyrics->setOnlineLyrics(id,(decodeLyric(data.value("lyric").toString())+"\n"+decodeLyric(data.value("trans").toString())).toUtf8());
+void QqMusicBridge::requestPreview(qint64 id,quint64 revision,const QVariantMap &row,const QList<QUrl> &urls){
+    if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=id)return;
+    if(urls.isEmpty()){
+        requestQualityResource(row,"standard",[this,id,revision,row](const QualityResource &resource){
+            if(revision!=m_playRevision||!m_facade->onlineActive()||m_facade->current().id!=id)return;
+            if(!resource.urls.isEmpty()){requestPreview(id,revision,row,resource.urls);return;}
+            setStatus(resource.error);m_facade->failOnlineSource(id,resource.error,resource.temporary,true);
+        },true);
+        return;
+    }
+    m_facade->setOnlineQualityFallback(id,{});
+    m_facade->setOnlinePreview(id,OnlinePreview{row.value("tryStartMs").toLongLong(),0});
+    setStatus("正在试听 · QQ 音乐");
+    m_facade->setOnlineSource(id,urls.first(),{},urls.mid(1));
+}
+void QqMusicBridge::requestLyrics(qint64 id){
+    if(id<TrackBase||id>=TrackBase+OnlineMusicBridge::TrackBase||!m_facade->current().hash.startsWith("qqmusic:"))return;
+    const auto request=m_lyrics->beginOnlineLyrics(id);
+    if(!request)return;
+    activate();
+    const auto track=m_facade->current();
+    const auto mid=track.onlineMetadata.value("mid").toString(track.hash.sliced(8));
+    cgi("music.musichallSong.PlayLyricInfo","GetPlayLyricInfo",{{"songID",id-TrackBase},{"songMID",mid},{"qrc",0},{"trans",0},{"roma",0},{"crypt",0},{"lrc",1},{"type",0}},[this,id,request](const QJsonObject &result){
+        const auto data=result.value("data").toObject();
+        const auto original=decodeLyric(data.value("lyric").toString());
+        const auto translation=decodeLyric(data.value("trans").toString());
+        m_lyrics->finishOnlineLyrics(id,request,(original+"\n"+translation).toUtf8(),result.value("code").toInt()==0);
     });
 }
 void QqMusicBridge::toggleFavorite(qint64 id){

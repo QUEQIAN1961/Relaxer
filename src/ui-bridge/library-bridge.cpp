@@ -25,7 +25,10 @@ Track trackFromDiscovery(const QString &provider,const QVariantMap &row,const QV
     if(remoteId.isEmpty()||key.isEmpty()||key.size()>256)return {};
     Track track;
     track.hash=(provider=="qq"?QString("qqmusic"):provider)+":"+key;
-    if(provider=="qq"||provider=="netease"){
+    if(provider=="netease"&&remoteId.contains(':')){
+        track.id=neteaseVideoTrackId(remoteId);
+        if(!track.id)return {};
+    }else if(provider=="qq"||provider=="netease"){
         bool ok=false;
         const auto id=remoteId.toLongLong(&ok);
         if(!ok||id<=0||id>=OnlineMusicBridge::TrackBase)return {};
@@ -120,7 +123,7 @@ void LibraryBridge::restoreSorting() {
     m_restoringSort=false;
 }
 void LibraryBridge::saveSorting() {
-    if (!m_library || m_restoringSort) return;
+    if (!m_library || m_restoringSort || m_source->playlist() <= -2) return;
     auto states=m_library->setting("qml.playlistSorting").toObject();
     const QJsonObject state{{"key",m_view->sortKey()},{"descending",m_view->descending()}};
     if (states.value(playlistId()).toObject()==state) return;
@@ -140,7 +143,7 @@ QString LibraryBridge::playlistName() const {
     if (m_source->playlist() == 0) return "本地音乐";
     if (m_source->playlist() == -1) return "我喜欢";
     if (m_source->playlist() == -2) return "最近播放";
-    if (m_source->playlist() == -3) return "最长播放";
+    if (m_source->playlist() == -3) return "最多播放";
     if (m_library) for (const auto &list : m_library->playlists()) if (list.id == m_source->playlist()){const auto remark=!list.provider.isEmpty()?m_library->setting("qml.cloudPlaylistRemarks").toObject().value(QString::number(list.id)).toString():QString();return remark.isEmpty()?list.name:remark;}
     return "歌单";
 }
@@ -210,13 +213,18 @@ void LibraryBridge::setCloudSongs(const QString &provider,const QVariantMap &pla
     const auto name=playlist.value("name").toString(),cover=playlist.value("cover").toString();const auto count=playlist.value("count").toInt();
     if(!name.isEmpty()&&(name!=cloud.value("name").toString()||cover!=cloud.value("cover").toString()||count!=cloud.value("count").toInt()))m_library->pinCloudPlaylist(provider,cloud.value("id").toString(),name,cover,count);
 }
-void LibraryBridge::play(const QString &id) {
+void LibraryBridge::play(const QString &id,bool keepPlaying) {
     if (!m_facade || m_facade->isShutdown()) return;
     const auto ids = m_view->ids(); const auto track = id.toLongLong();
     if (!ids.contains(track)) { result(false, "歌曲不在当前列表中"); return; }
     const auto cloud=cloudPlaylist(playlistId());if(!cloud.isEmpty()){const auto base=cloud.value("provider").toString()=="qq"?QqMusicBridge::TrackBase:OnlineMusicBridge::TrackBase;const auto provider=cloud.value("provider").toString();
-        const auto remoteId=[&](qint64 value){return provider=="kugou"||provider=="qishui"||provider=="bilibili"?m_source->data(m_source->index(m_source->rowForId(value)),TrackListModel::File).toString():QString::number(value-base);};
-        QStringList remote;for(auto id:ids)remote.append(remoteId(id));result(true);emit cloudPlayRequested(provider,remote,remoteId(track));return;}
+        const auto remoteId=[&](qint64 value){
+            const auto item=m_source->trackAt(m_source->rowForId(value));
+            if(isNeteaseVideoTrack(item))return item.hash.mid(8);
+            if(provider=="kugou"||provider=="qishui"||provider=="bilibili")return item.file;
+            return QString::number(value-base);
+        };
+        QStringList remote;for(auto id:ids)remote.append(remoteId(id));result(true);emit cloudPlayRequested(provider,remote,remoteId(track),keepPlaying);return;}
     const QVariantMap origin{{"provider","local"},{"localKey",playlistId()}};
     if(m_source->hasOnlineEntries()){
         QVector<Track> entries;
@@ -226,9 +234,9 @@ void LibraryBridge::play(const QString &id) {
             if(isOnlineTrack(item)){setCustomPlaylistOrigin(item,playlistId());mixed=true;}
             if(item.id)entries.append(std::move(item));
         }
-        if(mixed){result(true);m_facade->playMixedPlaylist(entries,track,origin);return;}
+        if(mixed){result(true);m_facade->playMixedPlaylist(entries,track,origin,keepPlaying);return;}
     }
-    result(true);m_facade->play(ids,track,origin);
+    result(true);m_facade->play(ids,track,origin,keepPlaying);
     m_facade->rememberQueueOrigin(ids,origin);
 }
 bool LibraryBridge::enqueueNext(const QStringList &keys){
@@ -299,7 +307,7 @@ QVariantMap LibraryBridge::trackDetails(const QString &id) const {
             {"cover", track.cover.isEmpty() ? QUrl{} : QUrl::fromLocalFile(m_library->absolute(track.cover))}};
 }
 void LibraryBridge::refreshStatistics() {
-    if (m_facade) m_source->refreshStatistics(m_facade->current().id);
+    if (m_facade) m_source->refreshStatistics(m_facade->current());
     const QVariantMap next{{"trackCount", m_library ? m_library->trackCount() : 0},
                            {"totalPlays", m_library ? m_library->totalPlays() : 0},
                            {"totalHeard", m_library ? m_library->totalHeard() : 0}};
@@ -481,6 +489,12 @@ QVector<Track> LibraryBridge::selectedPlaylistEntries(const QStringList &keys) c
     }
     return entries;
 }
+QVariantMap LibraryBridge::neteaseVideoEntry(const QString &key) const {
+    const auto track=m_source->trackAt(m_source->rowForId(key.toLongLong()));
+    if(!isNeteaseVideoTrack(track))return {};
+    return {{"id",track.hash.mid(8)},{"provider","netease"},{"video",true},{"title",track.title},
+        {"artist",track.artist},{"album",track.album},{"duration",track.duration},{"cover",track.cover}};
+}
 QString LibraryBridge::trackSourceLabel(const QString &key) const {
     const auto track=m_source->trackAt(m_source->rowForId(key.toLongLong()));
     if(track.hash.startsWith("netease:"))return "网易云";
@@ -509,7 +523,11 @@ bool LibraryBridge::removeTracks(const QStringList &tracks, bool managed) {
     const auto ids = checkedIds(tracks);
     if (ids.isEmpty() || !m_facade || m_facade->isShutdown()) return result(false, "请选择有效歌曲");
     m_facade->forget(ids);
-    return result(managed ? m_library->removeManaged(ids) : m_library->remove(ids));
+    const bool removed=managed ? m_library->removeManaged(ids) : m_library->remove(ids);
+    const auto warning=removed&&managed?m_library->lastError():QString{};
+    const bool ok=result(removed);
+    if(!warning.isEmpty())emit operationFailed(warning);
+    return ok;
 }
 bool LibraryBridge::moveTracksInPlaylist(const QStringList &tracks, int direction) {
     if (!m_library || m_source->playlist() <= 0 || !m_view->filterText().isEmpty() ||

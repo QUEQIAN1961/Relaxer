@@ -3,10 +3,14 @@
 #include <QJsonArray>
 #include <QBuffer>
 #include <QImageReader>
+#include <QPainter>
+#include <QProcess>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include "online-track-matcher.h"
 #include "ncm-restore.h"
+#include "importer.h"
+#include "ui-bridge/private-audio.h"
 #include "ui-bridge/online-recommendation.h"
 using namespace c4c5_fixture;
 static bool chooseOnlineSource(QQuickWindow *window,int index){auto *page=visual(window->contentItem(),"discoverPage");return page&&QMetaObject::invokeMethod(page,"chooseSource",Q_ARG(QVariant,index));}
@@ -54,7 +58,7 @@ private slots:
         }
     }
     void downloadsUseTheDefaultFolderWithoutChoosingAFile(){
-        Fixture f;QVERIFY(f.ok);auto *downloads=f.shell->onlineDownloadBridge();QCOMPARE(downloads->downloadDirectory(),QDir(f.library.root()).filePath("Downloads"));
+        Fixture f;QVERIFY(f.ok);QVERIFY(f.shell->settingsBridge()->setPreference("automaticDownloadImport",false));auto *downloads=f.shell->onlineDownloadBridge();QCOMPARE(downloads->downloadDirectory(),QDir(f.library.root()).filePath("Downloads"));
         QObject::disconnect(downloads,&OnlineDownloadBridge::resolveRequested,nullptr,nullptr);TranslationHttpMock server;QVERIFY(server.listen());QSignalSpy completed(downloads,&OnlineDownloadBridge::downloaded);
         connect(downloads,&OnlineDownloadBridge::resolveRequested,downloads,[&](const QVariantMap &song,const QString &){downloads->chooseDestination(song,server.baseUrl().resolved(QUrl("/audio")),"flac");});
         const QByteArray flac("fLaCfixture"),mp3("ID3fixture");server.enqueue(flac);QVariantMap first{{"id","8101"},{"title","Default FLAC"},{"artist","Fixture"}};downloads->enqueue("netease",first,"hires");QVERIFY(downloads->busy());QTRY_COMPARE(completed.count(),1);
@@ -63,16 +67,113 @@ private slots:
         const auto count=downloads->rowCount();downloads->enqueue("netease",first,"hires");QCOMPARE(downloads->rowCount(),count);QCOMPARE(server.requestCount(),2);
         auto *w=f.shell->window();w->showNormal();QVERIFY(f.shell->appBridge()->navigate(3));const auto folder=qEnvironmentVariable("RELAXER_HEADER_SCREENSHOTS");if(!folder.isEmpty())QDir().mkpath(folder);
         for(const auto size:{QSize(1240,790),QSize(414,790)}){
-            w->resize(size);QTest::qWait(400);auto *root=w->contentItem();auto *path=visual(root,"downloadDirectoryText"),*open=visual(root,"openDownloadDirectory"),*local=visual(root,"openDataRoot");QVERIFY(path&&open&&local);QCOMPARE(path->property("text").toString(),downloads->downloadDirectory());QCOMPARE(open->property("text").toString(),QString("打开默认下载目录"));const auto p=path->mapRectToScene(path->boundingRect()),b=open->mapRectToScene(open->boundingRect()),l=local->mapRectToScene(local->boundingRect());QVERIFY(qAbs(p.center().y()-b.center().y())<1);QVERIFY(qAbs(b.right()-l.right())<1);QVERIFY(b.top()>l.bottom());QVERIFY(p.width()>0);QVERIFY(p.right()<b.left());if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath(size.width()>500?"default-download-directory-wide.png":"default-download-directory-narrow.png"));
+            w->resize(size);QTest::qWait(400);auto *root=w->contentItem();auto *path=visual(root,"downloadDirectoryText"),*open=visual(root,"openDownloadDirectory"),*local=visual(root,"openDataRoot");
+            auto *change=visual(root,"changeDownloadDirectory"),*changeLocal=visual(root,"changeMusicDirectory");
+            QVERIFY(path&&open&&local&&change&&changeLocal);
+            QCOMPARE(path->property("text").toString(),downloads->downloadDirectory());
+            QCOMPARE(open->property("text").toString(),QString("打开"));
+            QCOMPARE(local->property("text").toString(),QString("打开"));
+            QCOMPARE(change->property("text").toString(),QString("更改"));
+            QCOMPARE(changeLocal->property("text").toString(),QString("更改"));
+            const auto p=path->mapRectToScene(path->boundingRect()),b=open->mapRectToScene(open->boundingRect()),l=local->mapRectToScene(local->boundingRect());
+            const auto c=change->mapRectToScene(change->boundingRect()),lc=changeLocal->mapRectToScene(changeLocal->boundingRect());
+            QVERIFY(b.right()<c.left()&&l.right()<lc.left());
+            QCOMPARE(b.center().y(),c.center().y());
+            QCOMPARE(l.center().y(),lc.center().y());
+            if(path->parentItem()->width()>=420){
+                QVERIFY(qAbs(p.center().y()-b.center().y())<1);
+                QVERIFY(p.right()<b.left());
+            }else QVERIFY(p.bottom()<=b.top()+1);
+            QVERIFY(qAbs(b.right()-l.right())<1);
+            QVERIFY(b.top()>l.bottom());QVERIFY(p.width()>0);
+            if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath(size.width()>500?"default-download-directory-wide.png":"default-download-directory-narrow.png"));
         }
+        const auto custom=f.dir.filePath("custom-downloads");
+        QVERIFY(QDir().mkpath(custom));
+        QVERIFY(downloads->setDownloadDirectory(QUrl::fromLocalFile(custom)));
+        QCOMPARE(downloads->downloadDirectory(),custom);
+        auto *change=visual(w->contentItem(),"changeDownloadDirectory");
+        auto *directoryText=visual(w->contentItem(),"downloadDirectoryText");
+        QVERIFY(change&&directoryText);
+        QVERIFY(change->isEnabled());
+        QVERIFY(f.shell->settingsBridge()->setPreference("automaticDownloadImport",true));
+        QTRY_VERIFY(!change->isEnabled());
+        QTRY_COMPARE(directoryText->property("text").toString(),downloads->musicDirectory());
+        const auto customMusic=f.dir.filePath("custom-music");
+        QVERIFY(QDir().mkpath(customMusic));
+        QVERIFY(downloads->setMusicDirectory(QUrl::fromLocalFile(customMusic)));
+        QTRY_COMPARE(directoryText->property("text").toString(),customMusic);
+        QTRY_COMPARE(visual(w->contentItem(),"dataRootText")->property("text").toString(),customMusic);
+        QVERIFY(!downloads->setDownloadDirectory(QUrl::fromLocalFile(f.dir.path())));
+        QVERIFY(f.shell->settingsBridge()->setPreference("automaticDownloadImport",false));
+        QTRY_VERIFY(change->isEnabled());
+        QCOMPARE(downloads->downloadDirectory(),custom);
+        QTRY_COMPARE(directoryText->property("text").toString(),custom);
         QVERIFY(f.shell->appBridge()->navigate(4));
         for(const auto size:{QSize(1240,790),QSize(414,540)}){
             w->resize(size);QTest::qWait(400);auto *root=w->contentItem();auto *heading=visual(root,"discoverHeading"),*download=visual(root,"onlineDownloadsButton"),*account=visual(root,"onlineAccountButton");QVERIFY(heading&&download&&account);const auto h=heading->mapRectToScene(heading->boundingRect()),d=download->mapRectToScene(download->boundingRect()),a=account->mapRectToScene(account->boundingRect());QVERIFY(qAbs(h.center().y()-d.center().y())<1);QVERIFY(h.right()<d.left());QVERIFY(a.right()<=w->width());if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath(size.width()>500?"discovery-header-wide.png":"discovery-header-narrow.png"));
         }
         QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
     }
+    void localTrackMenuDeletesOnlyTheManagedFile(){
+        Fixture f;QVERIFY(f.ok);
+        auto *downloads=f.shell->onlineDownloadBridge();
+        const auto defaultMusic=downloads->musicDirectory();
+        const auto custom=f.dir.filePath("managed music");
+        const auto original=f.dir.filePath("original.wav");
+        QVERIFY(QDir().mkpath(custom));
+        QVERIFY(wave(original));
+        QVERIFY(downloads->setMusicDirectory(QUrl::fromLocalFile(custom)));
+        const auto initialCount=f.library.trackCount();
+        QVERIFY(f.shell->importBridge()->start({QUrl::fromLocalFile(original)}));
+        QTRY_COMPARE_WITH_TIMEOUT(f.shell->libraryModel()->count(),initialCount+1,10000);
+        const auto tracks=f.library.tracks();
+        const auto imported=std::find_if(tracks.cbegin(),tracks.cend(),[](const Track &t){return t.title=="original";});
+        QVERIFY(imported!=tracks.cend());
+        const auto stored=f.library.absolute(imported->file);
+        QCOMPARE(QFileInfo(stored).absolutePath(),custom);
+        QVERIFY(QFileInfo::exists(stored));
+        QVERIFY(downloads->setMusicDirectory(QUrl::fromLocalFile(defaultMusic)));
+        QCOMPARE(f.library.absolute(f.library.track(imported->id).file),stored);
+
+        auto *window=f.shell->window();
+        window->showNormal();
+        window->resize(1240,790);
+        QVERIFY(f.shell->appBridge()->navigate(0));
+        const auto titleName="trackTitle-"+QString::number(imported->id);
+        QTRY_VERIFY(visual(window->contentItem(),titleName));
+        auto *title=visual(window->contentItem(),titleName);
+        const auto position=title->mapToScene(title->boundingRect().center()).toPoint();
+        auto *confirm=window->findChild<QObject *>("trackRemoveAndDeleteConfirmation");
+        auto *menu=window->findChild<QObject *>("trackContextMenu");
+        QVERIFY(confirm&&menu);
+        for(bool accept:{false,true}){
+            QTest::mouseClick(window,Qt::RightButton,Qt::NoModifier,position);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            QTRY_VERIFY(visual(window->contentItem(),"trackRemoveAndDeleteFile"));
+            auto *entry=visual(window->contentItem(),"trackRemoveAndDeleteFile");
+            QVERIFY(entry->isVisible());
+            QVERIFY(entry->property("destructive").toBool());
+            QCOMPARE(entry->property("text").toString(),QString("移出并删除文件"));
+            const auto clickPosition=entry->mapToScene(entry->boundingRect().center()).toPoint();
+            QVERIFY(QRect(QPoint(),window->size()).contains(clickPosition));
+            QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,clickPosition);
+            QTRY_VERIFY(confirm->property("opened").toBool());
+            QVERIFY(QFileInfo::exists(stored));
+            QVERIFY(QMetaObject::invokeMethod(confirm,accept?"accept":"reject"));
+            QTRY_VERIFY(!confirm->property("visible").toBool());
+        }
+        QTRY_COMPARE(f.library.trackCount(),initialCount);
+        QTRY_COMPARE(f.shell->libraryModel()->count(),initialCount);
+        QVERIFY(!QFileInfo::exists(stored));
+        QVERIFY(QFileInfo::exists(original));
+    }
     void downloadQueueIsSerialReportsBytesAndKeepsNewestFirst(){
-        Fixture f;QVERIFY(f.ok);auto *downloads=f.shell->onlineDownloadBridge();
+        Fixture f;
+        QVERIFY(f.ok);
+        QVERIFY(f.shell->settingsBridge()->setPreference("automaticDownloadImport", false));
+        QVERIFY(f.shell->settingsBridge()->setPreference("reduceMotion", true));
+        auto *downloads = f.shell->onlineDownloadBridge();
         QObject::disconnect(downloads,&OnlineDownloadBridge::resolveRequested,nullptr,nullptr);
         QTcpServer server;QVERIFY(server.listen(QHostAddress::LocalHost));QList<QPointer<QTcpSocket>> held;int requests=0;
         connect(&server,&QTcpServer::newConnection,&server,[&]{while(server.hasPendingConnections()){
@@ -87,9 +188,34 @@ private slots:
         QCOMPARE(downloads->rowCount(),3);QCOMPARE(downloads->data(downloads->index(0),Qt::UserRole+1).toString(),QString("Queue cancelled"));QCOMPARE(resolved.count(),1);QVERIFY(!downloads->enqueueTo(first,f.dir.filePath("duplicate.mp3"),"hires"));
         downloads->cancelTask(downloads->task("netease",third).value("taskId").toInt());QCOMPARE(downloads->task("netease",third).value("state").toString(),QString("cancelled"));
         QTRY_COMPARE(downloads->task("netease",first).value("received").toLongLong(),qint64(10500000));QCOMPARE(downloads->task("netease",first).value("total").toLongLong(),qint64(12000000));QCOMPARE(requests,1);QCOMPARE(resets.count(),0);
-        auto *w=f.shell->window();w->showNormal();w->resize(1240,790);QVERIFY(f.shell->appBridge()->navigate(4));QTest::qWait(400);auto *button=visual(w->contentItem(),"onlineDownloadsButton");QVERIFY(button);QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,button->mapToScene(button->boundingRect().center()).toPoint());
-        auto *popup=w->findChild<QObject *>("onlineDownloadList");QVERIFY(popup);QTRY_VERIFY(popup->property("opened").toBool());QTest::qWait(200);auto *bytes=visual(w->contentItem(),"downloadBytes-1");QVERIFY(bytes);QCOMPARE(bytes->property("text").toString(),QString("10.5MB/12MB"));
-        const auto folder=qEnvironmentVariable("RELAXER_DOWNLOAD_UI_SCREENSHOTS");if(!folder.isEmpty()){QDir().mkpath(folder);w->grabWindow().save(QDir(folder).filePath("download-queue-wide.png"));w->resize(414,540);QTest::qWait(350);w->grabWindow().save(QDir(folder).filePath("download-queue-narrow.png"));}
+        auto *w = f.shell->window();
+        w->showNormal();
+        w->resize(1240, 790);
+        QVERIFY(QTest::qWaitForWindowExposed(w));
+        QVERIFY(f.shell->appBridge()->navigate(4));
+        QTRY_VERIFY(visual(w->contentItem(), "onlineDownloadsButton"));
+        auto *button = visual(w->contentItem(), "onlineDownloadsButton");
+        QTRY_VERIFY(button->isVisible() && !button->boundingRect().isEmpty());
+        QTest::mouseClick(w, Qt::LeftButton, Qt::NoModifier, button->mapToScene(button->boundingRect().center()).toPoint());
+        auto *popup=w->findChild<QObject *>("onlineDownloadList");QVERIFY(popup);QTRY_VERIFY(popup->property("opened").toBool());
+        auto *content = popup->property("contentItem").value<QQuickItem *>();
+        QVERIFY(content);
+        auto *list = visual(content, "onlineDownloadTasks");
+        QVERIFY(list);
+        const auto progressName = "downloadBytes-" + downloads->task("netease", first).value("taskId").toString();
+        const auto progressShown = [&] {
+            auto *bytes = visual(list, progressName);
+            if (!bytes || !bytes->isVisible() || bytes->width() < bytes->implicitWidth()) return false;
+            const auto bounds = bytes->mapRectToItem(list, bytes->boundingRect());
+            return list->boundingRect().contains(bounds) && bytes->property("text").toString() == "10.5MB/12MB";
+        };
+        const auto folder=qEnvironmentVariable("RELAXER_DOWNLOAD_UI_SCREENSHOTS");
+        if(!folder.isEmpty())QDir().mkpath(folder);
+        for (const auto width : {1240, 414, 1240}) {
+            w->resize(width, 790);
+            QVERIFY(QTest::qWaitFor([&] { w->grabWindow(); return progressShown(); }, 3000));
+            if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath(QString("download-queue-%1.png").arg(width)));
+        }
         QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,button->mapToScene(button->boundingRect().center()).toPoint());QTRY_VERIFY(!popup->property("visible").toBool());
         QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,button->mapToScene(button->boundingRect().center()).toPoint());QTRY_VERIFY(popup->property("opened").toBool());
         auto *heading=visual(w->contentItem(),"discoverHeading");QVERIFY(heading);QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,heading->mapToScene(heading->boundingRect().center()).toPoint());QTRY_VERIFY(!popup->property("visible").toBool());held.first()->write(QByteArray(1500000,'b'));held.first()->disconnectFromHost();QTRY_COMPARE(finished.count(),1);QTRY_COMPARE(requests,2);QCOMPARE(resolved.count(),2);QVERIFY(downloads->isDownloaded("netease",first));
@@ -102,19 +228,74 @@ private slots:
         QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
     }
     void downloadToolbarRemainsVisibleBeforeAndAfterItsArrowAnimation(){
-        Fixture f;QVERIFY(f.ok);auto *w=f.shell->window();w->showNormal();w->resize(1000,650);QVERIFY(f.shell->appBridge()->navigate(4));QTest::qWait(400);
-        auto *button=visual(w->contentItem(),"onlineDownloadsButton");QVERIFY(button);auto *glyph=button->property("contentItem").value<QQuickItem *>();QVERIFY(glyph);
-        const auto check=[&](const QString &name){
-            const auto frame=w->grabWindow();const auto rect=glyph->mapRectToScene(glyph->boundingRect());const double sx=double(frame.width())/w->width(),sy=double(frame.height())/w->height();const auto crop=frame.copy(QRectF(rect.x()*sx,rect.y()*sy,rect.width()*sx,rect.height()*sy).toAlignedRect());
-            int ink=0;for(int y=0;y<crop.height();++y)for(int x=0;x<crop.width();++x)if(crop.pixelColor(x,y).lightness()<120)++ink;
-            const auto folder=qEnvironmentVariable("RELAXER_DOWNLOAD_UI_SCREENSHOTS");if(!folder.isEmpty()){QDir().mkpath(folder);crop.save(QDir(folder).filePath(name+".png"));}
-            qInfo()<<name<<"visible icon pixels"<<ink;return ink>12;
+        Fixture f;
+        QVERIFY(f.ok);
+        QVERIFY(f.shell->settingsBridge()->setPreference("theme", 1));
+        auto *w = f.shell->window();
+        w->showNormal();
+        QVERIFY(QTest::qWaitForWindowExposed(w));
+        QVERIFY(f.shell->appBridge()->navigate(4));
+        auto *root = w->contentItem();
+        QTRY_VERIFY(visual(root, "onlineDownloadsButton"));
+        auto *button = visual(root, "onlineDownloadsButton");
+        auto *refresh = visual(root, "onlineRefresh");
+        auto *search = visual(root, "onlineSearchButton");
+        auto *glyph = button->property("contentItem").value<QQuickItem *>();
+        QVERIFY(glyph && refresh && search);
+        const auto check = [&](const QString &name) {
+            const auto frame = w->grabWindow();
+            QVERIFY(!frame.isNull());
+            const auto centerY = [](QQuickItem *item) {
+                return item->mapToScene(item->boundingRect().center()).y();
+            };
+            QVERIFY(qAbs(centerY(button) - centerY(refresh)) < 1);
+            QVERIFY(qAbs(centerY(button) - centerY(search)) < 1);
+            const qreal side = qMin(glyph->width(), glyph->height());
+            const auto rect = glyph->mapRectToScene(QRectF(
+                (glyph->width() - side) / 2, (glyph->height() - side) / 2, side, side));
+            const double sx = double(frame.width()) / w->width();
+            const double sy = double(frame.height()) / w->height();
+            const auto crop = frame.copy(QRectF(rect.x() * sx, rect.y() * sy,
+                rect.width() * sx, rect.height() * sy).toAlignedRect());
+            int shaft = 0;
+            int tray = 0;
+            for (int y = 0; y < crop.height(); ++y) {
+                for (int x = 0; x < crop.width(); ++x) {
+                    if (crop.pixelColor(x, y).lightness() < 150) continue;
+                    shaft += y < crop.height() * .32 && qAbs(x - crop.width() / 2.) < crop.width() * .15;
+                    tray += y > crop.height() * .73;
+                }
+            }
+            const auto folder = qEnvironmentVariable("RELAXER_DOWNLOAD_UI_SCREENSHOTS");
+            if (!folder.isEmpty()) {
+                QDir().mkpath(folder);
+                crop.save(QDir(folder).filePath(name + ".png"));
+            }
+            qInfo() << name << "arrow shaft pixels" << shaft << "bottom tray pixels" << tray;
+            QVERIFY(shaft > 2);
+            QVERIFY(tray > 4);
         };
-        QVERIFY(check("toolbar-idle"));QVERIFY(QMetaObject::invokeMethod(glyph,"added"));QTRY_VERIFY(!glyph->property("animating").toBool());QTest::qWait(100);QVERIFY(check("toolbar-after-arrow"));
-        w->hide();w->show();QTest::qWait(200);QVERIFY(check("toolbar-after-show"));QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
+        for (const int width : {1000, 414}) {
+            w->resize(width, 650);
+            QTest::qWait(400);
+            check(QString("toolbar-idle-%1").arg(width));
+            QVERIFY(QMetaObject::invokeMethod(glyph, "added"));
+            QVERIFY(glyph->property("animating").toBool());
+            QVERIFY(QTest::qWaitFor([&] {
+                w->grabWindow();
+                return !glyph->property("animating").toBool();
+            }));
+            check(QString("toolbar-after-arrow-%1").arg(width));
+        }
+        w->hide();
+        w->show();
+        QTest::qWait(200);
+        check("toolbar-after-show");
+        QVERIFY2(f.shell->warnings().isEmpty(), qPrintable(f.shell->warnings().join('\n')));
     }
     void downloadGlyphMorphsAndCatalogStatusOmitsPlaybackNoise(){
         Fixture f;QVERIFY(f.ok);auto *w=f.shell->window();w->showNormal();w->resize(840,650);
+        QVERIFY(QTest::qWaitForWindowExposed(w));
         QQmlComponent component(qmlEngine(w),QUrl("qrc:/qml/components/DownloadGlyph.qml"));QVERIFY2(component.isReady(),qPrintable(component.errorString()));std::unique_ptr<QObject> object(component.create(qmlContext(w)));auto *glyph=qobject_cast<QQuickItem *>(object.get());QVERIFY(glyph);glyph->setParentItem(w->contentItem());glyph->setPosition({400,240});glyph->setSize({48,48});QTest::qWait(50);
         QCOMPARE(glyph->property("circleAmount").toReal(),0.);QVERIFY(QMetaObject::invokeMethod(glyph,"added"));QTRY_VERIFY(glyph->property("arrowOffset").toReal()>0);QTRY_VERIFY(glyph->property("arrowOffset").toReal()<0);QTRY_VERIFY(!glyph->property("animating").toBool());QCOMPARE(glyph->property("arrowOffset").toReal(),0.);
         const auto folder=qEnvironmentVariable("RELAXER_DOWNLOAD_UI_SCREENSHOTS");if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath("icon-download.png"));
@@ -140,7 +321,17 @@ QtObject {
         QQmlComponent pageComponent(qmlEngine(w),QUrl("qrc:/qml/pages/DiscoverPage.qml"));std::unique_ptr<QObject> pageObject(pageComponent.createWithInitialProperties({{"parent",QVariant::fromValue(pageHost)}},&context));auto *page=qobject_cast<QQuickItem *>(pageObject.get());QVERIFY2(page,qPrintable(pageComponent.errorString()));page->setParentItem(pageHost);page->setPosition(localPage->mapToItem(pageHost,QPointF()));
         QVERIFY(QMetaObject::invokeMethod(page,"showPage",Q_ARG(QVariant,"playlist"),Q_ARG(QVariant,"123"),Q_ARG(QVariant,false)));
         for(const auto size:{QSize(840,650),QSize(414,540)}){
-            page->setSize(size-QSize(36,60));QTest::qWait(80);auto *songs=visual(page,"onlineSongs"),*spinner=visual(page,"onlineCatalogSpinner");QVERIFY(songs&&spinner);const auto top=songs->y();auto *play=visual(page,"onlinePlay-7101");QVERIFY(play);QCOMPARE(play->width(),30.);
+            w->resize(size);
+            QVERIFY(QTest::qWaitFor([&] {
+                w->grabWindow();
+                page->setSize(localPage->size());
+                auto *play = visual(page, "onlinePlay-7101");
+                return play && play->isVisible() && qFuzzyCompare(play->width(), 30.);
+            }));
+            auto *songs = visual(page, "onlineSongs");
+            auto *spinner = visual(page, "onlineCatalogSpinner");
+            QVERIFY(songs && spinner);
+            const auto top = songs->y();
             for(int repeat=0;repeat<3;++repeat)for(const auto text:{QString("歌单 · 199 首歌曲"),QString("正在获取网易云播放地址…"),QString("正在播放 · 网易云音乐"),QString("正在获取 QQ 音乐播放地址…"),QString("正在播放 · QQ 音乐")}){fake->setProperty("busy",text.startsWith("正在获取"));fake->setProperty("status",text);QTest::qWait(25);QCOMPARE(songs->y(),top);QVERIFY(!spinner->isVisible());}
             // Silent validation is pending internally while its catalog is already on screen.
             for(int repeat=0;repeat<3;++repeat){fake->setProperty("status","歌单 · 199 首歌曲");fake->setProperty("busy",false);fake->setProperty("catalogLoading",true);QTest::qWait(25);QCOMPARE(songs->y(),top);QVERIFY(!visual(page,"onlineCatalogStatus")->isVisible());fake->setProperty("catalogLoading",false);QTest::qWait(25);QCOMPARE(songs->y(),top);}
@@ -148,7 +339,13 @@ QtObject {
         for(const auto &text:{QString("歌单 · 199 首歌曲"),QString("QQ 音乐歌单 · 199 首歌曲"),QString("正在获取网易云播放地址…"),QString("正在获取 QQ 音乐播放地址…"),QString("正在播放 · 网易云音乐"),QString("正在播放 · QQ 音乐")}){QVariant result;QVERIFY(QMetaObject::invokeMethod(page,"visibleStatus",Q_RETURN_ARG(QVariant,result),Q_ARG(QVariant,text)));QVERIFY(result.toString().isEmpty());}
         for(const auto &text:{QString("当前账号暂不能播放这首歌，请检查登录状态或歌曲权限"),QString("找到 20 首歌曲"),QString("AI 正在结合本地收听记录挑选歌曲…"),QString("已读取 10 首，后续歌曲读取失败，请重新打开歌单重试")}){QVariant result;QVERIFY(QMetaObject::invokeMethod(page,"visibleStatus",Q_RETURN_ARG(QVariant,result),Q_ARG(QVariant,text)));QCOMPARE(result.toString(),text);}
         QVariant result;QVERIFY(QMetaObject::invokeMethod(page,"visibleStatus",Q_RETURN_ARG(QVariant,result),Q_ARG(QVariant,"歌单 · 199 首歌曲 · 2 首暂不可用")));QCOMPARE(result.toString(),QString("2 首暂不可用"));
-        page->setSize(localPage->size());QTest::qWait(100);
+        w->resize(840, 650);
+        QVERIFY(QTest::qWaitFor([&] {
+            w->grabWindow();
+            page->setSize(localPage->size());
+            auto *row = visual(page, "onlineSong-7102");
+            return w->width() == 840 && row && row->isVisible();
+        }));
         const auto center=[](QQuickItem *item){return item->mapToScene(item->boundingRect().center()).toPoint();};
         const auto moveAway=[&]{QTest::mouseMove(w,{835,5});QTest::qWait(30);};
         auto *firstRow=visual(page,"onlineSong-7101"),*secondRow=visual(page,"onlineSong-7102");QVERIFY(firstRow&&secondRow);
@@ -163,10 +360,18 @@ QtObject {
         if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath("discovery-song-selected-download-hover.png"));
         QTest::mouseMove(w,center(play));QTRY_VERIFY(play->property("hovered").toBool());QCOMPARE(playBackground->property("color").value<QColor>(),hoverColor);
         auto *downloads=f.shell->onlineDownloadBridge();QObject::disconnect(downloads,&OnlineDownloadBridge::resolveRequested,nullptr,nullptr);QSignalSpy resolved(downloads,&OnlineDownloadBridge::resolveRequested);
-        QTest::mouseMove(w,center(download));QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,center(download));QTRY_COMPARE(resolved.count(),1);QTRY_VERIFY(download->property("pending").toBool());QVERIFY(downloadBackground->property("color").value<QColor>().alpha()>0);
+        QTest::mouseMove(w,center(download));QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,center(download));
+        QTRY_COMPARE(resolved.count(),1);
+        QTRY_VERIFY(download->property("pending").toBool());
+        moveAway();
+        QTest::mouseMove(w, center(download));
+        QTRY_COMPARE(downloadBackground->property("color").value<QColor>(), hoverColor);
         QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,center(download));QCOMPARE(downloads->rowCount(),1);
         f.http.enqueue("ID3fixture");downloads->chooseDestination(resolved.first().first().toMap(),f.http.baseUrl().resolved(QUrl("/audio")),"mp3");QTRY_VERIFY(download->property("downloaded").toBool());
-        QVERIFY(downloadBackground->property("color").value<QColor>().alpha()>0);QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,center(download));QCOMPARE(downloads->rowCount(),1);
+        moveAway();
+        QTest::mouseMove(w, center(download));
+        QTRY_COMPARE(downloadBackground->property("color").value<QColor>(), hoverColor);
+        QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,center(download));QCOMPARE(downloads->rowCount(),1);
         QVERIFY(QMetaObject::invokeMethod(page,"showHome"));QTest::qWait(100);auto *firstCard=visual(page,"onlinePlaylist-123"),*secondCard=visual(page,"onlinePlaylist-456");QVERIFY(firstCard&&secondCard);auto *cardBackground=visual(firstCard,"onlinePlaylistBackground");QVERIFY(cardBackground);
         const auto requests=pages.count();QTest::mouseMove(w,center(firstCard));QTRY_VERIFY(cardBackground->property("color").value<QColor>().alpha()>0);
         if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath("discovery-playlist-hover.png"));
@@ -273,37 +478,161 @@ QtObject {
             netease->activate();qq->activate();QVERIFY(QTest::qWaitFor([&]{return netease->loggedIn()&&qq->loggedIn()&&!netease->busy()&&!qq->busy();},20000));
             QVERIFY(netease->avatarUrl().scheme().startsWith("http"));QVERIFY(qq->avatarUrl().scheme().startsWith("http"));
         }
-        auto *w=f.shell->window();w->showNormal();w->resize(1240,790);QVERIFY(f.shell->appBridge()->navigate(4));QTest::qWait(500);
+        auto *w = f.shell->window();
+        w->showNormal();
+        w->resize(1240, 790);
+        QVERIFY(QTest::qWaitForWindowExposed(w));
+        QVERIFY(f.shell->appBridge()->navigate(4));
+        QTRY_VERIFY(visual(w->contentItem(), "onlineAccountButton"));
         auto *account=visual(w->contentItem(),"onlineAccountButton");auto *refresh=visual(w->contentItem(),"onlineRefresh");auto *search=visual(w->contentItem(),"onlineSearchButton");QVERIFY(account&&refresh&&search);
-        auto *menu=w->findChild<QObject *>("onlineAccountMenu");auto *quality=w->findChild<QObject *>("onlineQualityMenu");QVERIFY(menu&&quality);
+        auto *menu=w->findChild<QObject *>("onlineAccountMenu");auto *quality=w->findChild<QObject *>("onlineQualityMenu");
+        auto *neteaseQuality=w->findChild<QObject *>("neteaseVideoQualityMenu");QVERIFY(menu&&quality&&neteaseQuality);
+        const auto opened = [w](QObject *popup) {
+            return QTest::qWaitFor([&] {
+                w->grabWindow();
+                return popup->property("opened").toBool();
+            });
+        };
         const auto folder=qEnvironmentVariable("RELAXER_HEADER_SCREENSHOTS");if(!folder.isEmpty())QDir().mkpath(folder);
         for(const auto size:{QSize(1240,790),QSize(414,540)}){
             w->resize(size);QTest::qWait(400);const auto accountRect=account->mapRectToScene(account->boundingRect()),refreshRect=refresh->mapRectToScene(refresh->boundingRect()),searchRect=search->mapRectToScene(search->boundingRect());
             QVERIFY(refreshRect.right()<=searchRect.left());QVERIFY(searchRect.right()<=accountRect.left());QVERIFY(accountRect.right()<=w->width());
             auto *heading=visual(w->contentItem(),"discoverHeading");QVERIFY(heading);const auto headingRect=heading->mapRectToScene(heading->boundingRect());QVERIFY(qAbs(headingRect.center().y()-refreshRect.center().y())<1);QVERIFY(headingRect.right()<visual(w->contentItem(),"onlineDownloadsButton")->mapRectToScene(visual(w->contentItem(),"onlineDownloadsButton")->boundingRect()).left());
-            QTest::mouseClick(w,Qt::RightButton,Qt::NoModifier,account->mapToScene(QPointF(12,18)).toPoint());QTRY_VERIFY(menu->property("opened").toBool());QTest::qWait(280);
+            const auto accountButton=netease->loggedIn()?Qt::LeftButton:Qt::RightButton;
+            const auto accountCenter=account->mapToScene(account->boundingRect().center()).toPoint();
+            QVERIFY(f.shell->settingsBridge()->setPreference("reduceMotion",false));
+            QTest::mouseClick(w,accountButton,Qt::NoModifier,accountCenter);
+            QVERIFY(menu->property("visible").toBool());
+            QVERIFY(menu->property("expansion").toReal()<1.);
+            QVERIFY(opened(menu));
+            QCOMPARE(menu->property("expansion").toReal(),1.);
             auto *content=menu->property("contentItem").value<QQuickItem *>();QVERIFY(content);auto *entry=visual(content,"onlineQualityEntry");QVERIFY(entry);
             const auto menuBounds=content->mapRectToScene(content->boundingRect());QVERIFY(menuBounds.left()>=0&&menuBounds.right()<=w->width());
-            QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,entry->mapToScene(entry->boundingRect().center()).toPoint());QTRY_VERIFY(quality->property("opened").toBool());QTest::qWait(280);
+            const auto entryCenter=entry->mapToScene(entry->boundingRect().center()).toPoint();
+            QTest::mouseMove(w,entryCenter);
+            QTest::qWait(360);
+            QVERIFY(!quality->property("visible").toBool());
+            QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,entryCenter);
+            QVERIFY(quality->property("visible").toBool());
+            QVERIFY(quality->property("expansion").toReal()<1.);
+            QVERIFY(opened(quality));
+            QTest::mouseMove(w,heading->mapToScene(heading->boundingRect().center()).toPoint());
+            QTest::qWait(360);
+            QVERIFY(menu->property("visible").toBool()&&quality->property("visible").toBool());
+            QTest::qWait(280);
             auto *qualityContent=quality->property("contentItem").value<QQuickItem *>();QVERIFY(qualityContent);const auto qualityBounds=qualityContent->mapRectToScene(qualityContent->boundingRect());QVERIFY(qualityBounds.left()>=0&&qualityBounds.right()<=w->width());
             QVERIFY(qualityBounds.intersected(menuBounds).width()<16);
             QVERIFY(menu->property("width").toReal()<140);QVERIFY(quality->property("width").toReal()<120);QVERIFY(qualityBounds.right()<=menuBounds.left()+4);
             QVERIFY(qAbs(menuBounds.right()+4-accountRect.right())<2);QVERIFY(menuBounds.top()>accountRect.bottom());
             auto *arrow=visual(content,"onlineQualityArrow");QVERIFY(arrow);QCOMPARE(arrow->rotation(),0.);
             if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath(size.width()<500?"account-quality-narrow.png":"account-quality-wide.png"));
+            for(const auto *key:{"standard","exhigh","lossless","hires"}){
+                auto *row=visual(qualityContent,QString("onlineQuality-")+key);
+                QVERIFY2(row&&row->isVisible()&&row->height()>0,key);
+                auto *label=row->property("contentItem").value<QQuickItem *>();
+                QVERIFY2(label&&label->isVisible()&&!label->property("text").toString().isEmpty(),key);
+                QVERIFY2(qualityBounds.contains(label->mapRectToScene(label->boundingRect()).center()),key);
+            }
             auto *lossless=visual(qualityContent,"onlineQuality-lossless");QVERIFY(lossless);QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,lossless->mapToScene(lossless->boundingRect().center()).toPoint());QTRY_VERIFY(!menu->property("visible").toBool()&&!quality->property("visible").toBool());QCOMPARE(netease->quality(),QString("lossless"));
-            const auto openMenus=[&]{QTest::mouseClick(w,Qt::RightButton,Qt::NoModifier,account->mapToScene(QPointF(12,18)).toPoint());if(!QTest::qWaitFor([&]{return menu->property("opened").toBool();}))return false;QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,entry->mapToScene(entry->boundingRect().center()).toPoint());return QTest::qWaitFor([&]{return quality->property("opened").toBool();});};
-            QVERIFY(openMenus());QVERIFY(heading);QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,heading->mapToScene(heading->boundingRect().center()).toPoint());QTRY_VERIFY(!menu->property("visible").toBool()&&!quality->property("visible").toBool());
-            QVERIFY(openMenus());QTest::keyClick(w,Qt::Key_Escape);QTRY_VERIFY(!quality->property("visible").toBool());QVERIFY(menu->property("visible").toBool());QTest::qWait(300);QVERIFY(!quality->property("visible").toBool());QTest::keyClick(w,Qt::Key_Escape);QTRY_VERIFY(!menu->property("visible").toBool());
-            QVERIFY(openMenus());QTest::mouseClick(w,netease->loggedIn()?Qt::LeftButton:Qt::RightButton,Qt::NoModifier,account->mapToScene(QPointF(12,18)).toPoint());QTRY_VERIFY(!menu->property("visible").toBool()&&!quality->property("visible").toBool());
-            QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,search->mapToScene(search->boundingRect().center()).toPoint());auto *popup=w->findChild<QObject *>("onlineSearchPopup");QVERIFY(popup);QTRY_VERIFY(popup->property("opened").toBool());QTest::qWait(250);
+            QTest::mouseClick(w,accountButton,Qt::NoModifier,accountCenter);
+            QVERIFY(opened(menu));
+            auto *videoEntry=visual(content,"neteaseAccountVideoQualityEntry");
+            QVERIFY(videoEntry&&videoEntry->isVisible());
+            QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,videoEntry->mapToScene(videoEntry->boundingRect().center()).toPoint());
+            QVERIFY(opened(neteaseQuality));
+            w->grabWindow();
+            auto *videoContent=neteaseQuality->property("contentItem").value<QQuickItem *>();
+            QVERIFY(videoContent);
+            const auto videoBounds=videoContent->mapRectToScene(videoContent->boundingRect());
+            QVERIFY(videoBounds.left()>=0&&videoBounds.right()<=w->width());
+            const auto nextQuality=size.width()>500?QString("720"):QString("480");
+            auto *videoChoice=visual(videoContent,"neteaseVideoQuality-"+nextQuality);
+            QVERIFY(videoChoice&&videoChoice->isVisible());
+            const auto videoPoint=videoChoice->mapToScene(videoChoice->boundingRect().center()).toPoint();
+            QVERIFY2(videoBounds.contains(videoPoint),qPrintable(QString("video option at (%1, %2)").arg(videoPoint.x()).arg(videoPoint.y())));
+            QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,videoPoint);
+            QTRY_VERIFY(!menu->property("visible").toBool()&&!neteaseQuality->property("visible").toBool());
+            QCOMPARE(netease->videoQuality(),nextQuality);
+            QCOMPARE(netease->quality(),QString("lossless"));
+
+            const auto openMenus=[&]{
+                QTest::mouseClick(w,accountButton,Qt::NoModifier,accountCenter);
+                if(!QTest::qWaitFor([&]{return menu->property("opened").toBool();}))return false;
+                QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,entry->mapToScene(entry->boundingRect().center()).toPoint());
+                return QTest::qWaitFor([&]{return quality->property("opened").toBool();});
+            };
+            QVERIFY(openMenus());QVERIFY(lossless->property("checked").toBool());
+            QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,heading->mapToScene(heading->boundingRect().center()).toPoint());QTRY_VERIFY(!menu->property("visible").toBool()&&!quality->property("visible").toBool());
+            QVERIFY(openMenus());
+            QTest::qWait(280);
+            QTest::mouseMove(w,lossless->mapToScene(lossless->boundingRect().center()).toPoint());
+            QTest::keyClick(w,Qt::Key_Escape);
+            QTRY_VERIFY(!quality->property("visible").toBool());
+            QVERIFY(menu->property("visible").toBool());
+            QTest::qWait(300);
+            QVERIFY(!quality->property("visible").toBool());
+            QTest::keyClick(w,Qt::Key_Escape);
+            QTRY_VERIFY(!menu->property("visible").toBool());
+            QVERIFY(openMenus());QTest::mouseClick(w,accountButton,Qt::NoModifier,accountCenter);QTRY_VERIFY(!menu->property("visible").toBool()&&!quality->property("visible").toBool());
+            QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,search->mapToScene(search->boundingRect().center()).toPoint());auto *popup=w->findChild<QObject *>("onlineSearchPopup");QVERIFY(popup);QVERIFY(opened(popup));QTest::qWait(250);
             auto *input=visual(w->contentItem(),"onlineSearch");QVERIFY(input);const auto inputBounds=input->mapRectToScene(input->boundingRect());QVERIFY(inputBounds.left()>=0&&inputBounds.right()<=w->width());
             if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath(size.width()<500?"account-search-narrow.png":"account-search-wide.png"));QVERIFY(QMetaObject::invokeMethod(popup,"close"));QTest::qWait(150);
         }
-        if(netease->loggedIn()){QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,account->mapToScene(account->boundingRect().center()).toPoint());QTRY_VERIFY(menu->property("opened").toBool());QVERIFY(QMetaObject::invokeMethod(menu,"close"));QTest::qWait(200);}
-        QTest::mouseClick(w,Qt::RightButton,Qt::NoModifier,account->mapToScene(QPointF(12,18)).toPoint());QTRY_VERIFY(menu->property("opened").toBool());auto *menuContent=menu->property("contentItem").value<QQuickItem *>();auto *sourceEntry=visual(menuContent,"onlineSourceEntry");QVERIFY(sourceEntry);QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,sourceEntry->mapToScene(sourceEntry->boundingRect().center()).toPoint());auto *sources=w->findChild<QObject *>("onlineSourceMenu");QVERIFY(sources);QTRY_VERIFY(sources->property("opened").toBool());auto *sourceContent=sources->property("contentItem").value<QQuickItem *>();QVERIFY(sourceContent);const auto sourceBounds=sourceContent->mapRectToScene(sourceContent->boundingRect());QVERIFY(sourceBounds.right()<=w->width());if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath("account-source-menu.png"));auto *qqChoice=visual(sourceContent,"onlineSource-qq");QVERIFY(qqChoice);QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,qqChoice->mapToScene(qqChoice->boundingRect().center()).toPoint());QTRY_VERIFY(visual(w->contentItem(),"discoverPage")->property("qqSelected").toBool());QTRY_VERIFY(!menu->property("visible").toBool());
+        if(netease->loggedIn()){QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,account->mapToScene(account->boundingRect().center()).toPoint());QVERIFY(opened(menu));QVERIFY(QMetaObject::invokeMethod(menu,"close"));QTest::qWait(200);}
+        QTest::mouseClick(w,Qt::RightButton,Qt::NoModifier,account->mapToScene(QPointF(12,18)).toPoint());QVERIFY(opened(menu));auto *menuContent=menu->property("contentItem").value<QQuickItem *>();auto *sourceEntry=visual(menuContent,"onlineSourceEntry");QVERIFY(sourceEntry);QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,sourceEntry->mapToScene(sourceEntry->boundingRect().center()).toPoint());auto *sources=w->findChild<QObject *>("onlineSourceMenu");QVERIFY(sources);QVERIFY(opened(sources));w->grabWindow();auto *sourceContent=sources->property("contentItem").value<QQuickItem *>();QVERIFY(sourceContent);const auto sourceBounds=sourceContent->mapRectToScene(sourceContent->boundingRect());QVERIFY(sourceBounds.right()<=w->width());if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath("account-source-menu.png"));auto *qqChoice=visual(sourceContent,"onlineSource-qq");QVERIFY(qqChoice);QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,qqChoice->mapToScene(qqChoice->boundingRect().center()).toPoint());QTRY_VERIFY(visual(w->contentItem(),"discoverPage")->property("qqSelected").toBool());QTRY_VERIFY(!menu->property("visible").toBool());
         QVERIFY(chooseOnlineSource(w,1));w->resize(1240,790);QTest::qWait(500);if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath("qq-header-wide.png"));
-        QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
+        for(const auto source:{4,2,3,1,0}){
+            QVERIFY(chooseOnlineSource(w,source));
+            QTest::mouseClick(w,Qt::RightButton,Qt::NoModifier,account->mapToScene(QPointF(12,18)).toPoint());
+            QVERIFY(opened(menu));
+            auto *entry=visual(menuContent,"onlineQualityEntry");
+            QVERIFY(entry);
+            auto *videoEntry=visual(menuContent,source==4?"bilibiliAccountVideoQualityEntry":"neteaseAccountVideoQualityEntry");
+            QVERIFY(videoEntry);
+            QCOMPARE(videoEntry->isVisible(),source==0||source==4);
+            QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,entry->mapToScene(entry->boundingRect().center()).toPoint());
+            QVERIFY(opened(quality));
+            auto *rows=quality->property("contentItem").value<QQuickItem *>();
+            QVERIFY(rows);
+            const QStringList keys=source==4?QStringList{"bilibiliAudio-standard","bilibiliAudio-high","bilibiliAudio-hires"}
+                :source==2?QStringList{"onlineQuality-standard"}
+                          :QStringList{"onlineQuality-standard","onlineQuality-exhigh","onlineQuality-lossless","onlineQuality-hires"};
+            for(const auto &key:keys){
+                auto *row=visual(rows,key);
+                QVERIFY2(row&&row->isVisible()&&row->height()>0,qPrintable(key));
+                QVERIFY2(rows->boundingRect().contains(row->mapToItem(rows,row->boundingRect().center())),qPrintable(key));
+            }
+            const auto name=QString("quality-platform-%1.png").arg(source);
+            if(!folder.isEmpty())w->grabWindow().save(QDir(folder).filePath(name));
+            if(source==4){
+                QVERIFY(!visual(rows,"bilibiliVideoQuality-16"));
+                QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,videoEntry->mapToScene(videoEntry->boundingRect().center()).toPoint());
+                auto *videoMenu=w->findChild<QObject *>("bilibiliVideoQualityMenu");
+                QVERIFY(videoMenu);
+                QVERIFY(opened(videoMenu));
+                w->grabWindow();
+                QVERIFY(!quality->property("visible").toBool());
+                auto *videoRows=videoMenu->property("contentItem").value<QQuickItem *>();
+                QVERIFY(videoRows);
+                QVERIFY(visual(videoRows,"bilibiliVideoQuality-16"));
+                QVERIFY(visual(videoRows,"bilibiliVideoQuality-127"));
+                QVERIFY(!visual(videoRows,"bilibiliAudio-hires"));
+                auto *qualityChoice=visual(videoRows,"bilibiliVideoQuality-64");
+                QVERIFY(qualityChoice);
+                QTest::mouseClick(w,Qt::LeftButton,Qt::NoModifier,qualityChoice->mapToScene(qualityChoice->boundingRect().center()).toPoint());
+                QTRY_VERIFY(!videoMenu->property("visible").toBool()&&!menu->property("visible").toBool());
+                QCOMPARE(f.shell->bilibiliBridge()->quality(),QString("64"));
+            }
+            QVERIFY(QMetaObject::invokeMethod(menu,"close"));
+            QTRY_VERIFY(!menu->property("visible").toBool()&&!quality->property("visible").toBool());
+        }
+        auto warnings = f.shell->warnings();
+        // Platform artwork can be unavailable while exercising the public catalogs.
+        warnings.removeIf([](const QString &warning) {
+            return warning.startsWith("qrc:/qml/components/Artwork.qml:")
+                && warning.endsWith(": QML QQuickImage: Online cover is unavailable");
+        });
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
     void cloudSubscriptionsAndLocalMatchingStatistics(){
         Fixture f;QVERIFY(f.ok);
@@ -329,21 +658,490 @@ QtObject {
     }
     void automaticNcmDownloadRestoresBothCodecsAndBlocksDuplicates(){
         const auto fixtures=qEnvironmentVariable("RELAXER_NCM_FIXTURES");if(fixtures.isEmpty())QSKIP("Owned audio fixtures are opt-in");
-        Fixture f;QVERIFY(f.ok);TranslationHttpMock server;QVERIFY(server.listen());auto *downloads=f.shell->onlineDownloadBridge();QSignalSpy completed(downloads,&OnlineDownloadBridge::downloaded);
+        Fixture f;QVERIFY(f.ok);QVERIFY(f.shell->settingsBridge()->setPreference("automaticDownloadImport",false));TranslationHttpMock server;QVERIFY(server.listen());auto *downloads=f.shell->onlineDownloadBridge();QSignalSpy completed(downloads,&OnlineDownloadBridge::downloaded);
         int index=0;for(const auto &format:{QString("mp3"),QString("flac")}){
             QFile input(QDir(fixtures).filePath("fixture-"+format+".ncm")),original(QDir(fixtures).filePath("fixture."+format));QVERIFY(input.open(QIODevice::ReadOnly));QVERIFY(original.open(QIODevice::ReadOnly));const auto expected=original.readAll();
             server.enqueue(input.readAll());QVariantMap row{{"provider","netease"},{"id",QString::number(++index)},{"title","NCM fixture "+format},{"artist","Test Artist"},{"duration",1200}};
             const auto base=f.dir.filePath("restored-"+format);QVERIFY(downloads->downloadTo(row,server.baseUrl().resolved(QUrl("/fixture.ncm")),"ncm",base+".mp3"));
-            QVERIFY2(QTest::qWaitFor([&]{return !downloads->busy();},10000),qPrintable(downloads->status()));QCOMPARE(completed.count(),index);
+            QVERIFY2(QTest::qWaitFor([&]{return !downloads->busy();},10000),qPrintable(downloads->status()));QVERIFY2(completed.count()==index,qPrintable(downloads->status()));
             QFile output(base+"."+format);QVERIFY2(output.open(QIODevice::ReadOnly),qPrintable(downloads->status()));QCOMPARE(output.readAll(),expected);
             QVERIFY(downloads->isDownloaded("netease",row));const auto requests=server.requestCount();QVERIFY(!downloads->downloadTo(row,server.baseUrl(),"ncm",f.dir.filePath("duplicate.mp3")));QTest::qWait(30);QCOMPARE(server.requestCount(),requests);
-            auto otherPlatform=row;otherPlatform["provider"]="qq";otherPlatform["mid"]="cross-provider-"+format;QVERIFY(downloads->isDownloaded("qq",otherPlatform));QVERIFY(!downloads->downloadTo(otherPlatform,server.baseUrl(),"mp3",f.dir.filePath("cross-provider.mp3")));QCOMPARE(server.requestCount(),requests);
-            OnlineDownloadBridge reopened(&f.library);QVERIFY(reopened.isDownloaded("netease",row));QVERIFY(reopened.isDownloaded("qq",otherPlatform));
+            auto otherPlatform=row;otherPlatform["provider"]="qq";otherPlatform["mid"]="cross-provider-"+format;QTRY_VERIFY(downloads->isDownloaded("qq",otherPlatform));QVERIFY(!downloads->downloadTo(otherPlatform,server.baseUrl(),"mp3",f.dir.filePath("cross-provider.mp3")));QCOMPARE(server.requestCount(),requests);
+            OnlineDownloadBridge reopened(&f.library);QVERIFY(reopened.isDownloaded("netease",row));QTRY_VERIFY(reopened.isDownloaded("qq",otherPlatform));
             QVERIFY(output.remove());QVERIFY(!downloads->isDownloaded("netease",row));QVERIFY(!downloads->isDownloaded("qq",otherPlatform));
         }
         const auto local=f.library.track(f.a.id);QVariantMap existing{{"provider","netease"},{"id","existing-local"},{"title",local.title},{"artist",local.artist},{"duration",local.duration}};
-        QVERIFY(downloads->isDownloaded("netease",existing));QVERIFY(!downloads->downloadTo(existing,server.baseUrl(),"mp3",f.dir.filePath("blocked.mp3")));QCOMPARE(server.requestCount(),2);
+        QTRY_VERIFY(downloads->isDownloaded("netease",existing));QVERIFY(!downloads->downloadTo(existing,server.baseUrl(),"mp3",f.dir.filePath("blocked.mp3")));QCOMPARE(server.requestCount(),2);
         qInfo()<<"NCM MP3/FLAC restored byte-for-byte; repeated downloads and existing local tracks blocked before media request";
+    }
+    void bilibiliDownloadSupportsAudioAndVideoModes(){
+        Fixture f;
+        QVERIFY(f.ok);
+        const auto generate=[&](const QStringList &options,const QString &path){
+            QProcess ffmpeg;
+            ffmpeg.start(toolPath("ffmpeg"),QStringList{"-v","error"}+options+QStringList{"-t","2","-y",path});
+            if(!ffmpeg.waitForFinished(12000)||ffmpeg.exitCode()!=0)return QByteArray{};
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly)?file.readAll():QByteArray{};
+        };
+        const auto audio=generate({"-f","lavfi","-i","sine=frequency=440","-c:a","aac","-movflags","+dash"},
+                                  f.dir.filePath("audio.m4a"));
+        const auto video=generate({"-f","lavfi","-i","color=blue:s=160x90:r=10","-c:v","mpeg4","-movflags","+dash"},
+                                  f.dir.filePath("video.mp4"));
+        QVERIFY(!audio.isEmpty()&&!video.isEmpty());
+        QImage artwork(160,90,QImage::Format_RGB32);
+        artwork.fill(Qt::red);
+        QPainter painter(&artwork);painter.fillRect(35,0,90,90,Qt::blue);painter.end();
+        QByteArray cover;
+        QBuffer coverBuffer(&cover);QVERIFY(coverBuffer.open(QIODevice::WriteOnly));QVERIFY(artwork.save(&coverBuffer,"PNG"));
+        TranslationHttpMock cdn;
+        QVERIFY(cdn.listen());
+        auto *downloads=f.shell->onlineDownloadBridge();
+        const auto customMusic=f.dir.filePath("downloaded music");
+        QVERIFY(QDir().mkpath(customMusic));
+        QVERIFY(downloads->setMusicDirectory(QUrl::fromLocalFile(customMusic)));
+        auto *w=f.shell->window();QVERIFY(f.shell->appBridge()->navigate(3));
+        QTRY_VERIFY(visual(w->contentItem(),"openPrivateFormatConversion"));
+        auto *storageCard=visual(w->contentItem(),"settingsStorageCard");
+        auto *directoryGroup=visual(w->contentItem(),"dataRootRow");
+        auto *cacheGroup=visual(w->contentItem(),"settingsCacheGroup");
+        auto *downloadGroup=visual(w->contentItem(),"settingsDownloadGroup");
+        auto *formatGroup=visual(w->contentItem(),"settingsFormatGroup");
+        auto *conversionEntry=visual(w->contentItem(),"openPrivateFormatConversion");
+        QVERIFY(storageCard&&directoryGroup&&cacheGroup&&downloadGroup&&formatGroup);
+        QCOMPARE(storageCard->property("title").toString(),QString("下载与缓存"));
+        QCOMPARE(downloadGroup->property("title").toString(),QString("下载"));
+        QCOMPARE(formatGroup->property("title").toString(),QString("格式"));
+        QVERIFY(visual(formatGroup,"openPrivateFormatConversion")==conversionEntry);
+        QVERIFY(visual(downloadGroup,"automaticDownloadConversion"));
+        QVERIFY(visual(downloadGroup,"automaticDownloadImport"));
+        QCOMPARE(f.shell->settingsBridge()->values().value("videoDownloadMode").toInt(),0);
+        for(const auto width:{1240,414}){
+            w->resize(width,790);
+            QTRY_VERIFY(directoryGroup->y()<cacheGroup->y()&&cacheGroup->y()<downloadGroup->y()&&downloadGroup->y()<formatGroup->y());
+            auto *audioOnly=visual(downloadGroup,"videoDownloadModeOption-0");
+            auto *audioAndVideo=visual(downloadGroup,"videoDownloadModeOption-1");
+            QVERIFY(audioOnly&&audioAndVideo);
+            QTRY_VERIFY(audioOnly->isVisible()&&audioAndVideo->isVisible());
+            QVERIFY(audioOnly->property("primary").toBool());
+            QVERIFY(!audioAndVideo->property("primary").toBool());
+            QVERIFY(QMetaObject::invokeMethod(audioAndVideo,"clicked"));
+            QTRY_VERIFY(audioAndVideo->property("primary").toBool());
+            QVERIFY(!audioOnly->property("primary").toBool());
+            QCOMPARE(f.library.setting("videoDownloadMode").toInt(),1);
+            QVERIFY(QMetaObject::invokeMethod(audioOnly,"clicked"));
+            QTRY_VERIFY(audioOnly->property("primary").toBool());
+        }
+        QVERIFY(f.shell->settingsBridge()->values().value("automaticDownloadConversion").toBool());
+        QVERIFY(f.shell->settingsBridge()->values().value("automaticDownloadImport").toBool());
+        QVERIFY(QMetaObject::invokeMethod(visual(w->contentItem(),"openPrivateFormatConversion"),"clicked"));
+        QTRY_VERIFY(visual(w->contentItem(),"choosePrivateAudioFiles"));
+        auto *keyInput=visual(w->contentItem(),"privateAudioKey");
+        QVERIFY(keyInput);
+        QCOMPARE(keyInput->property("background").value<QObject *>()->property("radius").toInt(),8);
+        QCOMPARE(keyInput->property("echoMode").toInt(),2);
+        QVERIFY(QMetaObject::invokeMethod(visual(w->contentItem(),"privateFormatConversionPageBack"),"clicked"));
+        QTRY_VERIFY(visual(w->contentItem(),"openPrivateFormatConversion")->isVisible());
+        QSignalSpy completed(downloads,&OnlineDownloadBridge::downloaded);
+        QObject::disconnect(downloads,&OnlineDownloadBridge::resolveRequested,nullptr,nullptr);
+        const QVariantMap row{{"id","BVfixture"},{"provider","bilibili"},{"title","Bili fixture"},{"artist","Test author"},
+            {"duration",2000},{"cover",cdn.baseUrl().resolved(QUrl("/cover"))}};
+        connect(downloads,&OnlineDownloadBridge::resolveRequested,downloads,
+                [&](QVariantMap song,const QString &){
+            if(song.value("_downloadVideo").toBool())song["_downloadVideoUrls"]=QVariantList{cdn.baseUrl().resolved(QUrl("/video"))};
+            song["_downloadBackups"]=QVariantList{cdn.baseUrl().resolved(QUrl("/audio-backup"))};
+            downloads->chooseDestination(song,cdn.baseUrl().resolved(QUrl("/audio")),"m4a");
+        });
+        cdn.enqueue({},403);cdn.enqueue(audio);cdn.enqueue(cover);
+        const auto originalTrackCount=f.library.trackCount();
+        downloads->enqueue("bilibili",row,"80");
+        QTRY_VERIFY_WITH_TIMEOUT(!downloads->busy(),15000);
+        QVERIFY2(completed.size()==1,qPrintable(downloads->status()));
+        QCOMPARE(cdn.requestCount(),3);
+        const auto audioPath=completed.first().first().toString();
+        QVERIFY(audioPath.endsWith(".m4a"));
+        QCOMPARE(QFileInfo(audioPath).absolutePath(),downloads->musicDirectory());
+        QTRY_COMPARE_WITH_TIMEOUT(f.library.trackCount(),originalTrackCount+1,12000);
+        QTRY_COMPARE(f.shell->libraryModel()->count(),originalTrackCount+1);
+        const auto tracks=f.library.tracks();
+        const auto found=std::find_if(tracks.cbegin(),tracks.cend(),[](const auto &track){return track.title=="Bili fixture";});
+        QVERIFY(found!=tracks.cend());
+        QVERIFY(!isVideoTrack(*found));
+        QCOMPARE(f.library.absolute(found->file),audioPath);
+        const QImage importedCover(f.library.absolute(found->cover));
+        QVERIFY(!importedCover.isNull());
+        QCOMPARE(importedCover.width(),importedCover.height());
+        QVERIFY(importedCover.pixelColor(1,importedCover.height()/2).blue()>220);
+        QVERIFY(f.shell->settingsBridge()->setPreference("videoDownloadMode",1));
+        QVERIFY(!downloads->isDownloaded("bilibili",row));
+        cdn.enqueue(audio);cdn.enqueue(video);
+        downloads->enqueue("bilibili",row,"80");
+        QVERIFY(f.shell->settingsBridge()->setPreference("automaticDownloadImport",false));
+        QCOMPARE(downloads->downloadDirectory(),QDir(f.library.root()).filePath("Downloads"));
+        QTRY_VERIFY_WITH_TIMEOUT(!downloads->busy(),15000);
+        QVERIFY2(completed.size()==2,qPrintable(downloads->status()));
+        const auto videoPath=completed.at(1).first().toString();
+        QVERIFY(videoPath.endsWith(".mp4"));
+        QProcess probe;
+        probe.start(toolPath("ffprobe"),{"-v","error","-show_entries","stream=codec_type","-of","csv=p=0",videoPath});
+        QVERIFY(probe.waitForFinished(10000));QCOMPARE(probe.exitCode(),0);
+        const auto tracksFound=probe.readAllStandardOutput();
+        QVERIFY(tracksFound.contains("audio")&&tracksFound.contains("video"));
+        QCOMPARE(QFileInfo(videoPath).absolutePath(),downloads->musicDirectory());
+        QTRY_COMPARE_WITH_TIMEOUT(f.library.trackCount(),originalTrackCount+2,12000);
+        QTRY_COMPARE(f.shell->libraryModel()->count(),originalTrackCount+2);
+        const auto imported=f.library.tracks();
+        QVERIFY(std::any_of(imported.cbegin(),imported.cend(),[&](const Track &track){
+            return isVideoTrack(track)&&f.library.absolute(track.file)==videoPath;
+        }));
+        QTRY_COMPARE(downloads->task("bilibili",row).value("importState").toString(),QString("imported"));
+        QVERIFY(QFileInfo::exists(audioPath));
+        QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
+    }
+
+    void privateDownloadRetainsOriginalUntilExplicitConversion(){
+        const auto fixtures=qEnvironmentVariable("RELAXER_PRIVATE_AUDIO_FIXTURES");
+        if(fixtures.isEmpty())QSKIP("Synthetic private format fixtures are opt-in");
+        Fixture f;QVERIFY(f.ok);
+        auto *downloads=f.shell->onlineDownloadBridge();
+        const auto path=QDir(fixtures).filePath("fixture.qmc0");
+        QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto raw=file.readAll();
+        QVERIFY(f.shell->settingsBridge()->setPreference("automaticDownloadConversion",false));
+        TranslationHttpMock cdn;QVERIFY(cdn.listen());
+        cdn.enqueue(raw);
+        QSignalSpy completed(downloads,&OnlineDownloadBridge::downloaded);
+        const QVariantMap row{{"provider","qq"},{"id","private-test"},{"mid","private-test"},{"title","Private fixture"}};
+        const auto target=f.dir.filePath("QQ-private.mp3");
+        QVERIFY(downloads->downloadTo(row,cdn.baseUrl(),"qmc0",target));
+        QTRY_VERIFY(!downloads->busy());
+        QCOMPARE(downloads->task("qq",row).value("state").toString(),QString("needsConversion"));
+        QCOMPARE(completed.size(),0);
+        const auto pending=downloads->pendingConversions();
+        QCOMPARE(pending.size(),1);
+        const auto input=pending.first().toMap().value("fileUrl").toUrl();
+        QCOMPARE(pending.first().toMap().value("format").toString(),QString("QMC0"));
+        auto *w=f.shell->window();
+        w->resize(414,790);
+        QVERIFY(f.shell->appBridge()->navigate(3));
+        QTRY_VERIFY(visual(w->contentItem(),"openPrivateFormatConversion"));
+        QVERIFY(QMetaObject::invokeMethod(visual(w->contentItem(),"openPrivateFormatConversion"),"clicked"));
+        QTRY_VERIFY(visual(w->contentItem(),"privateAudioQueueList"));
+        auto *list=visual(w->contentItem(),"privateAudioQueueList");
+        auto *form=visual(w->contentItem(),"privateAudioConversionForm");
+        QVERIFY(form);
+        QVERIFY(visual(w->contentItem(),"privateAudioFormatList"));
+        QTRY_COMPARE(list->property("count").toInt(),1);
+        const QVariant originalUrl=QUrl::fromLocalFile(path);
+        const QVariant duplicatedFiles=QVariantList{originalUrl,originalUrl,input};
+        QVERIFY(QMetaObject::invokeMethod(form,"addFiles",Q_ARG(QVariant,duplicatedFiles)));
+        QTRY_COMPARE(list->property("count").toInt(),2);
+        QVERIFY(QMetaObject::invokeMethod(form,"removeFile",Q_ARG(QVariant,originalUrl)));
+        QTRY_COMPARE(list->property("count").toInt(),1);
+        const auto output=QUrl::fromLocalFile(f.dir.filePath("converted"));
+        {
+            OnlineDownloadBridge reopened(&f.library);
+            QCOMPARE(reopened.pendingConversions().size(),1);
+            QCOMPARE(reopened.task("qq",row).value("state").toString(),QString("needsConversion"));
+        }
+        downloads->convertFiles({input},output,{},false);
+        QTRY_VERIFY(!downloads->conversionBusy());
+        QCOMPARE(downloads->conversionResults().size(),1);
+        const auto result=downloads->conversionResults().first().toMap();
+        QVERIFY2(result.value("error").toString().isEmpty(),qPrintable(result.value("error").toString()));
+        QCOMPARE(result.value("state").toString(),QString("completed"));
+        QCOMPARE(result.value("fileUrl").toUrl(),input);
+        QTRY_COMPARE(list->property("count").toInt(),0);
+        auto *resultList=visual(w->contentItem(),"privateAudioResultList");
+        QVERIFY(resultList);
+        QTRY_COMPARE(resultList->property("count").toInt(),1);
+        QCOMPARE(downloads->pendingConversions().size(),0);
+        QCOMPARE(downloads->task("qq",row).value("state").toString(),QString("completed"));
+        QFile original(input.toLocalFile());QVERIFY(original.open(QIODevice::ReadOnly));QCOMPARE(original.readAll(),raw);
+        QFile converted(QDir(output.toLocalFile()).filePath(result.value("outputName").toString()));
+        QFile reference(QDir(fixtures).filePath("fixture.flac"));
+        QVERIFY(converted.open(QIODevice::ReadOnly)&&reference.open(QIODevice::ReadOnly));
+        QCOMPARE(converted.readAll(),reference.readAll());
+        QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
+    }
+
+    void restoresSupportedPrivateAudioWithoutChangingTheCodec(){
+        const auto fixtures=qEnvironmentVariable("RELAXER_PRIVATE_AUDIO_FIXTURES");
+        if(fixtures.isEmpty())QSKIP("Synthetic private format fixtures are opt-in");
+        Fixture f;QVERIFY(f.ok);
+        const QDir input(fixtures);
+        auto *downloads=f.shell->onlineDownloadBridge();
+        QFile baseline(input.filePath("fixture.flac"));
+        QVERIFY(baseline.open(QIODevice::ReadOnly));
+        const auto expected=baseline.readAll();
+        for(const auto &extension:QStringList{"qmc0","mflac","mgg","kgm","vpr","qishui"}){
+            const auto source=input.filePath("fixture."+extension);
+            const auto output=f.dir.filePath("converted-"+extension);
+            QVERIFY(QFileInfo::exists(source));
+            const auto key=extension=="qishui"?QString("0123456789abcdef0123456789abcdef"):QString();
+            if(extension=="qishui"){
+                downloads->convertFiles({QUrl::fromLocalFile(source)},QUrl::fromLocalFile(output),"bad-key",false);
+                QTRY_VERIFY(!downloads->conversionBusy());
+                QVERIFY(!downloads->conversionResults().first().toMap().value("error").toString().isEmpty());
+            }
+            downloads->convertFiles({QUrl::fromLocalFile(source)},QUrl::fromLocalFile(output),key,false);
+            QTRY_VERIFY(!downloads->conversionBusy());
+            const auto result=downloads->conversionResults().first().toMap();
+            QVERIFY2(result.value("error").toString().isEmpty(),qPrintable(extension+": "+result.value("error").toString()));
+            const auto path=QDir(output).filePath(result.value("outputName").toString());
+            if(extension=="qishui"){
+                const auto packets=[&](const QString &file){
+                    QProcess ffmpeg;
+                    ffmpeg.start(toolPath("ffmpeg"),{"-v","error","-i",file,"-map","0:a:0","-c","copy","-f","adts","pipe:1"});
+                    if(!ffmpeg.waitForFinished(10000)||ffmpeg.exitCode()!=0)return QByteArray{};
+                    return ffmpeg.readAllStandardOutput();
+                };
+                const auto restored=packets(path);
+                QVERIFY(!restored.isEmpty());
+                QCOMPARE(restored,packets(input.filePath("fixture.m4a")));
+            }else{
+                QFile restored(path);QVERIFY(restored.open(QIODevice::ReadOnly));QCOMPARE(restored.readAll(),expected);
+            }
+        }
+    }
+
+    void downloadRejectsAnUnannouncedPreviewAndRestoresAuthorizedCenc(){
+        const auto fixtures=qEnvironmentVariable("RELAXER_PRIVATE_AUDIO_FIXTURES");
+        if(fixtures.isEmpty())QSKIP("Synthetic private format fixtures are opt-in");
+        Fixture f;QVERIFY(f.ok);
+        QVERIFY(f.shell->settingsBridge()->setPreference("automaticDownloadImport",false));
+        auto *downloads=f.shell->onlineDownloadBridge();
+        TranslationHttpMock cdn;QVERIFY(cdn.listen());
+        QSignalSpy completed(downloads,&OnlineDownloadBridge::downloaded);
+        QFile shortAudio(QDir(fixtures).filePath("fixture.mp3"));QVERIFY(shortAudio.open(QIODevice::ReadOnly));
+        cdn.enqueue(shortAudio.readAll());
+        const QVariantMap preview{{"provider","qq"},{"id","preview"},{"mid","preview"},{"duration",180000},
+            {"title","Hidden preview"},{"_downloadCheckDuration",true}};
+        QVERIFY(downloads->downloadTo(preview,cdn.baseUrl(),"mp3",f.dir.filePath("preview.mp3")));
+        QTRY_VERIFY(!downloads->busy());
+        QCOMPARE(downloads->task("qq",preview).value("state").toString(),QString("failed"));
+        QVERIFY(downloads->status().contains("试听"));
+        QVERIFY(!QFileInfo::exists(f.dir.filePath("preview.mp3")));
+        QCOMPARE(completed.size(),0);
+        auto *feedback=f.shell->feedbackBridge();
+        QTRY_VERIFY(feedback->visible());
+        QCOMPARE(feedback->current().value("source").toString(),QString("Download"));
+        auto *message=visual(f.shell->window()->contentItem(),"feedbackMessage");
+        QVERIFY(message);
+        QTRY_VERIFY(message->isVisible()&&message->property("text").toString().contains("试听"));
+
+        QFile source(QDir(fixtures).filePath("fixture.qishui"));QVERIFY(source.open(QIODevice::ReadOnly));
+        cdn.enqueue(source.readAll());
+        const QString key="0123456789abcdef0123456789abcdef";
+        QByteArray spade(1,'\0');
+        QByteArray clear="0"+key.toLatin1();
+        for(qsizetype n=0;n<clear.size();++n){
+            int ones=0;for(auto bits=n;bits;bits&=bits-1)++ones;
+            const auto prev=n==0?0xfa:n==1?0x55:quint8(spade[n-1]);
+            spade.append(char((quint8(clear[n])+ones+21)^prev));
+        }
+        spade[0]=char(quint8(spade[1])^quint8(spade[2])^48);
+        QCOMPARE(cencKey(QString::fromLatin1(spade.toBase64())).toHex(),key.toLatin1());
+        const QVariantMap protectedAudio{{"provider","qishui"},{"id","protected-fixture"},
+            {"title","Protected fixture"},{"_downloadKey",QString::fromLatin1(spade.toBase64())}};
+        QVERIFY(downloads->downloadTo(protectedAudio,cdn.baseUrl(),"qishui",f.dir.filePath("protected.mp3")));
+        QTRY_VERIFY(!downloads->busy());
+        QVERIFY2(completed.size()==1,qPrintable(downloads->status()));
+        QVERIFY(completed.first().first().toString().endsWith(".m4a"));
+        QCOMPARE(downloads->pendingConversions().size(),0);
+    }
+
+    void liveDownloadPlatform_data(){
+        QTest::addColumn<QString>("provider");
+        QTest::addColumn<bool>("video");
+        for(const auto *name:{"netease","qq","qishui","kugou","bilibili"})QTest::newRow(name)<<QString(name)<<false;
+        QTest::newRow("bilibili-video")<<QString("bilibili")<<true;
+    }
+    void liveDownloadPlatform(){
+        if(!qEnvironmentVariableIsSet("RELAXER_DOWNLOAD_PLATFORM_SESSIONS"))QSKIP("Live platform export is opt-in");
+        QFETCH(QString,provider);
+        QFETCH(bool,video);
+        Fixture f;QVERIFY(f.ok);
+        QVERIFY(f.shell->settingsBridge()->setPreference("videoDownloadMode",video?1:0));
+        const QDir sessions(qEnvironmentVariable("RELAXER_DOWNLOAD_PLATFORM_SESSIONS"));
+        const auto filename=provider+"-session.bin";
+        if(QFileInfo::exists(sessions.filePath(filename))){
+            const auto folder=QDir(f.library.root()).filePath("Online");
+            QVERIFY(QDir().mkpath(folder));
+            QVERIFY(QFile::copy(sessions.filePath(filename),QDir(folder).filePath(filename)));
+        }
+        QVariantList rows;
+        AdditionalMusicBridge *additionalSource=nullptr;
+        if(provider=="bilibili"){
+            rows.append(QVariantMap{{"id","BV1GJ411x7h7"},{"title","Bilibili download test"},{"provider","bilibili"}});
+        }else if(provider=="netease"){
+            auto *source=f.shell->onlineMusicBridge();
+            source->activate();
+            QVERIFY(QTest::qWaitFor([&]{return !source->busy();},20000));
+            source->search("莫扎特");
+            QVERIFY(QTest::qWaitFor([&]{return !source->busy()&&!source->songs().isEmpty();},20000));
+            rows=source->songs();
+        }else if(provider=="qq"){
+            auto *source=f.shell->qqMusicBridge();
+            source->activate();
+            QVERIFY(QTest::qWaitFor([&]{return !source->busy();},20000));
+            source->search("莫扎特");
+            QVERIFY(QTest::qWaitFor([&]{return !source->busy()&&!source->songs().isEmpty();},20000));
+            rows=source->songs();
+        }else{
+            auto *context=qmlEngine(f.shell->window())->rootContext();
+            const auto key=provider=="qishui"?"sodaMusic":"kugouMusic";
+            auto *source=qobject_cast<AdditionalMusicBridge *>(context->contextProperty(key).value<QObject *>());
+            QVERIFY(source);
+            additionalSource=source;
+            source->activate();
+            QVERIFY(QTest::qWaitFor([&]{return !source->busy();},20000));
+            source->search("莫扎特");
+            QVERIFY2(QTest::qWaitFor([&]{return !source->busy()&&!source->songs().isEmpty();},20000),qPrintable(source->status()));
+            rows=source->songs();
+        }
+        auto *downloads=f.shell->onlineDownloadBridge();
+        QSignalSpy completed(downloads,&OnlineDownloadBridge::downloaded);
+        const auto originalTrackCount=f.library.trackCount();
+        const auto requested=qEnvironmentVariable("RELAXER_DOWNLOAD_PLATFORM_QUALITY","standard");
+        QStringList errors;
+        QString downloadedId;
+        int tried=0;
+        for(const auto &item:rows){
+            const auto row=item.toMap();
+            if(row.value("requiresSubscription").toBool()||row.value("id").toString().isEmpty())continue;
+            downloads->enqueue(provider,row,provider=="bilibili"?"64":requested);
+            QVERIFY(QTest::qWaitFor([&]{return !downloads->busy();},50000));
+            if(!completed.isEmpty()){
+                const auto task=downloads->task(provider,row);
+                QCOMPARE(task.value("state").toString(),QString("completed"));
+                const auto note=task.value("qualityNote").toString();
+                QProcess probe;
+                probe.start(toolPath("ffprobe"),{"-v","error","-select_streams","a:0","-show_entries",
+                    "stream=codec_name,bit_rate,sample_rate","-of","csv=p=0",completed.first().first().toString()});
+                QVERIFY(probe.waitForFinished(10000));QCOMPARE(probe.exitCode(),0);
+                qInfo().noquote()<<provider<<"audio stream (codec, sample rate, bitrate):"<<probe.readAllStandardOutput().trimmed();
+                if((provider=="qq"||provider=="kugou")&&(requested=="hires"||requested=="lossless")
+                    &&QFileInfo(completed.first().first().toString()).suffix()=="mp3")
+                    QVERIFY2(note.startsWith("MP3 ")&&note.endsWith(" kbps"),qPrintable(note));
+                if(!note.isEmpty())qInfo().noquote()<<provider<<note;
+                downloadedId=row.value("id").toString();
+                break;
+            }
+            errors<<downloads->status();
+            if(++tried==5)break;
+        }
+        QVERIFY2(!completed.isEmpty(),qPrintable(provider+": "+errors.join(" / ")));
+        const QFileInfo saved(completed.first().first().toString());
+        QVERIFY(saved.isFile()&&saved.size()>0);
+        if(video){
+            QCOMPARE(saved.suffix(),QString("mp4"));
+            QCOMPARE(saved.absolutePath(),downloads->musicDirectory());
+            QTRY_COMPARE_WITH_TIMEOUT(f.library.trackCount(),originalTrackCount+1,12000);
+            QTRY_COMPARE(f.shell->libraryModel()->count(),originalTrackCount+1);
+            const auto tracks=f.library.tracks();
+            QVERIFY(std::any_of(tracks.cbegin(),tracks.cend(),[&](const Track &track){
+                return isVideoTrack(track)&&f.library.absolute(track.file)==saved.absoluteFilePath();
+            }));
+        }
+        qInfo().noquote()<<provider<<"exported"<<saved.suffix()<<"and passed the download queue";
+        if(additionalSource&&qEnvironmentVariableIsSet("RELAXER_VERIFY_PLATFORM_PLAYBACK")){
+            additionalSource->setQuality(requested);
+            auto *facade=f.shell->facade();
+            QSignalSpy failures(facade,&PlaybackFacade::playbackFailure);
+            additionalSource->playSong(downloadedId);
+            QVERIFY(QTest::qWaitFor([&]{return (facade->playing()&&facade->position()>1000)||!failures.isEmpty();},25000));
+            QVERIFY2(failures.isEmpty()&&facade->playing(),qPrintable(additionalSource->status()));
+            QCOMPARE(facade->current().hash,provider+":"+downloadedId);
+            QVERIFY(!facade->current().onlineMetadata.value("preview").toBool());
+            qInfo().noquote()<<provider<<"played the selected full song";
+        }
+    }
+    void liveKugouPreviewPlayback(){
+        if(!qEnvironmentVariableIsSet("RELAXER_KUGOU_PREVIEW"))QSKIP("Live Kugou preview check is opt-in");
+        const QDir sessions(qEnvironmentVariable("RELAXER_DOWNLOAD_PLATFORM_SESSIONS"));
+        Fixture f;QVERIFY(f.ok);
+        const auto online=QDir(f.library.root()).filePath("Online");
+        QVERIFY(QDir().mkpath(online));
+        QVERIFY(QFile::copy(sessions.filePath("kugou-session.bin"),QDir(online).filePath("kugou-session.bin")));
+        auto *context=qmlEngine(f.shell->window())->rootContext();
+        auto *kugou=qobject_cast<AdditionalMusicBridge *>(context->contextProperty("kugouMusic").value<QObject *>());
+        QVERIFY(kugou);
+        kugou->activate();
+        QVERIFY(QTest::qWaitFor([&]{return kugou->loggedIn()&&!kugou->busy();},20000));
+        kugou->setQuality("hires");
+        kugou->search("红尘误此生 宋晓峰");
+        QVERIFY(QTest::qWaitFor([&]{return !kugou->catalogLoading()&&!kugou->songs().isEmpty();},20000));
+        const auto rows=kugou->songs();
+        const auto song=std::find_if(rows.cbegin(),rows.cend(),[](const auto &item){
+            const auto row=item.toMap();
+            return row.value("title").toString()=="红尘误此生"&&row.value("artist").toString()=="宋晓峰";
+        });
+        QVERIFY(song!=rows.cend());
+        const auto row=song->toMap();
+        auto *facade=f.shell->facade();
+        QSignalSpy failures(facade,&PlaybackFacade::playbackFailure);
+        QSignalSpy requests(facade,&PlaybackFacade::onlineSourceRequested);
+        kugou->playSong(row.value("id").toString());
+        QVERIFY2(QTest::qWaitFor([&]{return (facade->playing()&&facade->position()>1000)||!failures.isEmpty();},25000),
+                 qPrintable(kugou->status()));
+        QVERIFY2(failures.isEmpty(),qPrintable(kugou->status()));
+        QCOMPARE(requests.size(),1);
+        QCOMPARE(facade->current().id,row.value("internalId").toLongLong());
+        QVERIFY(f.shell->playbackBridge()->audioPreview());
+        QVERIFY(facade->duration()>59000&&facade->duration()<61000);
+        facade->pause();
+        QTRY_VERIFY(facade->seekable()&&!facade->playing());
+        facade->seek(30000);
+        QTRY_VERIFY(qAbs(facade->position()-30000)<500);
+        facade->toggle();
+        QTRY_VERIFY(facade->playing()&&facade->position()>30500);
+        qInfo()<<"Kugou preview played; duration ms:"<<facade->duration();
+    }
+    void liveKugouPlaylistPlayback(){
+        const auto sessions=qEnvironmentVariable("RELAXER_DOWNLOAD_PLATFORM_SESSIONS");
+        const auto playlist=qEnvironmentVariable("RELAXER_KUGOU_PLAYLIST");
+        if(sessions.isEmpty()||playlist.isEmpty())QSKIP("Live Kugou playlist check is opt-in");
+        Fixture f;QVERIFY(f.ok);
+        const auto online=QDir(f.library.root()).filePath("Online");
+        QVERIFY(QDir().mkpath(online));
+        QVERIFY(QFile::copy(QDir(sessions).filePath("kugou-session.bin"),QDir(online).filePath("kugou-session.bin")));
+        auto *context=qmlEngine(f.shell->window())->rootContext();
+        auto *kugou=qobject_cast<AdditionalMusicBridge *>(context->contextProperty("kugouMusic").value<QObject *>());
+        QVERIFY(kugou);
+        kugou->activate();
+        QVERIFY2(QTest::qWaitFor([&]{return kugou->loggedIn()&&!kugou->busy();},20000),qPrintable(kugou->status()));
+        kugou->setQuality("hires");
+        kugou->openPlaylist(playlist);
+        QVERIFY2(QTest::qWaitFor([&]{return !kugou->catalogLoading()&&!kugou->songs().isEmpty();},20000),qPrintable(kugou->status()));
+        auto *facade=f.shell->facade();
+        const auto rows=kugou->songs();
+        QCOMPARE(rows.first().toMap().value("title").toString(),QString("白鸽与黑玫瑰"));
+        QCOMPARE(rows.first().toMap().value("artist").toString(),QString("洛尘鞅_"));
+        QVERIFY(rows.first().toMap().value("duration").toLongLong()>200000);
+        int played=0,unavailable=0;
+        for(const auto &item:rows.mid(0,8)){
+            const auto row=item.toMap();
+            QVERIFY(!row.value("artist").toString().isEmpty());
+            const auto selected=row.value("internalId").toLongLong();
+            QSignalSpy failures(facade,&PlaybackFacade::playbackFailure),requests(facade,&PlaybackFacade::onlineSourceRequested);
+            kugou->playSong(row.value("id").toString());
+            QVERIFY2(QTest::qWaitFor([&]{return (facade->playing()&&facade->position()>550)||!failures.isEmpty();},25000),
+                     qPrintable(kugou->status()));
+            QCOMPARE(facade->current().id,selected);
+            QCOMPARE(requests.size(),1);
+            if(failures.isEmpty()){
+                QCOMPARE(facade->current().title,row.value("title").toString());
+                QCOMPARE(facade->current().artist,row.value("artist").toString());
+                QVERIFY(facade->duration()>1000);
+                ++played;
+            }else{
+                ++unavailable;
+                qInfo().noquote()<<"Kugou unavailable sample"<<row.value("title").toString()<<kugou->status();
+            }
+        }
+        qInfo()<<"Kugou playlist total"<<rows.size()<<"played"<<played<<"unavailable"<<unavailable;
+        QVERIFY(played>=4);
     }
     void liveDiscoveryCardsAndCloudSidebar(){
         if(!qEnvironmentVariableIsSet("RELAXER_DISCOVERY_LIVE_PROBE"))QSKIP("Public discovery catalog is opt-in");
@@ -493,13 +1291,41 @@ QtObject {
         QVERIFY(QFile::copy(session,QDir(f.library.root()).filePath("Online/qq-session.bin")));
         auto *qq=f.shell->qqMusicBridge();qq->activate();
         QVERIFY2(QTest::qWaitFor([&]{return qq->loggedIn()&&!qq->busy();},20000),qPrintable(qq->status()));
-        qInfo()<<"QQ saved session restored; membership"<<qq->membership();qq->search(QStringLiteral("莫扎特"));
+        qq->setQuality("hires");
+        const auto expected=qEnvironmentVariable("RELAXER_QQ_PLAYBACK_ID");
+        qq->search(qEnvironmentVariable("RELAXER_QQ_PLAYBACK_SEARCH",QStringLiteral("莫扎特")));
         QVERIFY2(QTest::qWaitFor([&]{return !qq->songs().isEmpty()&&!qq->busy();},20000),qPrintable(qq->status()));
-        QVariantMap row;for(const auto &value:qq->songs()){const auto candidate=value.toMap();if(!candidate.value("requiresSubscription").toBool()&&candidate.value("duration").toLongLong()>60000){row=candidate;break;}}
-        QVERIFY2(!row.isEmpty(),"No free full-length song in this live search response");qq->playSong(row.value("id").toString());
-        auto *facade=f.shell->facade();QVERIFY2(QTest::qWaitFor([&]{return facade->playing()&&facade->position()>2000;},25000),qPrintable(qq->status()));
-        QVERIFY(facade->duration()>60000);QVERIFY(facade->seekable());
-        qInfo()<<"Native QQ playback duration"<<facade->duration()<<"position"<<facade->position();
+        QVariantMap row;
+        for(const auto &value:qq->songs()){
+            const auto candidate=value.toMap();
+            if(expected.isEmpty()?(!candidate.value("requiresSubscription").toBool()&&candidate.value("duration").toLongLong()>60000)
+                                 :candidate.value("id").toString()==expected){row=candidate;break;}
+        }
+        QVERIFY2(!row.isEmpty(),"Requested track did not appear in the live search results");
+        auto *facade=f.shell->facade();
+        const auto selected=QqMusicBridge::TrackBase+row.value("id").toLongLong();
+        QSignalSpy failures(facade,&PlaybackFacade::playbackFailure);
+        QSignalSpy sources(facade,&PlaybackFacade::onlineSourceRequested);
+        qq->playSong(row.value("id").toString());
+        QVERIFY(QTest::qWaitFor([&]{return (facade->playing()&&facade->position()>2000)||!failures.isEmpty();},25000));
+        QCOMPARE(facade->current().id,selected);
+        QCOMPARE(sources.size(),1);
+        if(qEnvironmentVariableIsSet("RELAXER_QQ_PLAYBACK_EXPECT_UNAVAILABLE")){
+            QCOMPARE(failures.size(),1);
+            QCOMPARE(failures.first().at(1).toLongLong(),selected);
+            QVERIFY(!facade->playing());
+            qInfo()<<"Unavailable QQ track stayed selected after quality fallback";
+            return;
+        }
+        QVERIFY2(failures.isEmpty()&&facade->playing(),qPrintable(qq->status()));
+        const bool preview=qEnvironmentVariableIsSet("RELAXER_QQ_PLAYBACK_EXPECT_PREVIEW");
+        QCOMPARE(f.shell->playbackBridge()->audioPreview(),preview);
+        QVERIFY(facade->duration()>0);QVERIFY(facade->seekable());
+        if(preview){
+            QVERIFY(facade->duration()<row.value("duration").toLongLong());
+            QCOMPARE(facade->current().onlineMetadata.value("previewDurationMs").toInteger(),facade->duration());
+        }else QVERIFY(facade->duration()>60000);
+        qInfo()<<"Native QQ preview"<<preview<<"duration"<<facade->duration()<<"position"<<facade->position();
         f.shell->playbackBridge()->pause();const auto target=facade->duration()/2;f.shell->playbackBridge()->seek(target);
         QVERIFY(QTest::qWaitFor([&]{return qAbs(facade->position()-target)<500;},5000));f.shell->playbackBridge()->play();
         QVERIFY(QTest::qWaitFor([&]{return facade->position()>target+300;},10000));
@@ -525,6 +1351,84 @@ QtObject {
         QCOMPARE(facade->queue().items,(QVector<qint64>{f.a.id,f.b.id}));QVERIFY(!facade->playing());
         QCOMPARE(f.library.trackCount(),qint64(2));
         QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
+    }
+    void liveNeteaseVideoPlaysFromCustomPlaylist(){
+        if(!qEnvironmentVariableIsSet("RELAXER_NETEASE_VIDEO_LIVE"))QSKIP("Live NetEase video playback is opt-in");
+        Fixture f;QVERIFY(f.ok);
+        auto *netease=f.shell->onlineMusicBridge();
+        netease->activate();
+        netease->setVideoQuality("480");
+        netease->search("The Nights Avicii",4);
+        QVERIFY(QTest::qWaitFor([&]{return !netease->busy()&&!netease->songs().isEmpty();},20000));
+        QVariantMap selected;
+        for(const auto &value:netease->songs()){
+            const auto row=value.toMap();
+            if(row.value("id").toString()=="mv:372801"){selected=row;break;}
+        }
+        QVERIFY2(!selected.isEmpty(),"The public MV did not appear in video search");
+        auto *bridge=f.shell->libraryBridge();
+        const auto playlist=f.library.createPlaylist("Live video");
+        QVERIFY(bridge->addDiscoveryTracks(QString::number(playlist),"netease",{selected},{}));
+        QVERIFY(bridge->openPlaylist(QString::number(playlist)));
+        QVERIFY(f.shell->settingsBridge()->setPreference("autoExpandVideo",true));
+        auto *facade=f.shell->facade();
+        QSignalSpy failures(facade,&PlaybackFacade::playbackFailure);
+        bridge->play(selected.value("internalId").toString());
+        QVERIFY(QTest::qWaitFor([&]{return (facade->playing()&&facade->position()>1000)||!failures.isEmpty();},30000));
+        QVERIFY2(failures.isEmpty(),qPrintable(netease->status()));
+        QCOMPARE(facade->current().hash,QString("netease:mv:372801"));
+        QVERIFY(QTest::qWaitFor([&]{return facade->snapshot().videoFrameReady;},8000));
+        QCOMPARE(netease->actualVideoQuality(),QString("480"));
+        QTRY_VERIFY_WITH_TIMEOUT(!f.library.playlistEntries(playlist).first().album.isEmpty(),12000);
+        const auto saved=f.library.playlistEntries(playlist).first();
+        QCOMPARE(saved.artist,QString("Avicii"));
+        QVERIFY(!facade->current().album.isEmpty());
+        qInfo()<<"NetEase MV played from a custom playlist, duration ms:"<<facade->duration()
+               <<"resolution:"<<netease->actualVideoQuality()<<"artist/album verified";
+        auto *window=f.shell->window();
+        QVERIFY(QMetaObject::invokeMethod(window,"closeLyrics"));
+        const auto collapsed=facade->position();
+        QTRY_VERIFY(!facade->snapshot().videoFrameReady);
+        QTRY_VERIFY(facade->playing()&&facade->position()>collapsed+250);
+        QVERIFY(QMetaObject::invokeMethod(window,"showLyrics"));
+        QTRY_VERIFY_WITH_TIMEOUT(facade->snapshot().videoFrameReady,10000);
+        QVERIFY(facade->position()>collapsed);
+        QCOMPARE(failures.size(),0);
+
+        auto *settings=f.shell->settingsBridge();
+        auto *downloads=f.shell->onlineDownloadBridge();
+        QVERIFY(settings->setPreference("automaticDownloadImport",false));
+        const auto song=bridge->neteaseVideoEntry(selected.value("internalId").toString());
+        QCOMPARE(song.value("artist").toString(),saved.artist);
+        QCOMPARE(song.value("album").toString(),saved.album);
+        QSignalSpy completed(downloads,&OnlineDownloadBridge::downloaded);
+        QString firstKey;
+        for(const int mode:{0,1}){
+            QVERIFY(settings->setPreference("videoDownloadMode",mode));
+            const auto key=downloads->taskKey("netease",song);
+            if(mode==0)firstKey=key;else QVERIFY(key!=firstKey);
+            QVERIFY(!downloads->isDownloaded("netease",song));
+            downloads->enqueue("netease",song,"480");
+            QTRY_VERIFY_WITH_TIMEOUT(!downloads->busy(),60000);
+            QVERIFY2(completed.size()==mode+1,qPrintable(downloads->status()));
+            const auto path=completed.last().first().toString();
+            QCOMPARE(QFileInfo(path).suffix(),mode==0?QString("m4a"):QString("mp4"));
+            QProcess probe;
+            probe.start(toolPath("ffprobe"),{"-v","error","-show_entries",
+                "stream=codec_type:stream_disposition=attached_pic","-of","json",path});
+            QVERIFY(probe.waitForFinished(10000));QCOMPARE(probe.exitCode(),0);
+            const auto tracks=QJsonDocument::fromJson(probe.readAllStandardOutput()).object().value("streams").toArray();
+            bool audio=false,motionVideo=false,cover=false;
+            for(const auto &value:tracks){
+                const auto track=value.toObject();
+                const auto type=track.value("codec_type").toString();
+                const auto attached=track.value("disposition").toObject().value("attached_pic").toInt();
+                audio|=type=="audio";motionVideo|=type=="video"&&!attached;cover|=type=="video"&&attached;
+            }
+            QVERIFY(audio);QCOMPARE(motionVideo,mode==1);
+            if(mode==0)QVERIFY(cover);
+            qInfo()<<"NetEase authorized MV exported"<<QFileInfo(path).suffix()<<"with expected streams";
+        }
     }
     void liveNeteaseSearchQrAndFullPlayback(){
         if(!qEnvironmentVariableIsSet("RELAXER_NETEASE_LIVE_PROBE"))QSKIP("Live probe is opt-in; no network in the default contract check");

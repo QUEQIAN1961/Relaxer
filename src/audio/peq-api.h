@@ -26,4 +26,7 @@ RELAXER_DSP_API void relaxer_peq_media_bridge(int available);
 RELAXER_DSP_API int relaxer_peq_media_available();
 RELAXER_DSP_API int relaxer_peq_sample_rate();
 }
+
+// Within the DSP library, reuse the same filter history across PCM layouts.
+void processPeqStereoPlanar(void *instance, float **samples, int frames, int rate, int sourceFormat);
 }

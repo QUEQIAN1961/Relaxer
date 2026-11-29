@@ -19,6 +19,44 @@ bool number(const QJsonValue &v,double min,double max){return v.isDouble()&&std:
 PeqConfig decode(const QJsonObject &o){auto c=defaults();if(o.value("enabled").isBool())c.enabled=o["enabled"].toBool();if(o.value("autoHeadroom").isBool())c.autoHeadroom=o["autoHeadroom"].toBool();if(number(o["preamp"],-24,12))c.preamp=o["preamp"].toDouble();
  const auto a=o["bands"].toArray();for(int i=0;i<std::min(PeqBands,int(a.size()));++i){auto &b=c.bands[i];const auto x=a[i].toObject();if(number(x["frequency"],20,20000))b.frequency=x["frequency"].toDouble();if(number(x["gain"],-18,18))b.gain=x["gain"].toDouble();if(number(x["q"],.1,18))b.q=x["q"].toDouble();if(number(x["type"],0,5)&&x["type"].toDouble()==x["type"].toInt())b.type=x["type"].toInt();if(x["enabled"].isBool())b.enabled=x["enabled"].toBool();}return c;}
 const QStringList providers{"netease","qq","qishui","kugou","bilibili"};
+constexpr int MinimumPresets = 4;
+constexpr int MaximumPresets = 24;
+
+QJsonArray factoryPresets()
+{
+    const auto entry = [](const QString &id, const QString &name, const PeqConfig &config) {
+        return QJsonObject{{"id", id}, {"name", name}, {"settings", encode(config)}, {"shown", true}, {"custom", false}};
+    };
+    auto bass = defaults();
+    bass.bands[0].frequency = 110;
+    bass.bands[0].gain = 5;
+    bass.bands[0].q = .707;
+    auto voice = defaults();
+    voice.bands[2].gain = -2;
+    voice.bands[4].gain = 3;
+    voice.bands[4].q = .8;
+    auto soft = defaults();
+    soft.bands[7].frequency = 7000;
+    soft.bands[7].gain = -4;
+    soft.bands[7].q = .707;
+    return {entry("flat", "平直", defaults()), entry("bass", "低音增强", bass),
+            entry("voice", "人声清晰", voice), entry("soft", "柔和高频", soft)};
+}
+
+QVariantList frequencyResponse(PeqConfig config, int sampleRate)
+{
+    config.enabled = 1;
+    config.preamp = 0;
+    config.autoHeadroom = 0;
+    QVariantList result;
+    result.reserve(241);
+    for (int i = 0; i <= 240; ++i) {
+        const auto frequency = 20 * std::pow(1000., i / 240.);
+        result.append(QVariantMap{{"frequency", frequency},
+                                  {"gain", relaxer_peq_response(&config, frequency, sampleRate, 0)}});
+    }
+    return result;
+}
 const QStringList platformNames{"网易云音乐","QQ 音乐","汽水音乐","酷狗音乐","哔哩哔哩"};
 QString providerFor(const Track &t){const auto p=t.hash.section(':',0,0);return p=="qqmusic"?QString("qq"):providers.contains(p)?p:QString();}
 QString songKey(const Track &t){if(!t.id||t.hash.isEmpty())return {};return "song:"+(providerFor(t).isEmpty()?"local:"+t.hash:t.hash);}
@@ -68,10 +106,33 @@ EqualizerBridge::EqualizerBridge(Library *library,QObject *parent):QObject(paren
 EqualizerBridge::~EqualizerBridge(){m_songSearchTimer.stop();if(m_songSearchCancel)m_songSearchCancel->store(true);m_songSearchPool.clear();m_songSearchPool.waitForDone();}
 void EqualizerBridge::load(const QJsonObject &data){
  // Version 1's top-level configuration remains the global fallback.
- m_global=decode(data);m_presets=data["presets"].toArray();if(m_presets.size()>20)m_presets={};m_rules={};
+ m_global = decode(data);
+ m_globalPresetId = data["presetId"].toString();
+ const bool completeCatalog = data["version"].toInt() >= 3;
+ const auto factory = factoryPresets();
+ m_presets = completeCatalog ? QJsonArray{} : factory;
+ for (const auto &value : data["presets"].toArray()) {
+     const auto row = value.toObject();
+     const auto id = row["id"].toString();
+     const auto name = row["name"].toString().trimmed().left(40);
+     const auto settings = row["settings"].toObject();
+     if (m_presets.size() == MaximumPresets)
+         break;
+     if (id.isEmpty() || name.isEmpty() || settings["bands"].toArray().size() != PeqBands || presetIndex(id) >= 0)
+         continue;
+     m_presets.append(QJsonObject{{"id", id}, {"name", name}, {"settings", encode(decode(settings))},
+                                  {"shown", row["shown"].toBool(true)}, {"custom", row["custom"].toBool(true)}});
+ }
+ for (const auto &value : factory) {
+     if (m_presets.size() >= MinimumPresets)
+         break;
+     if (presetIndex(value.toObject()["id"].toString()) < 0)
+         m_presets.append(value);
+ }
+ m_rules={};
  const auto rules=data["rules"].toObject();for(auto it=rules.begin();it!=rules.end();++it){
   const auto row=it.value().toObject();if(!validRuleKey(it.key())||!row["settings"].isObject()||row["settings"].toObject()["bands"].toArray().size()!=PeqBands)continue;
-  m_rules.insert(it.key(),QJsonObject{{"name",row["name"].toString().left(300)},{"settings",encode(decode(row["settings"].toObject()))}});
+  m_rules.insert(it.key(),QJsonObject{{"name",row["name"].toString().left(300)},{"settings",encode(decode(row["settings"].toObject()))},{"presetId",row["presetId"].toString()}});
  }
  m_savedDocument=document();m_dirty=false;
 }
@@ -131,7 +192,12 @@ PeqConfig EqualizerBridge::configuration(const QString &key)const{
 QVariantMap EqualizerBridge::target()const{
  auto row=describe(m_targetKey);row["configured"]=m_targetKey=="global"||m_rules.contains(m_targetKey);row["inheritedName"]=describe(inheritedKey(m_targetKey))["name"];return row;
 }
-QVariantMap EqualizerBridge::active()const{auto row=describe(m_effectiveKey);row["trackTitle"]=m_trackTitle;row["enabled"]=bool(m_effective.enabled);return row;}
+QVariantMap EqualizerBridge::active()const{
+ auto row=describe(m_effectiveKey);row["trackTitle"]=m_trackTitle;row["enabled"]=bool(m_effective.enabled);
+ const int index = presetIndex(presetFor(m_effectiveKey, m_effective));
+ row["presetName"] = index < 0 ? QString() : m_presets.at(index).toObject()["name"].toString();
+ return row;
+}
 void EqualizerBridge::publishEffective(){
  const auto key=resolveKey();const auto next=configuration(key);
  if(!m_published||encode(next)!=encode(m_effective)){audio::relaxer_peq_publish(&next);m_effective=next;m_published=true;}
@@ -156,8 +222,55 @@ void EqualizerBridge::refreshPlayback(){
 void EqualizerBridge::message(const QString &text){m_status=text;emit statusChanged();}
 QVariantMap EqualizerBridge::settings()const{return encode(m_config).toVariantMap();}
 double EqualizerBridge::headroom()const{return audio::relaxer_peq_headroom(&m_config,m_sampleRate);}
-QVariantList EqualizerBridge::response()const{QVariantList result;auto preview=m_config;preview.enabled=1;preview.preamp=0;preview.autoHeadroom=0;for(int i=0;i<=240;++i){const auto f=20*std::pow(1000.,i/240.);result.append(QVariantMap{{"frequency",f},{"gain",audio::relaxer_peq_response(&preview,f,m_sampleRate,0)}});}return result;}
-QVariantList EqualizerBridge::presets()const{QVariantList list{QVariantMap{{"id","flat"},{"name","平直"},{"custom",false}},QVariantMap{{"id","bass"},{"name","低音增强"},{"custom",false}},QVariantMap{{"id","voice"},{"name","人声清晰"},{"custom",false}},QVariantMap{{"id","soft"},{"name","柔和高频"},{"custom",false}}};for(const auto &v:m_presets){auto row=v.toObject().toVariantMap();row.remove("settings");row["custom"]=true;list.append(row);}return list;}
+QVariantList EqualizerBridge::response()const{return frequencyResponse(m_config, m_sampleRate);}
+QVariantList EqualizerBridge::presets()const{return m_presets.toVariantList();}
+
+QVariantList EqualizerBridge::responseFor(const QVariantMap &settings, int sampleRate) const
+{
+    return frequencyResponse(decode(QJsonObject::fromVariantMap(settings)), sampleRate);
+}
+
+double EqualizerBridge::headroomFor(const QVariantMap &settings, int sampleRate) const
+{
+    const auto config = decode(QJsonObject::fromVariantMap(settings));
+    return audio::relaxer_peq_headroom(&config, sampleRate);
+}
+
+int EqualizerBridge::presetIndex(const QString &id) const
+{
+    for (int i = 0; i < m_presets.size(); ++i) {
+        if (m_presets.at(i).toObject()["id"].toString() == id)
+            return i;
+    }
+    return -1;
+}
+
+QString EqualizerBridge::presetFor(const QString &sourceKey, const PeqConfig &config) const
+{
+    auto shape = encode(config);
+    shape.remove("enabled");
+    const auto matches = [&shape](const QJsonObject &row) {
+        auto settings = row["settings"].toObject();
+        settings.remove("enabled");
+        return settings == shape;
+    };
+    const auto savedId = sourceKey == "global" ? m_globalPresetId : m_rules.value(sourceKey).toObject()["presetId"].toString();
+    const int savedIndex = presetIndex(savedId);
+    if (savedIndex >= 0 && matches(m_presets.at(savedIndex).toObject()))
+        return savedId;
+    for (const auto &value : m_presets) {
+        const auto row = value.toObject();
+        if (matches(row))
+            return row["id"].toString();
+    }
+    return {};
+}
+
+QString EqualizerBridge::appliedPresetId() const
+{
+    const auto source = m_targetKey == "global" || m_rules.contains(m_targetKey) ? m_targetKey : inheritedKey(m_targetKey);
+    return presetFor(source, m_config);
+}
 bool EqualizerBridge::activateTarget(const QVariantMap &row,bool openEditor){
  const auto key=row.value("key").toString();if(key.isEmpty())return false;
  if(key!=m_targetKey){m_requestedTarget=row;m_targetKey=key;m_config=configuration(key);message({});emit changed();}
@@ -208,16 +321,17 @@ bool EqualizerBridge::requestOnlineSong(const QString &provider,const QVariantMa
 }
 bool EqualizerBridge::requestPlaylist(const QString &key){const auto target=playlistKey(key);return !target.isEmpty()&&openTarget(target);}
 bool EqualizerBridge::requestPlatform(const QString &provider){return providers.contains(provider)&&openTarget("platform:"+provider);}
-QJsonObject EqualizerBridge::document()const{auto data=encode(m_global);data["version"]=2;data["presets"]=m_presets;data["rules"]=m_rules;return data;}
+QJsonObject EqualizerBridge::document()const{auto data=encode(m_global);data["version"]=3;data["presets"]=m_presets;data["rules"]=m_rules;data["presetId"]=m_globalPresetId;return data;}
 void EqualizerBridge::markDirty(){m_dirty=document()!=m_savedDocument;emit editStateChanged();}
 void EqualizerBridge::setPresetDraft(const QString &text){const auto value=text.left(40);if(value==m_presetDraft)return;m_presetDraft=value;emit editStateChanged();}
 bool EqualizerBridge::saveAllChanges(){return m_presetDraft.trimmed().isEmpty()?flush():savePreset(m_presetDraft);}
 void EqualizerBridge::discardChanges(){
  const auto saved=m_savedDocument;load(saved);m_presetDraft.clear();m_config=configuration(m_targetKey);publishEffective();message({});emit changed();emit editStateChanged();
 }
-void EqualizerBridge::update(){
- if(m_targetKey=="global")m_global=m_config;
- else m_rules.insert(m_targetKey,QJsonObject{{"name",describe(m_targetKey)["name"].toString()},{"settings",encode(m_config)}});
+void EqualizerBridge::update(const QString &presetId){
+ const auto id = presetId.isEmpty() ? appliedPresetId() : presetId;
+ if(m_targetKey=="global"){m_global=m_config;m_globalPresetId=id;}
+ else m_rules.insert(m_targetKey,QJsonObject{{"name",describe(m_targetKey)["name"].toString()},{"settings",encode(m_config)},{"presetId",id}});
  publishEffective();markDirty();emit changed();if(!m_status.isEmpty())message({});
 }
 bool EqualizerBridge::createOverride(){if(m_targetKey=="global"||m_rules.contains(m_targetKey))return false;update();return true;}
@@ -304,22 +418,171 @@ bool EqualizerBridge::setOption(const QString &key,const QVariant &value){
  if(key=="enabled"||key=="autoHeadroom"){if(value.metaType().id()!=QMetaType::Bool)return false;if(key=="enabled")m_config.enabled=value.toBool();else m_config.autoHeadroom=value.toBool();}
  else if(key=="preamp"){bool ok;const auto n=value.toDouble(&ok);if(!ok||!std::isfinite(n)||n< -24||n>12)return false;m_config.preamp=n;}else return false;update();return true;
 }
+bool EqualizerBridge::setActiveEnabled(bool enabled)
+{
+    if (hasUnsavedChanges())
+        return false;
+    if (bool(m_effective.enabled) == enabled)
+        return true;
+
+    auto data = m_savedDocument;
+    if (m_effectiveKey == "global") {
+        data["enabled"] = enabled;
+    } else {
+        auto rules = data["rules"].toObject();
+        auto rule = rules[m_effectiveKey].toObject();
+        auto settings = rule["settings"].toObject();
+        settings["enabled"] = enabled;
+        rule["settings"] = settings;
+        rules[m_effectiveKey] = rule;
+        data["rules"] = rules;
+    }
+    if (m_library->setSetting("parametricEqualizer", data)) {
+        if (!m_status.isEmpty() && mediaAvailable())
+            message({});
+        return true;
+    }
+    message("均衡器设置未保存：" + m_library->lastError());
+    return false;
+}
 bool EqualizerBridge::setBand(int index,const QString &key,const QVariant &value){
  if(index<0||index>=audio::PeqBands)return false;auto &b=m_config.bands[index];if(key=="enabled"){if(value.metaType().id()!=QMetaType::Bool)return false;b.enabled=value.toBool();}
  else{bool ok;const auto n=value.toDouble(&ok);if(!ok||!std::isfinite(n))return false;if(key=="frequency"&&n>=20&&n<=20000)b.frequency=n;else if(key=="gain"&&n>=-18&&n<=18)b.gain=n;else if(key=="q"&&n>=.1&&n<=18)b.q=n;else if(key=="type"&&n>=0&&n<=5&&std::floor(n)==n)b.type=int(n);else return false;}update();return true;
 }
 bool EqualizerBridge::setBandPoint(int index,double frequency,double gain){if(index<0||index>=audio::PeqBands||!std::isfinite(frequency)||!std::isfinite(gain))return false;auto &b=m_config.bands[index];b.frequency=std::clamp(frequency,20.,20000.);if(b.type<3)b.gain=std::clamp(gain,-18.,18.);update();return true;}
 void EqualizerBridge::reset(){const bool enabled=m_config.enabled;m_config=defaults();m_config.enabled=enabled;update();}
-bool EqualizerBridge::usePreset(const QString &id){auto c=defaults();if(id=="bass"){c.bands[0].frequency=110;c.bands[0].gain=5;c.bands[0].q=.707;}else if(id=="voice"){c.bands[2].gain=-2;c.bands[4].gain=3;c.bands[4].q=.8;}else if(id=="soft"){c.bands[7].frequency=7000;c.bands[7].gain=-4;c.bands[7].q=.707;}else if(id!="flat"){bool found=false;for(const auto &v:m_presets)if(v.toObject()["id"].toString()==id){c=decode(v.toObject()["settings"].toObject());found=true;break;}if(!found)return false;}c.enabled=m_config.enabled;m_config=c;update();return true;}
-bool EqualizerBridge::savePreset(const QString &name){
- const auto clean=name.trimmed();if(clean.isEmpty()||clean.size()>40){message("预设名称应为 1～40 个字符");return false;}
- for(const auto &v:m_presets)if(v.toObject()["name"].toString()==clean){message("已存在同名预设");return false;}
- if(m_presets.size()>=20){message("最多保存 20 个自定义预设");return false;}
- m_presets.append(QJsonObject{{"id",QUuid::createUuid().toString(QUuid::Id128)},{"name",clean},{"settings",encode(m_config)}});markDirty();
- if(!flush()){m_presets.removeLast();markDirty();emit changed();return false;}
- m_presetDraft.clear();emit editStateChanged();emit changed();return true;
+bool EqualizerBridge::usePreset(const QString &id)
+{
+    const int index = presetIndex(id);
+    if (index < 0)
+        return false;
+    const bool enabled = m_config.enabled;
+    m_config = decode(m_presets.at(index).toObject()["settings"].toObject());
+    m_config.enabled = enabled;
+    update(id);
+    return true;
 }
-bool EqualizerBridge::removePreset(const QString &id){for(int i=0;i<m_presets.size();++i)if(m_presets[i].toObject()["id"].toString()==id){m_presets.removeAt(i);markDirty();emit changed();return true;}return false;}
+
+bool EqualizerBridge::validPresetName(const QString &name, int except)
+{
+    if (name.isEmpty() || name.size() > 40) {
+        message("预设名称应为 1～40 个字符");
+        return false;
+    }
+    if (except >= 0 && m_presets.at(except).toObject()["name"].toString() == name)
+        return true;
+    for (const auto &value : m_presets) {
+        if (value.toObject()["name"].toString() == name) {
+            message("已存在同名预设");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool EqualizerBridge::savePreset(const QString &name)
+{
+    const auto clean = name.trimmed();
+    if (!validPresetName(clean))
+        return false;
+    if (m_presets.size() >= MaximumPresets) {
+        message("最多保留 24 个预设");
+        return false;
+    }
+    const auto previousPresets = m_presets;
+    const auto previousRules = m_rules;
+    const auto previousGlobal = m_global;
+    const auto previousGlobalId = m_globalPresetId;
+    const auto id = QUuid::createUuid().toString(QUuid::Id128);
+    m_presets.append(QJsonObject{{"id", id}, {"name", clean}, {"settings", encode(m_config)}, {"shown", true}, {"custom", true}});
+    update(id);
+    if (!flush()) {
+        m_presets = previousPresets;
+        m_rules = previousRules;
+        m_global = previousGlobal;
+        m_globalPresetId = previousGlobalId;
+        publishEffective();
+        markDirty();
+        emit changed();
+        return false;
+    }
+    m_presetDraft.clear();
+    emit editStateChanged();
+    return true;
+}
+
+bool EqualizerBridge::storePresets(const QJsonArray &presets)
+{
+    auto saved = m_savedDocument;
+    saved["presets"] = presets;
+    m_saving = true;
+    const bool ok = m_library->setSetting("parametricEqualizer", saved);
+    m_saving = false;
+    if (!ok) {
+        message("预设未保存：" + m_library->lastError());
+        return false;
+    }
+    m_presets = presets;
+    m_savedDocument = saved;
+    markDirty();
+    message({});
+    emit changed();
+    return true;
+}
+
+bool EqualizerBridge::removePreset(const QString &id)
+{
+    const int index = presetIndex(id);
+    if (index < 0)
+        return false;
+    if (m_presets.size() <= MinimumPresets) {
+        message("至少保留 4 个预设");
+        return false;
+    }
+    auto presets = m_presets;
+    presets.removeAt(index);
+    return storePresets(presets);
+}
+
+bool EqualizerBridge::movePreset(const QString &id, int direction)
+{
+    const int index = presetIndex(id);
+    if (index < 0 || (direction != -1 && direction != 1))
+        return false;
+    const int destination = index + direction;
+    if (destination < 0 || destination >= m_presets.size())
+        return false;
+    auto presets = m_presets;
+    const auto row = presets.takeAt(index);
+    presets.insert(destination, row);
+    return storePresets(presets);
+}
+
+bool EqualizerBridge::setPresetShown(const QString &id, bool shown)
+{
+    const int index = presetIndex(id);
+    if (index < 0)
+        return false;
+    auto presets = m_presets;
+    auto row = presets.at(index).toObject();
+    row["shown"] = shown;
+    presets.replace(index, row);
+    return storePresets(presets);
+}
+
+bool EqualizerBridge::updatePreset(const QString &id, const QString &name, const QVariantMap &settings)
+{
+    const int index = presetIndex(id);
+    const auto clean = name.trimmed();
+    if (index < 0 || !validPresetName(clean, index))
+        return false;
+    auto presets = m_presets;
+    auto row = presets.at(index).toObject();
+    row["name"] = clean;
+    row["settings"] = encode(decode(QJsonObject::fromVariantMap(settings)));
+    presets.replace(index, row);
+    return storePresets(presets);
+}
 bool EqualizerBridge::flush(){
  if(!m_dirty)return true;const auto data=document();m_saving=true;const bool ok=m_library->setSetting("parametricEqualizer",data);m_saving=false;
  if(!ok){message("均衡器设置未保存："+m_library->lastError());return false;}

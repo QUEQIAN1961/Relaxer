@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
 import "components"
@@ -78,7 +79,8 @@ ApplicationWindow {
     readonly property bool skipMiniAnimation:settingsBridge.values.animationMode===1&&miniShortcutTransition
     property var miniFlightParts:[]
     readonly property bool miniFlightActive:miniSwitching&&!miniMode&&miniFlightParts.length>0
-    minimumWidth:miniMode||miniSwitching?miniWidth:414;minimumHeight:miniMode||miniSwitching?miniHeight:540
+    readonly property int normalMinimumWidth: 414
+    minimumWidth:miniMode||miniSwitching?miniWidth:normalMinimumWidth;minimumHeight:miniMode||miniSwitching?miniHeight:540
     maximumWidth:miniMode&&!miniSwitching?miniWidth+24:16777215;maximumHeight:miniMode&&!miniSwitching?miniHeight+14:16777215
     property bool sidebarCondensed:false
     property bool playlistOrderEditing:false
@@ -112,9 +114,14 @@ ApplicationWindow {
     property real sidebarCondenseProgress:sidebarCondensed?1:0
     Behavior on sidebarCondenseProgress {NumberAnimation{duration:settingsBridge.values.reduceMotion?0:280;easing.type:Easing.OutCubic}}
     property real sidebarDragWidth:-1
-    readonly property real sidebarMaxWidth:Math.min(400,Math.max(160,normalShell.width-340))
-    readonly property real sidebarExpandedWidth:Math.min(sidebarMaxWidth,Math.max(160,sidebarDragWidth>=0?sidebarDragWidth:Number(settingsBridge.values.sidebarWidth||205)))
-    readonly property real sidebarBaseWidth:sidebarExpandedWidth+(84-sidebarExpandedWidth)*sidebarCondenseProgress
+    function sidebarWidthLimit(windowWidth) { return Math.min(400, Math.max(160, windowWidth - 340)) }
+    function expandedSidebarWidth(limit) {
+        return Math.min(limit, Math.max(160, sidebarDragWidth >= 0 ? sidebarDragWidth : Number(settingsBridge.values.sidebarWidth || 205)))
+    }
+    function condensedSidebarWidth(expanded) { return expanded + (84 - expanded) * sidebarCondenseProgress }
+    readonly property real sidebarMaxWidth:sidebarWidthLimit(normalShell.width)
+    readonly property real sidebarExpandedWidth:expandedSidebarWidth(sidebarMaxWidth)
+    readonly property real sidebarBaseWidth:condensedSidebarWidth(sidebarExpandedWidth)
     readonly property real sidebarRowHeight:36
     readonly property real sidebarRowSpacing:5.5
     readonly property bool narrowLayout: (miniSwitching?miniNormalGeometry[2]:width) < 547
@@ -199,11 +206,32 @@ ApplicationWindow {
     property bool snapshotAwaitingFrame:false
     property size snapshotSize:Qt.size(0,0)
     property string settingsSection: "settings"
+    property string managedPresetId: ""
+    readonly property bool managingEqualizerPresets: appBridge.page===3&&settingsSection==="equalizerPresets"
+    function openEqualizerPresets(presetId) {
+        changePage(function() {
+            root.managedPresetId = presetId
+            root.settingsSection = "equalizerPresets"
+        })
+    }
+    function leaveEqualizerPresets() {
+        changePage(function(){root.settingsSection="equalizer"})
+    }
     property int equalizerReturnPage:3
     property string equalizerReturnSection:"settings"
     property bool equalizerReturnPlayer:false
-    readonly property string equalizerBackText:equalizerReturnPlayer?"返回播放":equalizerReturnPage===0||equalizerReturnPage===1?"返回歌单":equalizerReturnPage===4?"返回发现":equalizerReturnPage===2?"返回个人":equalizerReturnPage===5?"返回历史":"返回设置"
+    readonly property string equalizerBackText:equalizerReturnPlayer?"返回播放":
+        equalizerReturnPage===3&&equalizerReturnSection==="vst3"?"返回效果链":
+        equalizerReturnPage===0||equalizerReturnPage===1?"返回歌单":equalizerReturnPage===4?"返回发现":
+        equalizerReturnPage===2?"返回个人":equalizerReturnPage===5?"返回历史":"返回设置"
+    function leaveAudioSettings(){
+        changePage(function(){root.settingsSection="settings"})
+    }
     function openEqualizer(){
+        if (managingEqualizerPresets) {
+            leaveEqualizerPresets()
+            return
+        }
         if(appBridge.page===3&&settingsSection==="equalizer"){
             if(root.lyricsOpen)root.animatePlayer(false)
             upcoming.panelExpanded=false;narrowQueue.close()
@@ -300,7 +328,7 @@ ApplicationWindow {
         bulkOwner.setBulkKeys(all ? libraryBridge.visibleTrackKeys() : [])
     }
     function animatePlayer(open) {
-        if(open&&!upcomingModel.count)return
+        if(open&&!upcomingModel.count&&!playbackBridge.hasTrack)return
         if (lyricsOpen === open && !playerMotion.running) return
         ensureNowPlaying()
         if(open)nowPage.forceActiveFocus()
@@ -327,39 +355,46 @@ ApplicationWindow {
         widthSwitchActive=false;uiIntegration.endResizeAnchor()
         const page=widthSwitchPage;widthSwitchPage=null
         if(page&&typeof page.endWidthTransition==="function")page.endWidthTransition()
+        windowSave.restart()
     }
     onWidthSwitchProgressChanged: {
-        if(widthSwitchGeometry.length!==7)return
+        if(!widthSwitchActive||widthSwitchGeometry.length!==7)return
         const g=widthSwitchGeometry,w=g[3]+(g[4]-g[3])*widthSwitchProgress
         narrowProgress=g[5]+(g[6]-g[5])*widthSwitchProgress
         uiIntegration.setWindowGeometry(g[0]-w,g[1],w,g[2])
     }
     NumberAnimation {
         id:widthSwitchMotion;target:root;property:"widthSwitchProgress";from:0;to:1
-        duration:360;easing.type:Easing.InOutCubic
-        onFinished:{
-            root.narrowProgress=root.widthSwitchGeometry[6]
-            const g=root.widthSwitchGeometry
-            uiIntegration.setWindowGeometry(g[0]-g[4],g[1],g[4],g[2])
-            Qt.callLater(root.finishWidthSwitch)
-        }
+        duration:360
+        // Give the window a longer deceleration without a sharp peak in resize speed.
+        easing.type:Easing.BezierSpline
+        easing.bezierCurve:[0.27,0,0.44,1,1,1]
+        onFinished: Qt.callLater(root.finishWidthSwitch)
     }
     function toggleNarrowWindow() {
         if(miniMode||miniSwitching||widthSwitchActive)return
-        widthSwitchPage=settingsLoader.requested?settingsLoader.item:null
-        if(widthSwitchPage&&typeof widthSwitchPage.beginWidthTransition==="function")widthSwitchPage.beginWidthTransition()
         // showNormal() restores an unrelated saved rectangle. Retain both the
         // logical bounds and the physical anchor of the window the user sees.
         const original=[root.x+root.width,root.y,root.height,root.width,narrowProgress]
+        const nextWidth=original[3]<547?Math.max(547,Number(settingsBridge.values.wideWindowWidth||1240)):root.minimumWidth
+        const nextNarrow=nextWidth<547
+        widthSwitchProgress=0
+        widthSwitchPage=profileLoader.requested?profileLoader.item:settingsLoader.requested?settingsLoader.item:null
+        if(widthSwitchPage&&typeof widthSwitchPage.beginWidthTransition==="function"){
+            if(profileLoader.requested) {
+                const nextSidebar=nextNarrow?0:condensedSidebarWidth(expandedSidebarWidth(sidebarWidthLimit(nextWidth)))
+                widthSwitchPage.beginWidthTransition(nextWidth-nextSidebar,nextNarrow)
+            } else widthSwitchPage.beginWidthTransition()
+        }
         uiIntegration.beginResizeAnchor(Qt.LeftEdge)
         function applySize(){
             const right=original[0],top=original[1],keepHeight=original[2],initialWidth=original[3]
-            const nextWidth=initialWidth<547?Math.max(547,Number(settingsBridge.values.wideWindowWidth||1240)):root.minimumWidth
-            if(initialWidth>=547)settingsBridge.setPreference("wideWindowWidth",Math.round(initialWidth))
+            windowSave.stop()
+            if(initialWidth>=547&&initialWidth!==settingsBridge.values.wideWindowWidth)
+                settingsBridge.setPreference("wideWindowWidth",initialWidth)
             narrowMotion.stop();playerBar.closeTransientPopups();upcoming.panelExpanded=false
-            widthSwitchGeometry=[right,top,keepHeight,initialWidth,nextWidth,original[4],nextWidth<547?1:0]
+            widthSwitchGeometry=[right,top,keepHeight,initialWidth,nextWidth,original[4],nextNarrow?1:0]
             widthSwitchActive=true
-            widthSwitchProgress=0
             if(settingsBridge.values.reduceMotion){widthSwitchProgress=1;Qt.callLater(root.finishWidthSwitch)}
             else widthSwitchMotion.restart()
         }
@@ -389,6 +424,8 @@ ApplicationWindow {
         } else { savedGeometry=[x,y,width,height]; wasMaximized=visibility===Window.Maximized; showLyrics(); showFullScreen() }
     }
     function changePage(action) {
+        if (managingEqualizerPresets && equalizerPresetsLoader.item &&
+            !equalizerPresetsLoader.item.confirmLeave(function(){root.changePage(action)})) return
         if(appBridge.page===3&&root.settingsSection==="equalizer")prepareEqualizerEdits()
         if(equalizerBridge.hasUnsavedChanges){showEqualizerUnsaved(action,false,false);return}
         if (appBridge.page === 3 && settingsSection === "appearance" && !ensureAppearancePage().confirmLeave()) {
@@ -444,9 +481,17 @@ ApplicationWindow {
         miniTween.duration=settingsBridge.values.reduceMotion||skipMiniAnimation?0:300
         miniMotion.restart()
     }
+    function miniTransitionTarget(){
+        // Keep following the drag while the mini player grows. Otherwise the
+        // animation lands at the threshold and the next resize jumps to the pointer.
+        return !miniMode&&!miniRestorePlacement
+            ? normalResizeTarget(miniMotionTo,miniTransitionCursor,resizeLatestCursor).geometry
+            : miniMotionTo
+    }
     onMiniTransitionProgressChanged:{
         if(!miniSwitching||miniMotionFrom.length!==4)return
-        const p=miniMode?miniTransitionProgress:1-miniTransitionProgress,a=miniMotionFrom,b=miniMotionTo
+        const p=miniMode?miniTransitionProgress:1-miniTransitionProgress
+        const a=miniMotionFrom,b=miniTransitionTarget()
         setMiniGeometry([a[0]+(b[0]-a[0])*p,a[1]+(b[1]-a[1])*p,a[2]+(b[2]-a[2])*p,a[3]+(b[3]-a[3])*p])
     }
     SequentialAnimation {
@@ -457,7 +502,8 @@ ApplicationWindow {
         onFinished:root.finishMiniTransition()
     }
     function finishMiniTransition(){
-        setMiniGeometry(miniMotionTo)
+        const expandingFromDrag=windowResizeActive&&!miniMode&&!miniRestorePlacement
+        setMiniGeometry(miniTransitionTarget())
         if(!miniMode&&miniRestorePlacement){
             if(miniRestoreVisibility===Window.Maximized)showMaximized()
             else if(miniRestoreVisibility===Window.FullScreen)showFullScreen()
@@ -467,7 +513,8 @@ ApplicationWindow {
         miniFlightParts=[]
         miniShortcutTransition=false
         if(windowResizeActive){
-            miniResizeCursor=miniTransitionCursor;miniResizeGeometry=[x,y,width,height]
+            miniResizeCursor=miniTransitionCursor
+            miniResizeGeometry=expandingFromDrag?miniMotionTo:[x,y,width,height]
             Qt.callLater(function(){if(root.windowResizeActive)root.updateWindowResize(root.resizeLatestCursor)})
         }else uiIntegration.endResizeAnchor()
         if(!miniMode){
@@ -549,19 +596,27 @@ ApplicationWindow {
         resizeFixedCorner=Qt.point(edges&Qt.LeftEdge?x+width:edges&Qt.RightEdge?x:x+width/2,edges&Qt.TopEdge?y+height:y)
         return true
     }
+    function normalResizeTarget(base,origin,cursor){
+        const edge=miniResizeEdges,dx=cursor.x-origin.x,dy=cursor.y-origin.y
+        const left=!!(edge&Qt.LeftEdge),right=!!(edge&Qt.RightEdge),top=!!(edge&Qt.TopEdge)
+        const requestedWidth=base[2]+(left?-dx:right?dx:0),requestedHeight=base[3]+(top?-dy:dy)
+        const w=Math.max(414,Math.round(requestedWidth)),h=Math.max(540,Math.round(requestedHeight))
+        const inwardX=left?dx:right?-dx:0
+        return {
+            geometry:[left?base[0]+base[2]-w:base[0],top?base[1]+base[3]-h:base[1],w,h],
+            enterMini:requestedHeight<=476&&(w<547||inwardX>=64)
+        }
+    }
     function updateWindowResize(cursor){
         if(!windowResizeActive)return
         resizeLatestCursor=cursor
         if(miniSwitching)return
-        const b=miniResizeGeometry,edge=miniResizeEdges,dx=cursor.x-miniResizeCursor.x,dy=cursor.y-miniResizeCursor.y
+        const edge=miniResizeEdges
         const left=!!(edge&Qt.LeftEdge),top=!!(edge&Qt.TopEdge)
         if(!miniMode){
-            const right=!!(edge&Qt.RightEdge)
-            const requestedWidth=b[2]+(left?-dx:right?dx:0),requestedHeight=b[3]+(top?-dy:dy)
-            const w=Math.max(414,Math.round(requestedWidth)),h=Math.max(540,Math.round(requestedHeight))
-            setMiniGeometry([left?b[0]+b[2]-w:b[0],top?b[1]+b[3]-h:b[1],w,h])
-            const inwardX=left?dx:right?-dx:0
-            if(requestedHeight<=476&&(w<547||inwardX>=64))enterMiniFromEdge(edge)
+            const target=normalResizeTarget(miniResizeGeometry,miniResizeCursor,cursor)
+            setMiniGeometry(target.geometry)
+            if(target.enterMini)enterMiniFromEdge(edge)
             return
         }
         const horizontal=!!(edge&(Qt.LeftEdge|Qt.RightEdge)),vertical=!!(edge&(Qt.TopEdge|Qt.BottomEdge))
@@ -703,7 +758,8 @@ ApplicationWindow {
     Connections {
         target: upcomingModel
         function onLocateRequested(key){root.locateQueueTrack(key)}
-        function onCountChanged(){if(!upcomingModel.count){root.queueLocateJob=null;queueLocateRouter.stop();narrowQueue.close();upcoming.panelExpanded=false;if(root.lyricsOpen)root.animatePlayer(false)}}
+        function onCountChanged(){if(!upcomingModel.count){root.queueLocateJob=null;queueLocateRouter.stop();narrowQueue.close();upcoming.panelExpanded=false;if(root.lyricsOpen&&!playbackBridge.hasTrack)root.animatePlayer(false)}}
+        function onPendingCleared(){if(root.lyricsOpen)root.animatePlayer(false)}
         function onAboutToActivate(row,key,cover) {
             if(root.miniMode||!root.lyricsOpen||settingsBridge.values.reduceMotion)return
             const origin=upcoming.coverItem(row)
@@ -713,7 +769,23 @@ ApplicationWindow {
             coverMotion.duration=460;coverMotion.restart()
         }
     }
-    Shortcut { sequence: "Escape"; enabled: !root.miniMode&&!root.workspaceVisible && !root.popupOpen; onActivated: {if(upcoming.visible&&upcoming.panelExpanded)upcoming.handleEscape();else if(root.bulkActive)root.clearBulk();else if(root.fullScreenMode)root.toggleFullscreen();else if(root.lyricsOpen)root.animatePlayer(false);else if(appBridge.page===3&&root.settingsSection==="equalizer")root.leaveEqualizer();else upcoming.panelExpanded=false} }
+    Shortcut {
+        sequence: "Escape"
+        enabled: !root.miniMode&&!root.workspaceVisible&&!root.popupOpen
+        onActivated: {
+            if(upcoming.visible&&upcoming.panelExpanded)upcoming.handleEscape()
+            else if(root.bulkActive)root.clearBulk()
+            else if(root.fullScreenMode)root.toggleFullscreen()
+            else if(root.lyricsOpen)root.animatePlayer(false)
+            else if(appBridge.page===3&&root.settingsSection==="equalizer"){
+                if(!equalizerLoader.item||!equalizerLoader.item.cancelPresetCreation())root.leaveEqualizer()
+            }
+            else if(root.managingEqualizerPresets)root.leaveEqualizerPresets()
+            else if(appBridge.page===3&&(root.settingsSection==="vst3"||root.settingsSection==="midi"))root.leaveAudioSettings()
+            else if(appBridge.page===3&&root.settingsSection==="privateFormatConversion")root.changePage(function(){root.settingsSection="settings"})
+            else upcoming.panelExpanded=false
+        }
+    }
     Shortcut {sequence:"Ctrl+O";onActivated:{root.leaveMiniPlayer();root.ensureImportDialog().chooseFiles()}}
     Shortcut {sequence:"Ctrl+Shift+O";onActivated:{root.leaveMiniPlayer();root.ensureImportDialog().chooseFolder()}}
     Shortcut {sequence:"Ctrl+F";enabled:!root.workspaceVisible;onActivated:{root.leaveMiniPlayer();root.navigateOriginal(0);searchFocus.restart()}}
@@ -735,6 +807,10 @@ ApplicationWindow {
             return
         }
         prepareEqualizerEdits()
+        if (managingEqualizerPresets && equalizerPresetsLoader.item &&
+            !equalizerPresetsLoader.item.confirmLeave(function(){root.close()})) {
+            close.accepted=false;feedbackBridge.setClosing(false);return
+        }
         if(equalizerBridge.hasUnsavedChanges){
             close.accepted=false;feedbackBridge.setClosing(false);showEqualizerUnsaved(null,true,false);return
         }
@@ -744,6 +820,13 @@ ApplicationWindow {
         else if(importBridge.unfinished){close.accepted=false;root.awaitingImportClose=true;if(!importBridge.closing)importBridge.beginShutdown()}
         if(!close.accepted)feedbackBridge.setClosing(false)
         else lyricsSearchBridge.cancelInstrumentalBatch()
+    }
+    FileDialog {
+        id: midiSoundFontDialog
+        objectName: "midiSoundFontDialog"
+        title: "导入 MIDI 音色库"
+        nameFilters: ["SoundFont 音色库 (*.sf2 *.sf3)"]
+        onAccepted: settingsBridge.selectMidiSoundFont(selectedFile)
     }
     ConfirmDialog {
         id:equalizerUnsaved;objectName:"equalizerUnsavedDialog";parent:root.popupLayer;anchors.centerIn:parent
@@ -770,7 +853,7 @@ ApplicationWindow {
             ShellButton {objectName:"exitSaveCancel";text:"取消退出";onClicked:{playbackBridge.requestExit(2);root.allowClose=false;root.exitRequested=false;root.awaitingImportClose=false;exitSaveFailure.close()}}
         }
     }
-    onWidthChanged: windowSave.restart()
+    onWidthChanged: if (!widthSwitchActive) windowSave.restart()
     onHeightChanged: windowSave.restart()
     Timer { id: windowSave; interval: 350; onTriggered: if(!root.miniMode&&!root.miniSwitching&&root.visibility!==Window.FullScreen && root.visibility!==Window.Minimized)settingsBridge.saveWindowState(root.width,root.height,root.visibility===Window.Maximized) }
     // Queue only task/page side effects. Start the layout animation while the
@@ -865,7 +948,7 @@ ApplicationWindow {
                             RowLayout {anchors.fill:parent;spacing:4;opacity:1-root.sidebarCondenseProgress;visible:opacity>0
                                 UiText {id:libraryCaption;Layout.fillWidth:true;elide:Text.ElideRight;verticalAlignment:Text.AlignVCenter;text:"音乐资料库";color:Theme.text;basePixelSize:14;font.weight:Font.DemiBold}
                                 IconButton {objectName:"sidebarHistoryButton";visible:settingsBridge.values.historyEntryMode===1;implicitWidth:28;implicitHeight:28;padding:4;symbol:"history";tip:"历史记录";showTooltip:true;onClicked:root.navigateOriginal(6)}
-                                IconButton {objectName:"sidebarSettingsButton";visible:settingsBridge.values.settingsEntryMode===1;implicitWidth:28;implicitHeight:28;padding:4;symbol:"settings";tip:"设置";showTooltip:true;onClicked:root.navigateOriginal(3)}
+                                IconButton {objectName:"sidebarSettingsButton";visible:settingsBridge.values.settingsEntryMode===1;implicitWidth:28;implicitHeight:28;padding:3;symbol:"settings";tip:"设置";showTooltip:true;onClicked:root.navigateOriginal(3)}
                             }
                             Rectangle {objectName:"librarySectionDivider";visible:opacity>0;anchors.centerIn:parent;width:20;height:2;radius:1;color:Theme.secondary;opacity:.5*root.sidebarCondenseProgress}
                         }
@@ -947,7 +1030,7 @@ ApplicationWindow {
                 id: pageSurface;objectName:"pageSurface";width:parent.width;height:parent.height
                 StackLayout {
                     id: pages;objectName:"pageStack";anchors.fill:parent;anchors.topMargin:Math.max(0,Theme.pageContentOffset-(32-root.captionHeight));currentIndex:appBridge.page
-                    LocalPage { id:localPage;backdropSource:paper;onQueueLocateFailed:message=>feedbackBridge.queueNotice(message);onBulkChanged:(active,keys)=>root.updateBulk(localPage,active,keys);onLyricsRequested:(keys,missing)=>root.openLyricsTools(keys,missing);onImportRequested:anchor=>root.ensureImportDialog().openMenu(anchor);onEditRequested:(key,name)=>root.ensurePlaylistEditor().edit(key,name) }
+                    LocalPage { id:localPage;backdropSource:paper;onExpandPlayingRequested:root.showLyrics();onQueueLocateFailed:message=>feedbackBridge.queueNotice(message);onBulkChanged:(active,keys)=>root.updateBulk(localPage,active,keys);onLyricsRequested:(keys,missing)=>root.openLyricsTools(keys,missing);onImportRequested:anchor=>root.ensureImportDialog().openMenu(anchor);onEditRequested:(key,name)=>root.ensurePlaylistEditor().edit(key,name) }
                     DeferredPage {
                         id: playlistsLoader
                         requested: appBridge.page === 1
@@ -956,12 +1039,22 @@ ApplicationWindow {
                     DeferredPage {
                         id: profileLoader
                         requested: appBridge.page === 2
-                        sourceComponent: ProfilePage { id:profilePage;onBulkChanged:(active,keys)=>root.updateBulk(profilePage,active,keys);onLyricsRequested:keys=>root.openLyricsTools(keys,false) }
+                        sourceComponent: ProfilePage {
+                            id:profilePage
+                            widthTransitionProgress:root.widthSwitchProgress
+                            onExpandPlayingRequested:root.showLyrics()
+                            onBulkChanged:(active,keys)=>root.updateBulk(profilePage,active,keys)
+                            onLyricsRequested:keys=>root.openLyricsTools(keys,false)
+                        }
                     }
                     Item {
                         StackLayout {
                             anchors.fill:parent
-                            currentIndex:root.settingsSection==="ai"?1:root.settingsSection==="appearance"?2:root.settingsSection==="log"?3:root.settingsSection==="platforms"?4:root.settingsSection==="equalizer"?5:0
+                            currentIndex:root.settingsSection==="ai"?1:root.settingsSection==="appearance"?2:
+                                root.settingsSection==="log"?3:root.settingsSection==="platforms"?4:
+                                root.settingsSection==="equalizer"?5:root.settingsSection==="vst3"?6:
+                                root.settingsSection==="midi"?7:root.settingsSection==="equalizerPresets"?8:
+                                root.settingsSection==="privateFormatConversion"?9:0
                             DeferredPage {
                                 id: settingsLoader;recyclable:true
                                 requested: appBridge.page === 3 && root.settingsSection === "settings"
@@ -971,7 +1064,26 @@ ApplicationWindow {
                                     function beginWidthTransition(){settingsPage.beginWidthTransition()}
                                     function endWidthTransition(){settingsPage.endWidthTransition()}
                                     function canUnloadPage(){return settingsPage.canUnloadPage()}
-                                    SettingsPage { id:settingsPage;onEqualizerRequested:root.openEqualizer();onVersionLogRequested:root.changePage(function(){root.settingsSection="log"});anchors.fill:parent;anchors.leftMargin:Theme.pageMargin;anchors.rightMargin:Theme.pageMargin;anchors.topMargin:28;anchors.bottomMargin:0;onAiRequested:root.changePage(function(){root.settingsSection="ai"});onPlatformsRequested:root.changePage(function(){root.settingsSection="platforms"});onAppearanceRequested:{settingsBridge.beginAppearance();root.changePage(function(){root.settingsSection="appearance"})} } }
+                                    SettingsPage {
+                                        id: settingsPage
+                                        anchors.fill: parent
+                                        anchors.leftMargin: Theme.pageMargin
+                                        anchors.rightMargin: Theme.pageMargin
+                                        anchors.topMargin: 28
+                                        onEqualizerRequested: root.openEqualizer()
+                                        onVersionLogRequested: root.changePage(function(){root.settingsSection="log"})
+                                        onAiRequested: root.changePage(function(){root.settingsSection="ai"})
+                                        onPlatformsRequested: root.changePage(function(){root.settingsSection="platforms"})
+                                        onAppearanceRequested: {
+                                            settingsBridge.beginAppearance()
+                                            root.changePage(function(){root.settingsSection="appearance"})
+                                        }
+                                        onVst3Requested: root.changePage(function(){root.settingsSection="vst3"})
+                                        onMidiRequested: root.changePage(function(){root.settingsSection="midi"})
+                                        onPrivateFormatConversionRequested: root.changePage(function(){root.settingsSection="privateFormatConversion"})
+                                        onMidiImportRequested: midiSoundFontDialog.open()
+                                    }
+                                }
                             }
                             DeferredPage {
                                 id: aiLoader;recyclable:true
@@ -1029,13 +1141,61 @@ ApplicationWindow {
                                 id:equalizerLoader;objectName:"equalizerPageLoader"
                                 requested:appBridge.page===3&&root.settingsSection==="equalizer"
                                 onLoaded:item.forceActiveFocus()
-                                sourceComponent:EqualizerPage {backdropSource:paper;backText:root.equalizerBackText;onBackRequested:root.leaveEqualizer()}
+                                sourceComponent: EqualizerPage {
+                                    backdropSource: paper
+                                    backText: root.equalizerBackText
+                                    minimumSingleColumnWidth: root.normalMinimumWidth - 2 * Theme.compactPageMargin
+                                    onBackRequested: root.leaveEqualizer()
+                                    onPresetManagerRequested: presetId => root.openEqualizerPresets(presetId)
+                                }
+                            }
+                            DeferredPage {
+                                recyclable: true
+                                requested: appBridge.page === 3 && root.settingsSection === "vst3"
+                                sourceComponent: AudioSettingsPage {
+                                    objectName: "vst3SettingsPage"
+                                    title: "VST3 效果链"
+                                    onBackRequested: root.leaveAudioSettings()
+                                    form: Vst3Settings {
+                                        bridge: vst3Preview
+                                        onEqualizerRequested: root.openEqualizer()
+                                    }
+                                }
+                            }
+                            DeferredPage {
+                                recyclable: true
+                                requested: appBridge.page === 3 && root.settingsSection === "midi"
+                                sourceComponent: AudioSettingsPage {
+                                    objectName: "midiSettingsPage"
+                                    title: "MIDI 设置"
+                                    onBackRequested: root.leaveAudioSettings()
+                                    form: MidiSettings {
+                                        onImportRequested: midiSoundFontDialog.open()
+                                    }
+                                }
+                            }
+                            DeferredPage {
+                                id: equalizerPresetsLoader
+                                recyclable: true
+                                requested: root.managingEqualizerPresets
+                                sourceComponent: EqualizerPresetsPage {
+                                    initialPresetId: root.managedPresetId
+                                    minimumSingleColumnWidth: root.normalMinimumWidth - 2 * Theme.compactPageMargin
+                                    onBackRequested: root.leaveEqualizerPresets()
+                                }
+                            }
+                            DeferredPage {
+                                recyclable: true
+                                requested: appBridge.page === 3 && root.settingsSection === "privateFormatConversion"
+                                sourceComponent: PrivateFormatConversionPage {
+                                    onBackRequested: root.changePage(function(){root.settingsSection="settings"})
+                                }
                             }
                         }
                     }
                     DeferredPage {
                         id:discoverLoader;requested:appBridge.page===4
-                        sourceComponent:DiscoverPage {backdropSource:paper;deferInitialCatalog:!!root.queueLocateJob;onQueueLocateFailed:message=>feedbackBridge.queueNotice(message)}
+                        sourceComponent:DiscoverPage {backdropSource:paper;onExpandPlayingRequested:root.showLyrics();deferInitialCatalog:!!root.queueLocateJob;onQueueLocateFailed:message=>feedbackBridge.queueNotice(message)}
                     }
                     DeferredPage {requested:appBridge.page===5;recyclable:true;sourceComponent:HistoryPage {backdropSource:paper}}
 
@@ -1351,8 +1511,23 @@ ApplicationWindow {
             id:compactNavigationContent
             spacing:10
             transform:Translate{x:-(compactNavigationMenu.width+8)*(1-compactNavigationMenu.slideProgress)}
-            UiText {text:"Relaxer";basePixelSize:23;font.weight:Font.DemiBold;color:Theme.text;Layout.preferredHeight:34;Layout.fillWidth:true
-                MouseArea {anchors.fill:parent;acceptedButtons:Qt.RightButton;onClicked:mouse=>{if(root.sidebarSections.length===0)brandMenu.popup(parent,mouse.x,mouse.y)}}
+            Item {
+                Layout.preferredHeight:Math.max(34,compactBrandLabel.implicitHeight)
+                Layout.fillWidth:true
+                Image {
+                    id:compactLogo;objectName:"compactSidebarLogo"
+                    anchors.left:parent.left;anchors.verticalCenter:parent.verticalCenter
+                    width:30;height:30;source:"qrc:/icon.svg";fillMode:Image.PreserveAspectFit
+                    smooth:true;mipmap:true
+                    sourceSize:Qt.size(Math.ceil(width*Math.max(2,root.devicePixelRatio)),Math.ceil(height*Math.max(2,root.devicePixelRatio)))
+                }
+                UiText {
+                    id:compactBrandLabel
+                    anchors.left:compactLogo.right;anchors.leftMargin:8;anchors.right:parent.right
+                    anchors.verticalCenter:parent.verticalCenter
+                    text:"Relaxer";basePixelSize:23;font.weight:Font.DemiBold;color:Theme.text;elide:Text.ElideRight
+                }
+                MouseArea {objectName:"compactBrandFallbackArea";anchors.fill:parent;acceptedButtons:Qt.RightButton;onClicked:mouse=>{if(root.sidebarSections.length===0)brandMenu.popup(parent,mouse.x,mouse.y)}}
             }
             ListView {
                 id:compactPlaylists;objectName:"compactPlaylistNavigation"
@@ -1367,7 +1542,7 @@ ApplicationWindow {
                     RowLayout {width:parent.width;height:28;visible:root.sidebarSections.length>0;spacing:2
                         UiText {text:"音乐资料库";color:Theme.secondary;basePixelSize:13;Layout.fillWidth:true;elide:Text.ElideRight}
                         IconButton {objectName:"compactHistoryButton";visible:settingsBridge.values.historyEntryMode===1;implicitWidth:28;implicitHeight:28;padding:4;symbol:"history";tip:"历史记录";onClicked:{compactNavigationMenu.close();root.navigateOriginal(6)}}
-                        IconButton {objectName:"compactSettingsButton";visible:settingsBridge.values.settingsEntryMode===1;implicitWidth:28;implicitHeight:28;padding:4;symbol:"settings";tip:"设置";onClicked:{compactNavigationMenu.close();root.navigateOriginal(3)}}
+                        IconButton {objectName:"compactSettingsButton";visible:settingsBridge.values.settingsEntryMode===1;implicitWidth:28;implicitHeight:28;padding:3;symbol:"settings";tip:"设置";onClicked:{compactNavigationMenu.close();root.navigateOriginal(3)}}
                     }
                     Column {
                         width:parent.width;spacing:root.sidebarRowSpacing

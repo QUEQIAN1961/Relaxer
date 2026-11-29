@@ -151,14 +151,15 @@ bool UpcomingModel::removeTracks(const QStringList &keys){
     auto order=m_facade->editableUpcoming();QSet<qint64> selected;
     for(const auto &key:keys){const auto id=key.toLongLong();if(!m_ids.contains(id)||id==m_facade->current().id)return false;selected.insert(id);}
     for(auto id:selected)order.removeAll(id);
+    if (order.isEmpty()) return clearPending();
     const bool ok=m_facade->editUpcoming(order);if(ok){schedule(true);refresh();}return ok;
 }
 bool UpcomingModel::clearPending(){
     if(!m_facade||m_facade->isShutdown()||!count())return false;
-    if (!m_facade->editUpcoming({})) return false;
-    m_facade->pause();
+    if (!m_facade->editUpcoming({}, true)) return false;
     schedule(true);
     refresh();
+    emit pendingCleared();
     return true;
 }
 bool UpcomingModel::locateTrack(const QString &key){

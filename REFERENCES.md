@@ -22,6 +22,34 @@ Relaxer 由 QUEQIAN 开发，自有代码以 GNU GPL 第 3 版发布，第三方
 
 本次没有采用 wiliwili 的界面、图标、字体、音视频样本、borealis、CPR、pystring、第三方 MD5 代码、libmpv 或其预编译依赖。B站入口的小电视符号由 Relaxer 自行绘制；登录二维码沿用本项目已有 Nayuki QR Code generator（MIT），其原始版权与许可继续保留。Qt、FFmpeg 及其依赖沿用 Relaxer 已有实际构建，不能以 wiliwili 的 GPL 标签覆盖它们的独立许可。详情见 THIRD_PARTY_NOTICES.md。
 
+## Kubai Icons
+
+「设置」线框图标取自 [`kubai-icons` 0.17.0 的 Settings line 图标](https://cdn.jsdelivr.net/npm/kubai-icons@0.17.0/dist/line/icons/settings.js)，仅用静态矢量路径，使用 Relaxer 的主题色，描边按其他导航图标的线宽换算，不包含上游动画或运行时代码。以下是 [该发行包的 MIT 许可证](https://cdn.jsdelivr.net/npm/kubai-icons@0.17.0/LICENSE)：
+
+```text
+MIT License
+
+Copyright (c) 2026 Kubai087 and the Kubai Icons contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## 对应源码与发行
 
 - Relaxer 仓库：<https://github.com/QUEQIAN1961/Relaxer>；本版精确源码标签为 `v0.2.6-GA`，发行附件同处提供 `Relaxer-V0.2.6-GA-Source.zip`。
@@ -43,3 +71,4 @@ Relaxer 由 QUEQIAN 开发，自有代码以 GNU GPL 第 3 版发布，第三方
 - 本项目修改者 QUEQIAN，日期 2026-11-14；适配文件为 `src/ui-bridge/additional-music-bridge.cpp/.h`、`qishui-protocol.h`、`kugou-protocol.h`。原许可位于 `docs/third-party/music-platforms/`，同时在程序的“开源许可与致谢”提供全文；详细范围见该目录 README。对应源码按上文同版发行安排提供，未公开的新修改不能用旧发行源码冒充。
 
 完整第三方说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。其中包括 Qt/FFmpeg、FluidSynth、二维码、morphicons、音乐平台适配与已有资源的独立归属和对应源码材料。
+- 下载与私有音频转换参考 MusicKey（MIT，`5ee0d19c28021348f89a78933c99c7567c135cf5`）的 QMC、KGM 流式解析及酷狗公开格式数据，以及 qishui-decrypt（MIT，`d360c20a697f9988c6b567c924af5b9784d18390`）的汽水文件密钥解析。C++ 适配位于 `src/ui-bridge/private-audio.cpp`，保留许可位于 `docs/third-party/music-platforms/`。B 站下载使用本项目的选轨和 FFmpeg 封装，参考 BBDownT 的下载模式。

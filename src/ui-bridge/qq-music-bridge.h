@@ -54,8 +54,8 @@ public:
     void resolveDownload(const QVariantMap &song,const QString &quality);
     Q_INVOKABLE void openPlaylist(const QString &id);
     Q_INVOKABLE void recommend();
-    Q_INVOKABLE void playSong(const QString &id);
-    void playSongs(const QStringList &ids,const QString &start);
+    Q_INVOKABLE void playSong(const QString &id,bool keepPlaying=false);
+    void playSongs(const QStringList &ids,const QString &start,bool keepPlaying=false);
     Q_INVOKABLE bool batchSongs(const QStringList &ids,const QString &action);
     void savePinnedPlaylist(const QString &id){m_pageCache.savePinned("playlist:"+id);}
     Q_INVOKABLE void cancelRecommendation();
@@ -99,6 +99,7 @@ private:
     void exchangeLogin(const QString &code,quint64 revision);
     void acceptCredential(const QJsonObject &data,quint64 revision);
     void refreshAccount();
+    QString qqLoginNickname() const;
     void saveSession();
     void installMusicCookies();
     QString userId() const;
@@ -107,7 +108,18 @@ private:
     void fetchPlaylistPage(const std::shared_ptr<PlaylistLoad> &load);
     QVariantMap song(const QJsonObject &object) const;
     void requestSource(qint64 id);
-    void loadExtras(qint64 id);
+    struct QualityResource {
+        QList<QUrl> urls;
+        QString format,error;
+        bool tryLower=false,temporary=false,preview=false;
+    };
+    using QualityResourceDone=std::function<void(const QualityResource &)>;
+    void requestQualityResource(const QVariantMap &song,const QString &quality,QualityResourceDone done,bool previewOnly=false);
+    void requestPlaybackQuality(qint64 id,quint64 revision,const QVariantMap &song,const QString &quality,
+                                const QList<QUrl> &preview={});
+    void requestPreview(qint64 id,quint64 revision,const QVariantMap &song,const QList<QUrl> &urls={});
+    void resolveDownloadAtQuality(const QVariantMap &song,const QString &quality);
+    void requestLyrics(qint64 id);
     void rankWithAi();
     bool beginPage(const QString &key);
     void openCollection(const QString &kind,const QString &id);

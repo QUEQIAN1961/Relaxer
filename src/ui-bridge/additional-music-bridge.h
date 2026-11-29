@@ -49,9 +49,9 @@ public:
     Q_INVOKABLE void showPage(const QString &kind,const QString &argument,bool refresh=false);
     Q_INVOKABLE void search(const QString &query,int category=0);
     Q_INVOKABLE void openPlaylist(const QString &id);
-    Q_INVOKABLE void playSong(const QString &id);
+    Q_INVOKABLE void playSong(const QString &id,bool keepPlaying=false);
     Q_INVOKABLE void cancelRecommendation();
-    void playSongs(const QStringList &ids,const QString &start);
+    void playSongs(const QStringList &ids,const QString &start,bool keepPlaying=false);
     Q_INVOKABLE bool batchSongs(const QStringList &ids,const QString &action);
     void savePinnedPlaylist(const QString &id);
     void resolveDownload(const QVariantMap &song,const QString &quality);
@@ -91,6 +91,7 @@ private:
     QString name()const{return m_platform==Kugou?QStringLiteral("酷狗音乐"):QStringLiteral("汽水音乐");}
     QString sessionPath()const;
     void saveSession();void refreshAccount();void pollLogin();
+    void refreshKugouNickname(quint64 revision);
     void status(const QString &text){m_status=text;emit changed();}
     void abort(const QString &purpose);
     void request(const QUrl &url,const QByteArray &body,const QByteArray &type,const QString &purpose,Done done,
@@ -105,13 +106,22 @@ private:
     void registerKugou(const QString &purpose,Done done);
     void readSodaPlaylists(quint64 revision,int collection=0,const QString &cursor={},QVariantList rows={},QSet<QString> cursors={});
     void requestSodaPlaylist(const QString &id,Done done,bool legacy,bool fallback);
-    void loadKugouCovers(quint64 revision,const QStringList &ids,int offset=0);
+    void loadKugouMetadata(quint64 revision,const QStringList &ids,int offset=0);
     void setSongs(const QJsonValue &response);
     void registerSongs(QVariantList rows);
     void readCatalog(const QString &kind,const QString &argument);
     void cachePage();
     void requestSource(qint64 id);
-    void resolveSource(const QVariantMap &song,const QString &quality,Done done);
-    void resolveSodaAudio(const QJsonObject &response,const QString &quality,Done done,bool preview=false);
+    void requestPlaybackQuality(qint64 id,quint64 revision,const QVariantMap &song,const QString &quality,
+                                qint64 fullDuration,const QJsonObject &preview={});
+    void requestKugouPreview(qint64 id,quint64 revision,const QVariantMap &song,qint64 fullDuration,
+                             const QJsonObject &available={});
+    void requestSodaPreview(qint64 id,quint64 revision,const QVariantMap &song,qint64 fullDuration);
+    void startResolvedPlayback(qint64 id,const QJsonObject &source,qint64 fullDuration,std::function<void()> fallback={});
+    void resolveDownloadAtQuality(const QVariantMap &song,const QString &quality);
+    void resolveSource(const QVariantMap &song,const QString &quality,Done done,bool download=false,bool previewOnly=false);
+    void resolveKugouSource(const QVariantMap &song,const QString &quality,const QString &hash,
+                            const QString &purpose,Done done,bool allowPreview=false);
+    void resolveSodaAudio(const QJsonObject &response,const QString &quality,Done done,bool preview=false,bool download=false);
 };
 }

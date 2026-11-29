@@ -16,6 +16,7 @@ class EqualizerBridge final:public QObject {
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY changed)
     Q_PROPERTY(QVariantList response READ response NOTIFY changed)
     Q_PROPERTY(QVariantList presets READ presets NOTIFY changed)
+    Q_PROPERTY(QString appliedPresetId READ appliedPresetId NOTIFY changed)
     Q_PROPERTY(QVariantList targets READ targets NOTIFY changed)
     Q_PROPERTY(QString targetKey READ targetKey NOTIFY changed)
     Q_PROPERTY(QVariantMap target READ target NOTIFY changed)
@@ -47,6 +48,9 @@ public:
     QVariantMap settings()const;
     QVariantList response()const;
     QVariantList presets()const;
+    QString appliedPresetId()const;
+    Q_INVOKABLE QVariantList responseFor(const QVariantMap &settings, int sampleRate) const;
+    Q_INVOKABLE double headroomFor(const QVariantMap &settings, int sampleRate) const;
     QVariantList targets()const;
     QVariantMap target()const;
     QVariantMap active()const;
@@ -64,12 +68,16 @@ public:
     Q_INVOKABLE bool requestPlaylist(const QString &key);
     Q_INVOKABLE bool requestPlatform(const QString &provider);
     Q_INVOKABLE bool setOption(const QString &key,const QVariant &value);
+    Q_INVOKABLE bool setActiveEnabled(bool enabled);
     Q_INVOKABLE bool setBand(int index,const QString &key,const QVariant &value);
     Q_INVOKABLE bool setBandPoint(int index,double frequency,double gain);
     Q_INVOKABLE void reset();
     Q_INVOKABLE bool usePreset(const QString &id);
     Q_INVOKABLE bool savePreset(const QString &name);
     Q_INVOKABLE bool removePreset(const QString &id);
+    Q_INVOKABLE bool movePreset(const QString &id, int direction);
+    Q_INVOKABLE bool setPresetShown(const QString &id, bool shown);
+    Q_INVOKABLE bool updatePreset(const QString &id, const QString &name, const QVariantMap &settings);
     Q_INVOKABLE bool flush();
     bool unsavedChanges()const{return m_dirty;}
     bool hasUnsavedChanges()const{return m_dirty||!m_presetDraft.trimmed().isEmpty();}
@@ -93,6 +101,7 @@ private:
     QPointer<TrackListModel> m_source;
     audio::PeqConfig m_config,m_global,m_effective;
     QJsonArray m_presets;
+    QString m_globalPresetId;
     QJsonObject m_rules;
     QVariantList m_baseTargets;
     QVariantMap m_requestedTarget;
@@ -121,7 +130,11 @@ private:
     audio::PeqConfig configuration(const QString &key)const;
     void refreshPlayback();
     void publishEffective();
-    void update();
+    void update(const QString &presetId = {});
+    int presetIndex(const QString &id) const;
+    QString presetFor(const QString &sourceKey, const audio::PeqConfig &config) const;
+    bool storePresets(const QJsonArray &presets);
+    bool validPresetName(const QString &name, int except = -1);
     void markDirty();
     QJsonObject document()const;
     bool requestTarget(const QVariantMap &row,bool openEditor);

@@ -27,7 +27,7 @@ Item {
         RowLayout {
             Layout.fillWidth:true
             UiText {text:"版本日志";basePixelSize:28;font.weight:Font.DemiBold;color:Theme.text;Layout.fillWidth:true;Layout.minimumWidth:0;elide:Text.ElideRight}
-            ShellButton {objectName:"openLegalNotices";text:"开源许可与致谢";flat:true;onClicked:legalNotices.open()}
+            ShellButton {objectName:"openLegalNotices";text:"许可与致谢";flat:true;onClicked:legalNotices.open()}
             ShellButton{objectName:"versionLogBack";text:"返回设置";flat:true;onClicked:{page.shown=3;page.backRequested()}}
         }
         ScrollView {

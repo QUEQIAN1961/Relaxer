@@ -9,7 +9,15 @@ LyricsModel::LyricsModel(Library *library,PlaybackFacade *facade,QObject *parent
     Q_ASSERT(library->thread()==thread()&&facade->thread()==thread());
     m_reload.setSingleShot(true);connect(&m_reload,&QTimer::timeout,this,&LyricsModel::readCurrent);
     connect(library,&Library::changed,this,&LyricsModel::schedule);
-    connect(facade,&PlaybackFacade::trackChanged,this,[this]{clear();schedule();});
+    connect(facade,&PlaybackFacade::trackChanged,this,[this]{
+        const auto track=m_facade->current();
+        // Starting or retrying playback also emits trackChanged for the same online song.
+        if(m_facade->onlineActive()&&m_track.id==track.id&&m_track.hash==track.hash)return;
+        clear();schedule();
+    });
+    connect(facade,&PlaybackFacade::onlineSourceRequested,this,[this]{
+        if(!m_onlineLyricsRequested)reload();
+    });
     connect(facade,&PlaybackFacade::positionChanged,this,[this](qint64 p,qint64){position(p);});
     connect(library,&QObject::destroyed,this,[this]{m_library=nullptr;m_reload.stop();clear();});
     connect(facade,&QObject::destroyed,this,[this]{m_facade=nullptr;m_reload.stop();clear();});
@@ -32,7 +40,7 @@ QVariant LyricsModel::data(const QModelIndex &index,int role) const {
     }
 }
 QString LyricsModel::status() const {
-    if(m_loading)return "正在读取本地歌词";
+    if(m_loading)return m_facade&&m_facade->onlineActive()?"正在加载在线歌词":"正在读取本地歌词";
     if(!m_error.isEmpty())return "歌词读取失败";
     if(!m_track.id)return "选择一首音乐";
     if(m_timeline.instrumental)return "纯音乐，请欣赏";
@@ -45,6 +53,7 @@ QString LyricsModel::status() const {
     return timed()?"本地时间轴歌词":"文本歌词 · 无有效时间轴";
 }
 void LyricsModel::clear() {
+    ++m_onlineLyricsRevision;m_onlineLyricsRequested=false;
     beginResetModel();m_rows.clear();m_track={};m_source.clear();m_presented.clear();m_timeline={};
     m_current=-1;m_offset=0;m_preview=false;m_error.clear();m_loading=false;endResetModel();
     if(!m_cover.isEmpty()){m_cover=QUrl();emit artworkChanged();}
@@ -54,11 +63,26 @@ void LyricsModel::schedule(){
     if(!m_loading&&m_facade&&(m_track.id!=m_facade->current().id||m_force)){m_loading=true;emit documentChanged();}
     if(!m_reload.isActive())m_reload.start(0);
 }
-void LyricsModel::reload(){m_force=true;schedule();}
+void LyricsModel::reload() {
+    // Coalesce a duplicate request while it is in flight. An explicit reload
+    // after a completed response may pick up lyrics the service has since added.
+    if(!m_loading&&m_facade&&m_facade->onlineActive())m_onlineLyricsRequested=false;
+    m_force=true;
+    schedule();
+}
 void LyricsModel::readCurrent() {
     if(!m_library||!m_facade){clear();return;}
     if(m_facade->onlineActive()){
-        m_track=m_facade->current();m_loading=false;m_force=false;emit documentChanged();return;
+        const auto track=m_facade->current();
+        const bool request=m_force||m_track.id!=track.id||m_track.hash!=track.hash;
+        m_track=track;
+        m_force=false;
+        if(!m_onlineLyricsRequested){
+            m_loading=false;
+            if(request)emit onlineLyricsRequested(track.id);
+        }
+        emit documentChanged();
+        return;
     }
     Q_ASSERT(QThread::currentThread()==thread());
     const auto live=m_facade->current();const auto track=m_library->track(live.id);
@@ -135,5 +159,26 @@ void LyricsModel::presentTranslation(const TranslationSummary &summary) {
 void LyricsModel::setOnlineLyrics(qint64 id,const QByteArray &bytes){
     if(!m_facade||!m_facade->onlineActive()||m_facade->current().id!=id)return;
     m_track=m_facade->current();m_offset=0;m_error.clear();m_loading=false;m_source=bytes;present(bytes,false);emit offsetChanged();emit documentChanged();
+}
+quint64 LyricsModel::beginOnlineLyrics(qint64 id)
+{
+    if(m_onlineLyricsRequested||!m_facade||!m_facade->onlineActive()||m_facade->current().id!=id)
+        return 0;
+    m_onlineLyricsRequested=true;
+    m_loading=true;
+    return ++m_onlineLyricsRevision;
+}
+
+void LyricsModel::finishOnlineLyrics(qint64 id,quint64 request,const QByteArray &bytes,bool ok)
+{
+    if(request!=m_onlineLyricsRevision||!m_facade||!m_facade->onlineActive()||m_facade->current().id!=id)
+        return;
+    if(ok) {
+        setOnlineLyrics(id,bytes);
+    } else {
+        m_onlineLyricsRequested=false;
+        m_loading=false;
+        emit documentChanged();
+    }
 }
 }

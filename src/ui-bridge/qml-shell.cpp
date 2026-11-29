@@ -10,7 +10,11 @@
 #include <QTimer>
 #include <QQmlNetworkAccessManagerFactory>
 
-static void initializeQmlResources() { Q_INIT_RESOURCE(qml); }
+static void initializeQmlResources() {
+    Q_INIT_RESOURCE(qml);
+    static const int cachedArtworkType=qmlRegisterType<relaxer::CachedArtworkItem>("Relaxer.Artwork",1,0,"CachedArtwork");
+    Q_UNUSED(cachedArtworkType)
+}
 namespace relaxer {
 namespace {
 class QmlHttpNetwork final:public QNetworkAccessManager {
@@ -29,6 +33,7 @@ QmlShell::QmlShell(Library *library, QObject *parent, bool decodeOnly,ai::AiRunt
                    std::unique_ptr<TranslationBrowserBackend> browser, SettingsBridge::SystemThemeReader systemTheme,
                    QNetworkAccessManager *searchTransport, QVector<LyricsSearchSource> searchSources)
     : QObject(parent), m_feedback(this), m_facade(library, this, decodeOnly), m_appBridge(library, this), m_equalizer(library,this),
+      m_vst3Preview(m_facade.backend(), library, this),
       m_playbackBridge(&m_facade, this, library), m_tracks(library, this), m_trackView(&m_tracks, this),
       m_playlists(library, this), m_libraryBridge(library, &m_facade, &m_tracks, &m_trackView, &m_playlists, this),
       m_queue(library, &m_facade, this),
@@ -87,6 +92,7 @@ QmlShell::QmlShell(Library *library, QObject *parent, bool decodeOnly,ai::AiRunt
                     qMakePair("uiIntegration",static_cast<QObject *>(&m_uiIntegration)),
                     qMakePair("settingsBridge",static_cast<QObject *>(&m_settings)),
                     qMakePair("equalizerBridge",static_cast<QObject *>(&m_equalizer)),
+                    qMakePair("vst3Preview",static_cast<QObject *>(&m_vst3Preview)),
                     qMakePair("importBridge",static_cast<QObject *>(&m_importBridge)),
                     qMakePair("aiBridge",static_cast<QObject *>(&m_aiBridge)),
                     qMakePair("translationBridge",static_cast<QObject *>(&m_translationBridge)),
@@ -98,10 +104,24 @@ QmlShell::QmlShell(Library *library, QObject *parent, bool decodeOnly,ai::AiRunt
     }
     connect(m_facade.backend(),&Playback::midiSoundFontFallback,this,[this](const QString &message){m_feedback.post("MIDI","Warning",message);});
     connect(&m_queue, &QueueListModel::missingTracks, &m_libraryBridge, &LibraryBridge::forgetMissing, Qt::QueuedConnection);
+    connect(&m_facade,&PlaybackFacade::trackChanged,this,[this]{
+        const auto track=m_facade.current();
+        if(isNeteaseVideoTrack(track))m_onlineMusic.enrichVideoTags({
+            {"id",track.hash.mid(8)},{"title",track.title},{"artist",track.artist},{"album",track.album}});
+    });
     connect(&m_playbackBridge,&PlaybackBridge::onlineArtworkDetailRequested,&m_onlineArtwork,&OnlineArtworkCache::setExpanded);
     connect(&m_onlineMusic,&OnlineMusicBridge::downloadReady,&m_onlineDownloads,&OnlineDownloadBridge::chooseDestination);
     connect(&m_qqMusic,&QqMusicBridge::downloadReady,&m_onlineDownloads,&OnlineDownloadBridge::chooseDestination);
-    connect(&m_onlineDownloads,&OnlineDownloadBridge::resolveRequested,this,[this](const QVariantMap &song,const QString &quality){const auto provider=song.value("provider").toString();if(provider=="qq")m_qqMusic.resolveDownload(song,quality);else if(provider=="kugou")m_kugouMusic.resolveDownload(song,quality);else if(provider=="qishui")m_sodaMusic.resolveDownload(song,quality);else m_onlineMusic.resolveDownload(song,quality);});
+    connect(&m_bilibili,&BilibiliBridge::downloadReady,&m_onlineDownloads,&OnlineDownloadBridge::chooseDestination);
+    connect(&m_bilibili,&BilibiliBridge::downloadFailed,&m_onlineDownloads,&OnlineDownloadBridge::resolutionFailed);
+    connect(&m_onlineDownloads,&OnlineDownloadBridge::resolveRequested,this,[this](const QVariantMap &song,const QString &quality){
+        const auto provider=song.value("provider").toString();
+        if(provider=="qq")m_qqMusic.resolveDownload(song,quality);
+        else if(provider=="kugou")m_kugouMusic.resolveDownload(song,quality);
+        else if(provider=="qishui")m_sodaMusic.resolveDownload(song,quality);
+        else if(provider=="bilibili")m_bilibili.resolveDownload(song,quality);
+        else m_onlineMusic.resolveDownload(song,quality);
+    });
     connect(&m_onlineMusic,&OnlineMusicBridge::downloadFailed,&m_onlineDownloads,&OnlineDownloadBridge::resolutionFailed);
     connect(&m_qqMusic,&QqMusicBridge::downloadFailed,&m_onlineDownloads,&OnlineDownloadBridge::resolutionFailed);
     connect(&m_libraryBridge,&LibraryBridge::cloudPlaylistRequested,this,[this](const QString &provider,const QString &id){if(provider=="qq"){m_qqMusic.activate();m_qqMusic.openPlaylist(id);}else if(provider=="kugou"){m_kugouMusic.activate();m_kugouMusic.openPlaylist(id);}else if(provider=="qishui"){m_sodaMusic.activate();m_sodaMusic.openPlaylist(id);}else if(provider=="bilibili"){m_bilibili.activate();m_bilibili.openPlaylist(id);}else{m_onlineMusic.activate();m_onlineMusic.openPlaylist(id);}});
@@ -111,7 +131,7 @@ QmlShell::QmlShell(Library *library, QObject *parent, bool decodeOnly,ai::AiRunt
     connect(&m_bilibili,&BilibiliBridge::playlistMissing,this,[this](const QString &id){fallbackMissingPlaylist("bilibili",id);},Qt::QueuedConnection);
     connect(&m_libraryBridge,&LibraryBridge::playlistChanged,this,[this]{if(m_libraryBridge.playlistId()!=m_restoredCloudKey)m_restoredCloudKey.clear();});
     connect(&m_appBridge,&AppBridge::pageChanged,this,[this]{if(m_appBridge.page()!=0)m_restoredCloudKey.clear();});
-    connect(&m_libraryBridge,&LibraryBridge::cloudPlayRequested,this,[this](const QString &provider,const QStringList &ids,const QString &start){if(provider=="qq")m_qqMusic.playSongs(ids,start);else if(provider=="kugou")m_kugouMusic.playSongs(ids,start);else if(provider=="qishui")m_sodaMusic.playSongs(ids,start);else if(provider=="bilibili")m_bilibili.playSongs(ids,start);else m_onlineMusic.playSongs(ids,start);});
+    connect(&m_libraryBridge,&LibraryBridge::cloudPlayRequested,this,[this](const QString &provider,const QStringList &ids,const QString &start,bool keepPlaying){if(provider=="qq")m_qqMusic.playSongs(ids,start,keepPlaying);else if(provider=="kugou")m_kugouMusic.playSongs(ids,start,keepPlaying);else if(provider=="qishui")m_sodaMusic.playSongs(ids,start,keepPlaying);else if(provider=="bilibili")m_bilibili.playSongs(ids,start,keepPlaying);else m_onlineMusic.playSongs(ids,start,keepPlaying);});
     connect(&m_bilibili,&BilibiliBridge::songsChanged,this,[this]{m_libraryBridge.setCloudSongs("bilibili",m_bilibili.currentPlaylist(),m_bilibili.songs());m_equalizer.rememberCloudSongs("bilibili",m_bilibili.currentPlaylist(),m_bilibili.songs());});
     connect(&m_onlineMusic,&OnlineMusicBridge::songsChanged,this,[this]{m_libraryBridge.setCloudSongs("netease",m_onlineMusic.currentPlaylist(),m_onlineMusic.songs());m_equalizer.rememberCloudSongs("netease",m_onlineMusic.currentPlaylist(),m_onlineMusic.songs());});
     connect(&m_qqMusic,&QqMusicBridge::songsChanged,this,[this]{m_libraryBridge.setCloudSongs("qq",m_qqMusic.currentPlaylist(),m_qqMusic.songs());m_equalizer.rememberCloudSongs("qq",m_qqMusic.currentPlaylist(),m_qqMusic.songs());});
@@ -154,7 +174,10 @@ QmlShell::QmlShell(Library *library, QObject *parent, bool decodeOnly,ai::AiRunt
     });
     connect(&m_importBridge,&ImportBridge::rejected,this,[this](const QString &message){m_feedback.post("Import","Error","无法开始导入",message,{}, {},true);});
     connect(&m_onlineDownloads,&OnlineDownloadBridge::favoriteImportFailed,this,[this](const QString &message){
-        m_feedback.post("Download","Warning","下载已保留，未能将收藏切换为本地歌曲",message);
+        m_feedback.post("Download","Warning","文件已保留，自动导入失败",message);
+    });
+    connect(&m_onlineDownloads,&OnlineDownloadBridge::downloadFailed,this,[this](const QString &title,const QString &reason){
+        m_feedback.post("Download","Error",reason,title);
     });
     m_onlineDownloads.attachFavoriteImporter(&m_import);
     connect(&m_searchBridge,&LyricsSearchBridge::operationFailed,this,[this](const QString &target,const QString &message){m_feedback.post("Lyrics","Error","歌词未能保存："+m_searchBridge.targetTitle(),message,{},target,true);});

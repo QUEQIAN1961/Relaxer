@@ -2,6 +2,7 @@
 #include "ui-bridge/ui-images.h"
 #include <QApplication>
 #include <QColorDialog>
+#include <QStyleHints>
 #include <QUrlQuery>
 using namespace c4c5_fixture;
 namespace {
@@ -37,6 +38,161 @@ double detail(const QImage &image) {
 class AppearanceControlsTests final:public QObject {
     Q_OBJECT
 private slots:
+    void systemVariantsPersistAndSwitchWithSystem() {
+        QTemporaryDir dir; Library library(dir.filePath("data")); QVERIFY(library.open());
+        bool dark = false;
+        const auto switchSystem = [&](bool useDark) {
+            dark = useDark;
+            emit qApp->styleHints()->colorSchemeChanged(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+        };
+        SettingsBridge settings(&library, nullptr, [&] { return dark; });
+        settings.beginAppearance();
+        QVERIFY(settings.setAppearanceMode(3));
+        QVERIFY(settings.editAppearance("right", "#f0f0f0"));
+        QVERIFY(settings.saveAppearance());
+        switchSystem(true);
+        QCOMPARE(settings.palette()["background"].toString(), QString("#f0f0f0"));
+        switchSystem(false);
+        settings.beginAppearance();
+        settings.setAppearanceFollowsSystem(true);
+        QVERIFY(settings.editAppearance("accent", "#554433"));
+        settings.selectAppearanceScheme(true);
+        QVERIFY(settings.editAppearance("right", "#101010"));
+        QVERIFY(settings.editAppearance("accent", "#cc7755"));
+        QVERIFY(settings.editAppearance("blurExpanded", 22.));
+        settings.selectAppearanceScheme(false);
+        QCOMPARE(settings.appearanceDraft()["accent"].toString(), QString("#554433"));
+        QVERIFY(settings.saveAppearance(true));
+        QCOMPARE(settings.palette()["background"].toString(), QString("#f0f0f0"));
+        switchSystem(true);
+        QCOMPARE(settings.palette()["background"].toString(), QString("#101010"));
+        QCOMPARE(settings.palette()["accent"].toString(), QString("#cc7755"));
+        QCOMPARE(settings.palette()["blurExpanded"].toDouble(), 22.);
+        SettingsBridge reopened(&library, nullptr, [&] { return dark; });
+        reopened.beginAppearance();
+        QVERIFY(reopened.appearanceDraft()["editingDark"].toBool());
+        QCOMPARE(reopened.palette()["background"].toString(), QString("#101010"));
+        reopened.setAppearanceFollowsSystem(false);
+        QVERIFY(reopened.saveAppearance(true));
+        QCOMPARE(reopened.palette()["background"].toString(), QString("#f0f0f0"));
+        reopened.beginAppearance();
+        reopened.setAppearanceFollowsSystem(true);
+        reopened.selectAppearanceScheme(true);
+        QCOMPARE(reopened.appearanceDraft()["right"].toString(), QString("#101010"));
+
+        reopened.selectAppearanceScheme(false);
+        QVERIFY(reopened.setAppearanceMode(4));
+        const auto makeImage = [&](const QString &name, const QColor &color) {
+            QImage image(48, 48, QImage::Format_RGB32);
+            image.fill(color);
+            const auto path = dir.filePath(name);
+            return image.save(path) ? path : QString();
+        };
+        const auto lightImage = makeImage("light.png", Qt::white);
+        const auto darkImage = makeImage("dark.png", Qt::black);
+        QVERIFY(!lightImage.isEmpty() && !darkImage.isEmpty());
+        QVERIFY(reopened.editAppearance("shareLR", true));
+        QVERIFY(reopened.editAppearance("sourceLeft", lightImage));
+        const auto beforeFailedSave = library.setting("appearanceHistory");
+        QVERIFY(!reopened.saveAppearance());
+        QCOMPARE(library.setting("appearanceHistory"), beforeFailedSave);
+        reopened.selectAppearanceScheme(true);
+        QVERIFY(reopened.editAppearance("shareLR", true));
+        QVERIFY(reopened.editAppearance("sourceLeft", darkImage));
+        QVERIFY(reopened.saveAppearance());
+        const auto darkUrl = reopened.palette()["leftImage"].toUrl();
+        QVERIFY(QFile::exists(darkUrl.toLocalFile()));
+        switchSystem(false);
+        const auto lightUrl = reopened.palette()["leftImage"].toUrl();
+        QVERIFY(QFile::exists(lightUrl.toLocalFile()));
+        QVERIFY(darkUrl != lightUrl);
+        QCOMPARE(reopened.palette()["rightImage"].toUrl(), lightUrl);
+        const auto preview = reopened.appearances().constLast().toMap();
+        QVERIFY(preview["followSystem"].toBool());
+        QCOMPARE(preview["lightPreview"].toMap()["leftImageUrl"].toUrl(), lightUrl);
+        QCOMPARE(preview["darkPreview"].toMap()["leftImageUrl"].toUrl(), darkUrl);
+    }
+
+    void minimumWidthKeepsEditorAndSavedPreviewsUsable() {
+        Fixture f(2); QVERIFY(prepare(f));
+        auto *w=f.shell->window();
+        auto *settings=f.shell->settingsBridge();
+        auto *root=w->contentItem();
+        appearance(f,3);
+        QVERIFY(settings->saveAppearance());
+        const auto single = settings->activeAppearanceId();
+        settings->beginAppearance();
+        QVERIFY(settings->setAppearanceMode(4));
+        QVERIFY(settings->editAppearance("shareLR",true));
+        QVERIFY(settings->editAppearance("sourceLeft",f.dir.filePath("cover.png")));
+        settings->setAppearanceFollowsSystem(true);
+        QVERIFY(settings->saveAppearance());
+        const auto dual = settings->activeAppearanceId();
+        appearance(f,4);
+        QVERIFY(settings->editAppearance("shareLR",false));
+        QVERIFY(settings->editAppearance("shareFooter",false));
+        QVERIFY(settings->setPreference("fontSize",20));
+        w->resize(414,540);
+        QTest::qWait(430);
+        auto *editor=visual(root,"appearancePage");
+        QVERIFY(editor && editor->isVisible());
+        const auto inside=[&](const char *name) {
+            auto *item=visual(editor,QString::fromLatin1(name));
+            return item && item->isVisible() && rect(item).left()>=0 && rect(item).right()<=w->width()
+                && (!item->property("text").isValid() || !item->property("contentItem").value<QQuickItem *>()
+                    || item->width()>=item->implicitWidth());
+        };
+        for(const char *name:{"appearanceBack","appearanceNewSave","appearanceOverwriteSave","appearanceReset",
+                              "appearanceMode0","appearanceMode1","appearanceMode2","appearanceMode3","appearanceMode4",
+                              "appearanceFollowSystem","appearanceEditLight","appearanceEditDark",
+                              "appearanceColor-left","appearanceColor-rightInk","appearanceColor-progressFill",
+                              "appearanceChooseImage-sourceLeft","appearanceChooseImage-sourceRight","appearanceChooseImage-sourceFooter"})
+            QVERIFY2(inside(name),name);
+        auto *lightButton=visual(editor,"appearanceEditLight"), *darkButton=visual(editor,"appearanceEditDark");
+        QCOMPARE(rect(lightButton).top(),rect(darkButton).top());
+        auto *newSave=visual(editor,"appearanceNewSave"),*overwrite=visual(editor,"appearanceOverwriteSave");
+        auto *reset=visual(editor,"appearanceReset");
+        for (const auto size : {QSize(1240,790),QSize(1000,660),QSize(414,540),QSize(1000,660),QSize(414,540)}) {
+            w->resize(size);
+            for (const int mode : {2,4}) {
+                QVERIFY(settings->setAppearanceMode(mode));
+                QTest::qWait(50);
+                auto *first=mode==2 ? visual(editor,"appearanceSavePreset") : newSave;
+                QVERIFY(first->isVisible()&&reset->isVisible());
+                QCOMPARE(rect(first).center().y(),rect(reset).center().y());
+                QVERIFY(rect(reset).right()<=w->width());
+                if (mode==4) QCOMPARE(rect(overwrite).center().y(),rect(reset).center().y());
+            }
+        }
+        QTest::qWait(370);
+        auto *follow=visual(editor,"appearanceFollowSystem");
+        QCOMPARE(rect(follow).top(),rect(darkButton).top());
+        c4c5_fixture::reveal(follow);
+        QVERIFY(click(w,follow));
+        QVERIFY(!lightButton->isEnabled()&&!darkButton->isEnabled());
+        QVERIFY(click(w,follow));
+        QVERIFY(lightButton->isEnabled()&&darkButton->isEnabled());
+        QVERIFY(click(w,darkButton));
+        QVERIFY(settings->appearanceDraft()["editingDark"].toBool());
+        shot(w,"appearance-minimum");
+        auto *singlePreview=visual(editor,"appearanceHistoryLight-"+single);
+        auto *unusedPreview=visual(editor,"appearanceHistoryDark-"+single);
+        auto *lightPreview=visual(editor,"appearanceHistoryLight-"+dual);
+        auto *darkPreview=visual(editor,"appearanceHistoryDark-"+dual);
+        QVERIFY(singlePreview&&unusedPreview&&lightPreview&&darkPreview);
+        QVERIFY(!unusedPreview->isVisible());
+        QCOMPARE(lightPreview->property("label").toString(),QString("浅色"));
+        QCOMPARE(darkPreview->property("label").toString(),QString("深色"));
+        QVERIFY(rect(lightPreview).bottom()<rect(darkPreview).top());
+        QVERIFY(qAbs(rect(lightPreview).right()-rect(darkPreview).right())<1.);
+        QVERIFY(qAbs(rect(singlePreview).right()-rect(darkPreview).right())<1.);
+        w->resize(414,790);
+        QTest::qWait(200);
+        c4c5_fixture::reveal(darkPreview);
+        shot(w,"appearance-saved-minimum");
+        QVERIFY2(f.shell->warnings().isEmpty(),qPrintable(f.shell->warnings().join('\n')));
+    }
+
     void inlineColorsAndImageOptions() {
         Fixture f(2);QVERIFY(prepare(f));auto *w=f.shell->window();auto *root=w->contentItem();auto *s=f.shell->settingsBridge();
         for(int mode:{3,4}) {
@@ -73,13 +229,29 @@ private slots:
         auto *scroll=visual(root,"appearanceScroll");auto *flick=scroll->property("contentItem").value<QObject *>();QVERIFY(flick);
         flick->setProperty("contentY",flick->property("contentHeight").toReal()-flick->property("height").toReal());QTest::qWait(100);
         auto *left=visual(root,"appearanceBlur-blurLeft"),*right=visual(root,"appearanceBlur-blurRight"),*footer=visual(root,"appearanceBlur-blurFooter"),*expanded=visual(root,"appearanceBlur-blurExpanded");QVERIFY(left && right && footer && expanded);
+        for (auto *spin : {left,right,footer,expanded}) {
+            auto *frame=spin->property("background").value<QQuickItem *>();
+            QVERIFY(frame);
+            QCOMPARE(frame->property("radius").toReal(),8.);
+        }
         QCOMPARE(rect(left).top(),rect(right).top());QCOMPARE(rect(footer).top(),rect(expanded).top());QVERIFY(rect(footer).top()>rect(left).bottom());QCOMPARE(rect(left).left(),rect(footer).left());QCOMPARE(rect(right).left(),rect(expanded).left());
         auto *input=qobject_cast<QQuickItem *>(footer->property("contentItem").value<QObject *>());QVERIFY(click(w,input));QTest::keyClick(w,Qt::Key_A,Qt::ControlModifier);
-        for(char c:QByteArray("7.3"))QTest::keyClick(w,Qt::Key(c));QTest::keyClick(w,Qt::Key_Return);QTRY_COMPARE(s->appearanceDraft()["blurFooter"].toDouble(),7.3);shot(w,"blur-grid");
-        QVERIFY(s->editAppearance("blurExpanded",0.));auto *backdrop=visual(root,"playerBackdrop");QVERIFY(backdrop);
+        for(char c:QByteArray("7.3"))QTest::keyClick(w,Qt::Key(c));QTest::keyClick(w,Qt::Key_Return);QTRY_COMPARE(s->appearanceDraft()["blurFooter"].toDouble(),7.3);
+        QVERIFY(click(w,visual(footer,"appearanceBlur-blurFooterIncrease")));
+        QTRY_COMPARE(s->appearanceDraft()["blurFooter"].toDouble(),7.4);
+        QVERIFY(click(w,visual(footer,"appearanceBlur-blurFooterDecrease")));
+        QTRY_COMPARE(s->appearanceDraft()["blurFooter"].toDouble(),7.3);shot(w,"blur-grid");
+        QVERIFY(s->editAppearance("blurExpanded",0.));
+        QVERIFY(QMetaObject::invokeMethod(w,"showLyrics"));
+        QTRY_VERIFY(visual(root,"playerBackdrop"));
+        auto *backdrop=visual(root,"playerBackdrop");
         QTRY_VERIFY(backdrop->property("source").toUrl().query().contains("blur=0"));
-        QVERIFY(QMetaObject::invokeMethod(w,"showLyrics"));QTest::qWait(600);QTRY_COMPARE(backdrop->property("status").toInt(),1);shot(w,"expanded-blur-0");
-        QVERIFY(s->editAppearance("blurExpanded",35.));QTRY_VERIFY(backdrop->property("source").toUrl().query().contains("blur=35"));QTRY_COMPARE(backdrop->property("status").toInt(),1);QTest::qWait(250);shot(w,"expanded-blur-35");
+        QTRY_COMPARE(backdrop->property("status").toInt(),1);shot(w,"expanded-blur-0");
+        QTRY_VERIFY(w->property("playerSettled").toBool());
+        QVERIFY(s->editAppearance("blurExpanded",35.));
+        QCOMPARE(s->palette()["blurExpanded"].toDouble(),35.);
+        QTRY_COMPARE(QUrlQuery(backdrop->property("source").toUrl()).queryItemValue("blur"),QString("35"));
+        QTRY_COMPARE(backdrop->property("status").toInt(),1);QTest::qWait(250);shot(w,"expanded-blur-35");
         QVERIFY(s->setPreference("playerCoverBackground",false));QTRY_VERIFY(backdrop->property("source").toUrl().path()=="/background");QVERIFY(backdrop->property("source").toUrl().query().contains("blur=35"));
         QVERIFY(s->saveAppearance(true));SettingsBridge reopened(&f.library);reopened.beginAppearance();QCOMPARE(reopened.appearanceDraft()["blurFooter"].toDouble(),7.3);QCOMPARE(reopened.appearanceDraft()["blurRight"].toDouble(),41.);QCOMPARE(reopened.appearanceDraft()["blurExpanded"].toDouble(),35.);
         QVERIFY(!s->editAppearance("blurFooter",50.1));QVERIFY(!s->editAppearance("blurFooter",-0.1));

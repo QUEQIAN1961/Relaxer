@@ -34,7 +34,11 @@ def collect_qml_runtime(source, stage, prefix):
     imports = json.loads(subprocess.check_output([
         str(prefix / 'share/qt6/bin/qmlimportscanner.exe'), '-rootPath', str(source / 'src/qml'),
         '-importPath', str(prefix / 'share/qt6/qml')], text=True))
-    qml_inputs(imports, (prefix,))
+    # CachedArtwork is registered by RelaxerQmlUi.dll at runtime and has no qmldir.
+    external_imports = [entry for entry in imports
+                        if not (entry.get('type') == 'module' and
+                                entry.get('name') == 'Relaxer.Artwork' and not entry.get('path'))]
+    qml_inputs(external_imports, (prefix,))
     for entry in imports:
         if entry.get('type') == 'module' and entry.get('path'):
             original = Path(entry['path']).resolve()

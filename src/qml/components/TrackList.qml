@@ -11,17 +11,16 @@ Item {
     property string currentKey:"0"
     readonly property int headerHeight:Math.max(24,Math.round(21*Theme.fontScale))
     property bool statisticsMode:false
+    property bool columnSortingEnabled: true
     property bool sourceColumn:false
     readonly property int sourceColumnWidth:Math.ceil(96+Math.max(0,Theme.fontScale-1)*48)
-    readonly property var sourceLogos:({
-        "网易云":"qrc:/music-platforms/netease.ico",
-        "QQ 音乐":"qrc:/music-platforms/qq.ico",
-        "酷狗":"qrc:/music-platforms/kugou.png",
-        "汽水":"qrc:/music-platforms/qishui.svg",
-        "B站":"qrc:/music-platforms/bilibili.ico"
+    readonly property var sourceProviders: ({
+        "网易云": "netease", "QQ 音乐": "qq", "酷狗": "kugou", "汽水": "qishui", "B站": "bilibili"
     })
     property bool cloudMode:false
-    property bool allowDownload:true
+    property string cloudProvider: ""
+    property bool showCloudSongMarkers: false
+    property var downloadAllowed:function(key){return cloudMode}
     property bool playlistMode:false
     property Item scrollingHeader:null
     readonly property Item headerHost:list.headerItem?list.headerItem.host:null
@@ -41,7 +40,7 @@ Item {
     readonly property var columnWidths:fitColumns()
     property bool showFavoriteColumn:false
     signal selected(string key)
-    signal playRequested(string key)
+    signal playRequested(string key,bool keepPlaying)
     signal favoriteRequested(string key)
     signal lyricsRequested(var keys)
     signal bulkChanged(bool active,var keys)
@@ -62,6 +61,10 @@ Item {
         if(sourceWidth)widths[6]=sourceWidth
         for(let i=2;i<count;i++){const saved=Number(widthOverrides[columnKeys[i]]||0);if(saved>=40)widths[i]=Math.max(i===6&&sourceWidth?sourceWidth:i===2?96:40,saved)}
         const available=Math.max(0,width-12)
+        const markSpace = showCloudSongMarkers && showCovers && settingsBridge.values.cloudSongMarkMode !== 0
+            ? Math.ceil(18 * Theme.fontScale) + 6 : 0
+        const vipSpace = settingsBridge.values.showSongVip ? Math.ceil(27 * Theme.fontScale) + 6 : 0
+        const titleMinimum = markSpace && !widthOverrides.title ? 40 * 4 / 3 + 16 + 24 + 8 + markSpace + vipSpace : 96
         for(const column of [7,6,4,5]) {
             if(column>=count||(column===6&&sourceWidth))continue
             let minimum=0;for(let index=0;index<count;index++)minimum+=index===2?180:index===3?100:widths[index]
@@ -69,7 +72,14 @@ Item {
             widths[column]=0
         }
         let other=0;for(let i=0;i<count;i++)if(i!==2)other+=widths[i]
-        if(!widthOverrides.title)widths[2]=Math.max(96,available-other)
+        if (!widthOverrides.title) {
+            if (markSpace && !widthOverrides.artist) {
+                const shift = Math.min(Math.max(0, titleMinimum - (available - other)), widths[3] - 40)
+                widths[3] -= shift
+                other -= shift
+            }
+            widths[2] = Math.max(96, available - other)
+        }
         let used=0;for(let i=0;i<count-1;i++)used+=widths[i]
         const lastMinimum=widths[count-1]>0?40:0
         let shortage=Math.max(0,used+lastMinimum-available)
@@ -77,12 +87,13 @@ Item {
         widths[count-1]=lastMinimum?Math.max(lastMinimum,available-used):0
         if(!lastMinimum)widths[2]+=Math.max(0,available-used)
         const number=bulkMode?42:30,favorite=showFavorites?32:0,artist=Math.min(150,Math.max(92,available*.28))
-        const compactArtist=sourceWidth?Math.min(artist,Math.max(48,available-number-favorite-sourceWidth-96)):artist
+        const compactArtist = sourceWidth || markSpace
+            ? Math.min(artist, Math.max(48, available - number - favorite - sourceWidth - titleMinimum)) : artist
         const compact=[number,favorite,Math.max(96,available-number-favorite-compactArtist-sourceWidth),compactArtist,0,0,sourceWidth,0]
         return widths.map((wide,index)=>wide+(compact[index]-wide)*Theme.layoutProgress)
     }
     function sortColumn(column){
-        if(column<2)return
+        if(!columnSortingEnabled||column<2)return
         const sort=[0,0,1,2,3,4,statisticsMode?5:8,6][column]
         trackModel.cycleSort(sort)
     }
@@ -93,7 +104,7 @@ Item {
         Rectangle {x:0;y:headings.y;width:parent.width;height:table.headerHeight+1;z:2;visible:!!table.scrollingHeader;color:Theme.background}
         Row{
             id:headings;z:3;width:parent.width;height:table.headerHeight
-            y:table.scrollingHeader?Math.max(0,list.headerItem.y+list.headerItem.height-list.contentY-table.headerHeight-1):0
+            y:table.scrollingHeader&&list.headerItem?Math.max(0,list.headerItem.y+list.headerItem.height-list.contentY-table.headerHeight-1):0
             Repeater{
                 model:table.columnLabels
                 delegate:Item{
@@ -102,7 +113,7 @@ Item {
                     width:table.columnWidths[index];height:table.headerHeight;visible:width>0;clip:true
 
                     readonly property int sortKey:[0,0,1,2,3,4,table.statisticsMode?5:8,6][index]
-                    readonly property bool sortable:index>=2
+                    readonly property bool sortable:table.columnSortingEnabled&&index>=2
                     HoverHandler {id:headingHover}
                     UiText {id:headingText;fontRegion:"songs";anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:parent.sortable?26:8;text:table.bulkMode&&index===0?"选择":modelData;color:Theme.secondary;basePixelSize:13;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}
                     Symbol {
@@ -111,7 +122,7 @@ Item {
                         name:table.trackModel.sortKey!==parent.sortKey?"sort-default":table.trackModel.descending?"sort-descending":"sort-ascending"
                         color:table.trackModel.sortKey===parent.sortKey?Theme.text:Theme.secondary
                     }
-                    MouseArea{anchors.fill:parent;onClicked:{if(index===0&&table.bulkMode){const all=[];for(let i=0;i<table.trackModel.count;i++)all.push(table.trackModel.idAt(i));table.checkedKeys=table.checkedKeys.length===all.length?[]:all;table.bulkChanged(true,table.checkedKeys)}else table.sortColumn(index)}}
+                    MouseArea{anchors.fill:parent;enabled:parent.sortable||(index===0&&table.bulkMode);onClicked:{if(index===0&&table.bulkMode){const all=[];for(let i=0;i<table.trackModel.count;i++)all.push(table.trackModel.idAt(i));table.checkedKeys=table.checkedKeys.length===all.length?[]:all;table.bulkChanged(true,table.checkedKeys)}else table.sortColumn(index)}}
                     MouseArea{
                         visible:!Theme.compact&&index>=2;anchors.right:parent.right;width:6;height:parent.height;cursorShape:Qt.SplitHCursor
                         property real origin:0;property real startWidth:0
@@ -129,7 +140,17 @@ Item {
             onMovementEnded:if(atYEnd&&contentHeight>height)table.endReached()
 width:parent.width;y:table.scrollingHeader?0:table.headerHeight+1;height:parent.height-y
             header:Item {
-                id:listHeader;readonly property alias host:scrollingHeaderHost;width:list.width;height:table.scrollingHeader?table.scrollingHeader.implicitHeight+table.headerHeight+1:0
+                id:listHeader
+                readonly property alias host:scrollingHeaderHost
+                width:list.width
+                implicitHeight:table.scrollingHeader?table.scrollingHeader.implicitHeight+table.headerHeight+1:0
+                height:0
+                onImplicitHeightChanged: {
+                    // ListView otherwise keeps the first song in place when its inline header resizes.
+                    const atHeaderStart = list.headerItem === listHeader && list.contentY <= y + .5
+                    height = implicitHeight
+                    if (atHeaderStart) list.positionViewAtBeginning()
+                }
                 Item {id:scrollingHeaderHost;width:parent.width;height:table.scrollingHeader?table.scrollingHeader.implicitHeight:0}
             }
             model:table.trackModel;reuseItems:true;cacheBuffer:132;clip:true;spacing:0;boundsBehavior:Flickable.StopAtBounds
@@ -155,6 +176,12 @@ width:parent.width;y:table.scrollingHeader?0:table.headerHeight+1;height:parent.
                 required property real fileSize
                 required property string importedAt
                 readonly property string sourceLabel:libraryBridge.trackSourceLabel(trackKey)
+                readonly property string sourceProvider: table.sourceProviders[sourceLabel] || table.cloudProvider
+                function fillVideoTags(){
+                    if(videoTrack&&(!artist||!album))onlineMusic.enrichVideoTags(libraryBridge.neteaseVideoEntry(trackKey))
+                }
+                Component.onCompleted:fillVideoTags()
+                ListView.onReused:fillVideoTags()
                 property url rowCover:cover
                 property real rowPlays:Number(plays)
                 property real rowSize:Number(fileSize)
@@ -172,7 +199,10 @@ width:parent.width;y:table.scrollingHeader?0:table.headerHeight+1;height:parent.
                         else if(!table.cloudMode&&(table.bulkMode||mouse.modifiers&Qt.ControlModifier)){table.selected(row.trackKey);table.toggleKey(row.trackKey)}
                         else{table.checkedKeys=[];table.selected(row.trackKey)}
                     }
-                    onDoubleClicked:if(!table.bulkMode)table.playRequested(row.trackKey)
+                    onDoubleClicked:mouse=>{
+                        if(mouse.button===Qt.LeftButton&&!table.bulkMode)
+                            table.playRequested(row.trackKey,row.trackKey===table.currentKey&&playbackBridge.playing)
+                    }
                 }
                 Row{
                     anchors.fill:parent
@@ -181,7 +211,7 @@ width:parent.width;y:table.scrollingHeader?0:table.headerHeight+1;height:parent.
 
                         CheckBox{visible:table.bulkMode;anchors.centerIn:parent;checked:table.checkedKeys.indexOf(row.trackKey)>=0;onClicked:table.toggleKey(row.trackKey)}
                         UiText { objectName:"trackNumber-"+row.trackKey;fontRegion: "songs";visible:!table.bulkMode&&!rowHover.hovered&&table.currentKey!==row.trackKey;anchors.centerIn:parent;text:row.index+1;color:Theme.secondary;basePixelSize: 13}
-                        IconButton{objectName:"trackPlayback-"+row.trackKey;visible:!table.bulkMode&&(rowHover.hovered||table.currentKey===row.trackKey);anchors.centerIn:parent;width:30;height:30;padding:3;horizontalPadding:3;verticalPadding:3;symbol:table.currentKey===row.trackKey&&playbackBridge.playing?"pause":"play";tint:table.currentKey===row.trackKey?Theme.accent:Theme.secondary;onClicked:if(table.currentKey===row.trackKey)playbackBridge.toggle();else table.playRequested(row.trackKey)}
+                        IconButton{objectName:"trackPlayback-"+row.trackKey;visible:!table.bulkMode&&(rowHover.hovered||table.currentKey===row.trackKey);anchors.centerIn:parent;width:30;height:30;padding:3;horizontalPadding:3;verticalPadding:3;symbol:table.currentKey===row.trackKey&&playbackBridge.playing?"pause":"play";tint:table.currentKey===row.trackKey?Theme.accent:Theme.secondary;onClicked:if(table.currentKey===row.trackKey)playbackBridge.toggle();else table.playRequested(row.trackKey,false)}
                     }
                     Item{width:table.columnWidths[1];height:parent.height;visible:width>0;clip:true;
                         IconButton {
@@ -197,14 +227,35 @@ width:parent.width;y:table.scrollingHeader?0:table.headerHeight+1;height:parent.
                         width:table.columnWidths[2];height:parent.height
 
                         id:titleCell
-                        readonly property real textLeft:table.showCovers?(row.videoTrack?40*4/3+16:56):8
-                        Artwork{objectName:"trackCover-"+row.trackKey;contentKey:row.trackKey;animated:false;visible:table.showCovers;x:6;anchors.verticalCenter:parent.verticalCenter;width:row.videoTrack?40*4/3:40;height:40;videoCover:row.videoTrack;file:row.rowCover;seed:row.title;resolution:128;}
-                        UiText {id:songTitle;objectName:"trackTitle-"+row.trackKey;fontRegion:"songs";x:titleCell.textLeft;width:Math.max(0,parent.width-x-8-(vip.visible?vip.width+6:0));anchors.verticalCenter:parent.verticalCenter;text:row.title+(!table.cloudMode&&!table.sourceColumn&&row.sourceLabel.length?" · "+row.sourceLabel:"");textFormat:Text.PlainText;color:table.currentKey===row.trackKey?Theme.accent:Theme.text;basePixelSize:15;font.weight:Font.DemiBold;elide:Text.ElideRight}
+                        readonly property real textRight: width - 8 - (sourceMark.visible ? sourceMark.width + 6 : 0)
+                        readonly property real badgeSpace:vip.visible?vip.width+6:0
+                        readonly property real coverTextLeft:row.videoTrack?40*4/3+16:56
+                        readonly property bool showArtwork:table.showCovers&&
+                            (!sourceMark.visible||textRight-badgeSpace>=coverTextLeft+24)
+                        readonly property real textLeft:showArtwork?coverTextLeft:8
+
+                        Artwork{objectName:"trackCover-"+row.trackKey;contentKey:row.trackKey;animated:false;reuseDecoded:true;visible:titleCell.showArtwork;x:6;anchors.verticalCenter:parent.verticalCenter;width:row.videoTrack?40*4/3:40;height:40;videoCover:row.videoTrack;file:row.rowCover;seed:row.title;resolution:128;}
+                        UiText {
+                            id:songTitle;objectName:"trackTitle-"+row.trackKey;fontRegion:"songs"
+                            x:titleCell.textLeft;width:Math.max(0,titleCell.textRight-x-titleCell.badgeSpace)
+                            anchors.verticalCenter:parent.verticalCenter
+                            text:row.title
+                            textFormat:Text.PlainText;color:table.currentKey===row.trackKey?Theme.accent:Theme.text
+                            basePixelSize:15;font.weight:Font.DemiBold;elide:Text.ElideRight
+                        }
                         Rectangle {
                             id:vip;objectName:"trackVip-"+row.trackKey;visible:row.requiresSubscription&&settingsBridge.values.showSongVip
-                            x:Math.max(titleCell.textLeft,Math.min(titleCell.width-width-8,songTitle.x+songTitle.implicitWidth+6));anchors.verticalCenter:parent.verticalCenter
+                            x:Math.max(titleCell.textLeft,Math.min(titleCell.textRight-width,songTitle.x+songTitle.implicitWidth+6));anchors.verticalCenter:parent.verticalCenter
                             width:Math.ceil(27*Theme.fontScale);height:Math.ceil(15*Theme.fontScale);radius:3;color:"transparent";border.color:"#c69545"
                             UiText {anchors.centerIn:parent;text:"VIP";basePixelSize:10;color:"#c69545"}
+                        }
+                        CloudSongMarker {
+                            id: sourceMark
+                            objectName: "trackTitleCloudMarker-" + row.trackKey
+                            logoObjectName: "trackTitlePlatformLogo-" + row.trackKey
+                            anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
+                            provider: table.showCloudSongMarkers && !table.sourceColumn ? row.sourceProvider : ""
+                            sourceName: table.showCloudSongMarkers && !table.sourceColumn ? row.sourceLabel : ""
                         }
                     }
                     Repeater{
@@ -232,16 +283,6 @@ width:parent.width;y:table.scrollingHeader?0:table.headerHeight+1;height:parent.
                                         border.color:Theme.secondary
                                         UiText {anchors.centerIn:parent;text:"本";basePixelSize:12;color:Theme.secondary}
                                     }
-                                    Image {
-                                        Layout.preferredWidth:parent.markerSize
-                                        Layout.preferredHeight:parent.markerSize
-                                        visible:parent.cloud
-                                        source:visible?table.sourceLogos[row.sourceLabel]||"":""
-                                        sourceClipRect:row.sourceLabel==="酷狗"?Qt.rect(0,0,160,160):Qt.rect(0,0,0,0)
-                                        fillMode:Image.PreserveAspectFit
-                                        mipmap:true
-                                        Accessible.name:row.sourceLabel
-                                    }
                                     UiText {
                                         Layout.fillWidth:true
                                         Layout.minimumWidth:0
@@ -262,16 +303,19 @@ width:parent.width;y:table.scrollingHeader?0:table.headerHeight+1;height:parent.
     }
     RoundMenu {
         id:context;parent:table.Overlay.overlay;property var keys:[];property string targetKey:"0"
-        readonly property bool downloaded:{if(!table.cloudMode)return false;onlineDownloads.revision;return table.downloadState(targetKey)}
+        objectName:"trackContextMenu"
+        height:Math.min(expandedHeight,Math.max(0,(parent?parent.height:expandedHeight)-16))*expansion
+        readonly property bool downloadable:table.downloadAllowed(targetKey)
+        readonly property bool downloaded:{if(!downloadable)return false;onlineDownloads.revision;settingsBridge.values.videoDownloadMode;return table.downloadState(targetKey)}
         readonly property bool hasOnline:table.cloudMode||libraryBridge.hasOnlineSelection(keys)
         RoundMenuItem {text:"多选";visible:!table.cloudMode;onTriggered:table.beginBulk()}
         RoundMenuItem {objectName:"findLyrics";visible:!context.hasOnline;text:"查找歌词…";onTriggered:table.lyricsRequested(context.keys)}
         MenuSeparator{visible:!table.cloudMode}
-        RoundMenuItem {text:"播放";onTriggered:table.playRequested(context.targetKey)}
+        RoundMenuItem {text:"播放";onTriggered:table.playRequested(context.targetKey,false)}
         RoundMenuItem {objectName:"trackEqualizer";text:"歌曲均衡器…";visible:context.keys.length===1;onTriggered:equalizerBridge.requestSong(context.targetKey)}
         RoundMenuItem {objectName:"trackPlayNext";text:"下一首播放";onTriggered:libraryBridge.enqueueNext(context.keys)}
         RoundMenuItem {text:"追加播放队列";onTriggered:libraryBridge.appendQueue(context.keys)}
-        RoundMenuItem {objectName:"cloudTrackDownload";visible:table.cloudMode&&table.allowDownload;text:context.downloaded?"已下载":"下载";enabled:table.cloudMode&&!onlineDownloads.busy&&!context.downloaded;onTriggered:table.downloadRequested(context.targetKey)}
+        RoundMenuItem {objectName:"cloudTrackDownload";visible:context.downloadable;text:context.downloaded?"已下载":"下载";enabled:context.downloadable&&!onlineDownloads.busy&&!context.downloaded;onTriggered:table.downloadRequested(context.targetKey)}
         RoundMenuItem {text:"加入我喜欢";onTriggered:libraryBridge.applyFavorite(context.keys,true)}
         RoundMenuItem {text:"取消喜欢";onTriggered:libraryBridge.applyFavorite(context.keys,false)}
         RoundMenu {
@@ -294,11 +338,35 @@ width:parent.width;y:table.scrollingHeader?0:table.headerHeight+1;height:parent.
         RoundMenuItem {text:"在歌单中下移";visible:Number(libraryBridge.playlistId)>0;enabled:!table.cloudMode;onTriggered:libraryBridge.moveTracksInPlaylist(context.keys,1)}
         RoundMenuItem {text:"从此歌单移除";visible:!table.cloudMode&&Number(libraryBridge.playlistId)>0;onTriggered:libraryBridge.removeTracksFromPlaylist(context.keys)}
         RoundMenuItem {text:"从资料库移除…";visible:!context.hasOnline;onTriggered:removal.open()}
+        RoundMenuItem {
+            objectName:"trackRemoveAndDeleteFile"
+            text:"移出并删除文件"
+            visible:!context.hasOnline
+            destructive:true
+            onTriggered:{deleteMusic.trackKeys=context.keys.slice();deleteMusic.open()}
+        }
     }
     ConfirmDialog{
         id:removal;parent:table.Overlay.overlay;width:430;anchors.centerIn:parent;modal:true;title:"从资料库移除";standardButtons:Dialog.Ok|Dialog.Cancel
         contentItem:Label{text:"从资料库移除 "+context.keys.length+" 首歌曲及其歌单关联和统计？音乐文件会保留。";wrapMode:Text.Wrap}
         onAccepted:{libraryBridge.removeTracks(context.keys,false);table.clearBulk()}
+    }
+    ConfirmDialog{
+        id:deleteMusic
+        objectName:"trackRemoveAndDeleteConfirmation"
+        property var trackKeys:[]
+        parent:table.Overlay.overlay
+        anchors.centerIn:parent
+        width:Math.min(430,parent.width-32)
+        modal:true
+        title:"移出并删除文件"
+        standardButtons:Dialog.Ok|Dialog.Cancel
+        contentItem:UiText {
+            text:"从资料库移出 "+deleteMusic.trackKeys.length+" 首歌曲，并永久删除播放器保存的音乐文件？"
+            wrapMode:Text.Wrap
+            color:Theme.text
+        }
+        onAccepted:if(libraryBridge.removeTracks(trackKeys,true))table.clearBulk()
     }
     ConfirmDialog{
         id:newList;objectName:"trackNewPlaylistDialog";parent:table.Overlay.overlay;width:400;anchors.centerIn:parent;modal:true;title:"创建新歌单并加入";standardButtons:Dialog.Save|Dialog.Cancel

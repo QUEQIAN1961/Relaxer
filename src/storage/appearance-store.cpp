@@ -38,6 +38,10 @@ QJsonObject AppearanceStore::active() const {
             return item.toObject();
     return defaults();
 }
+QJsonObject AppearanceStore::forColorScheme(const QJsonObject &theme, bool dark) {
+    const auto darkVariant = theme["darkVariant"].toObject();
+    return dark && theme["followSystem"].toBool() && !darkVariant.isEmpty() ? darkVariant : theme;
+}
 QString AppearanceStore::imagePath(const QJsonObject &theme, const QString &region) const {
     auto key = region == "left" ? "imageLeft" : region == "footer" ? "imageFooter" : "imageRight";
     auto rel = theme[key].toString();
@@ -119,18 +123,6 @@ bool AppearanceStore::save(QJsonObject theme, const QString &replaceId, QString 
     };
     if (theme["mode"] != "palette" && theme["mode"] != "image")
         return fail("请选择调色盘或图片模式。");
-    for (const auto &key : {"left", "right", "accent", "leftInk", "rightInk", "muted"}) {
-        QColor color(theme[key].toString());
-        if (!color.isValid())
-            return fail("颜色无效，请重新选择。");
-        theme[key] = color.name();
-    }
-    if (theme["mode"] == "palette" && theme["customFooter"].toBool()) {
-        QColor footer(theme["footer"].toString());
-        if (!footer.isValid())
-            return fail("底栏颜色无效，请重新选择。");
-        theme["footer"] = footer.name();
-    }
     auto current = state();
     auto items = current["items"].toArray();
     int replace = -1;
@@ -142,58 +134,83 @@ bool AppearanceStore::save(QJsonObject theme, const QString &replaceId, QString 
     theme["id"] = replace < 0 ? QUuid::createUuid().toString(QUuid::WithoutBraces) : replaceId;
     theme["name"] =
         replace < 0 ? QString("主题 %1").arg(items.size() + 1) : items[replace].toObject()["name"].toString();
-    if (theme["mode"] == "image") {
-        QMap<QString, QString> reused;
-        QStringList regions{"Left", "Right"};
-        if (!theme["shareFooter"].toBool())
-            regions << "Footer";
-        for (const auto &region : regions) {
-            auto source =
-                theme["source" + (region == "Right" && theme["shareLR"].toBool() ? QString("Left") : region)]
-                    .toString();
-            if (source.isEmpty())
-                return fail(region == "Footer" ? "请选择底栏背景图片。" : "请选择左侧和右侧背景图片。");
-            auto image = backgroundImage(source);
-            if (image.isNull())
-                return fail("背景图片打不开或尺寸过大：" + source);
-            QString rel = reused.value(source);
-            if (rel.isEmpty()) {
-                QByteArray bytes;
-                QBuffer buffer(&bytes);
-                buffer.open(QIODevice::WriteOnly);
-                if (!image.save(&buffer, "PNG"))
-                    return fail("背景图片编码失败。");
-                rel =
-                    "Appearance/" +
-                    QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()) +
-                    ".png";
-                if (!QDir().mkpath(m_library->absolute("Appearance")))
-                    return fail("无法创建背景图片目录。");
-                auto destination = m_library->absolute(rel);
-                if (!QFile::exists(destination)) {
-                    QSaveFile file(destination);
-                    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() ||
-                        !file.commit())
-                        return fail("背景图片保存失败。");
-                    created << destination;
-                }
-                reused[source] = rel;
-            }
-            theme["image" + region] = rel;
+    QMap<QString, QString> reused;
+    const auto saveVariant = [&](QJsonObject &variant, bool requireImages) -> QString {
+        for (const auto *key : {"left", "right", "accent", "leftInk", "rightInk", "muted"}) {
+            const QColor color(variant[key].toString());
+            if (!color.isValid()) return "颜色无效，请重新选择。";
+            variant[key] = color.name();
         }
-    } else {
-        theme.remove("imageLeft");
-        theme.remove("imageRight");
-        theme.remove("imageFooter");
+        if (variant["mode"] == "palette" && variant["customFooter"].toBool()) {
+            const QColor footer(variant["footer"].toString());
+            if (!footer.isValid()) return "底栏颜色无效，请重新选择。";
+            variant["footer"] = footer.name();
+        }
+        if (variant["mode"] == "image") {
+            const auto sourceFor = [&](const QString &region) {
+                const auto field = "source" + region;
+                return variant.contains(field) ? variant.value(field).toString() : imagePath(variant, region.toLower());
+            };
+            for (const auto &region : {QString("Left"), QString("Right"), QString("Footer")}) {
+                const auto imageKey = "image" + region;
+                const bool sharedRight = region == "Right" && variant["shareLR"].toBool();
+                const bool sharedFooter = region == "Footer" && variant["shareFooter"].toBool(true);
+                if (sharedFooter) continue;
+                const auto source = sourceFor(sharedRight ? QString("Left") : region);
+                if (source.isEmpty()) {
+                    if (requireImages)
+                        return region == "Footer" ? "请选择底栏背景图片。" : "请选择左侧和右侧背景图片。";
+                    variant.remove(imageKey);
+                    continue;
+                }
+                QString relative = reused.value(source);
+                if (relative.isEmpty()) {
+                    const auto image = backgroundImage(source);
+                    if (image.isNull()) return "背景图片打不开或尺寸过大：" + source;
+                    QByteArray bytes;
+                    QBuffer buffer(&bytes);
+                    buffer.open(QIODevice::WriteOnly);
+                    if (!image.save(&buffer, "PNG")) return "背景图片编码失败。";
+                    relative = "Appearance/" + QString::fromLatin1(
+                        QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()) + ".png";
+                    if (!QDir().mkpath(m_library->absolute("Appearance"))) return "无法创建背景图片目录。";
+                    const auto destination = m_library->absolute(relative);
+                    if (!QFile::exists(destination)) {
+                        QSaveFile file(destination);
+                        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+                            return "背景图片保存失败。";
+                        created << destination;
+                    }
+                    reused[source] = relative;
+                }
+                variant[imageKey] = relative;
+            }
+        } else {
+            variant.remove("imageLeft");
+            variant.remove("imageRight");
+            variant.remove("imageFooter");
+        }
+        variant = withProgressColors(variant, true);
+        variant.remove("sourceLeft");
+        variant.remove("sourceRight");
+        variant.remove("sourceFooter");
+        variant["blurLeft"] = qBound(0., variant["blurLeft"].toDouble(), 50.);
+        variant["blurRight"] = qBound(0., variant["blurRight"].toDouble(), 50.);
+        variant["blurFooter"] = qBound(0., variant["blurFooter"].toDouble(variant["blurRight"].toDouble()), 50.);
+        variant["blurExpanded"] = qBound(0., variant["blurExpanded"].toDouble(15), 50.);
+        return {};
+    };
+    const bool followSystem = theme["followSystem"].toBool();
+    auto darkVariant = theme.value("darkVariant").toObject();
+    const auto lightError = saveVariant(theme, true);
+    if (!lightError.isEmpty()) return fail(followSystem ? "浅色外观：" + lightError : lightError);
+    if (!darkVariant.isEmpty() || followSystem) {
+        if (darkVariant.isEmpty()) return fail("请设置深色外观。");
+        darkVariant["mode"] = theme["mode"];
+        const auto darkError = saveVariant(darkVariant, followSystem);
+        if (!darkError.isEmpty()) return fail("深色外观：" + darkError);
+        theme["darkVariant"] = darkVariant;
     }
-    theme=withProgressColors(theme,true);
-    theme.remove("sourceLeft");
-    theme.remove("sourceRight");
-    theme.remove("sourceFooter");
-    theme["blurLeft"] = qBound(0., theme["blurLeft"].toDouble(), 50.);
-    theme["blurRight"] = qBound(0., theme["blurRight"].toDouble(), 50.);
-    theme["blurFooter"] = qBound(0., theme["blurFooter"].toDouble(theme["blurRight"].toDouble()), 50.);
-    theme["blurExpanded"] = qBound(0., theme["blurExpanded"].toDouble(15), 50.);
     if (replace < 0)
         items.append(theme);
     else

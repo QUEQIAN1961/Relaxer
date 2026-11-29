@@ -63,8 +63,9 @@ public:
     Q_INVOKABLE void showPage(const QString &kind,const QString &argument,bool refresh=false);
     Q_INVOKABLE void openPlaylist(const QString &id);
     Q_INVOKABLE void loadMore();
-    Q_INVOKABLE void playSong(const QString &id);
-    void playSongs(const QStringList &ids,const QString &start);
+    Q_INVOKABLE void playSong(const QString &id,bool keepPlaying=false);
+    void playSongs(const QStringList &ids,const QString &start,bool keepPlaying=false);
+    void resolveDownload(const QVariantMap &song,const QString &quality);
     void savePinnedPlaylist(const QString &id){m_pageCache.savePinned("playlist:"+id);}
     Q_INVOKABLE bool batchSongs(const QStringList &ids,const QString &action);
     Q_INVOKABLE void cancelRecommendation(){}
@@ -77,6 +78,8 @@ signals:
     void changed();
     void songsChanged();
     void loginCompleted();
+    void downloadReady(const QVariantMap &song,const QUrl &url,const QString &extension);
+    void downloadFailed(const QVariantMap &song,const QString &error);
 private:
     using Done=std::function<void(const QJsonObject &,bool)>;
     Library *m_library;PlaybackFacade *m_facade;OnlineArtworkCache *m_artwork;
@@ -108,6 +111,14 @@ private:
     void trimCatalog();
     QVector<Track> tracksFor(const QStringList &ids);
     void requestSource(qint64 id);
+    void requestPlaybackQuality(qint64 id,quint64 revision,const QString &bvid,const QString &cid,
+                                const QString &quality,const QString &audioQuality,const QJsonObject &preview={});
+    bool playPreview(qint64 id,const QString &bvid,const QString &audioQuality,const QJsonObject &data);
+    void requestDownloadQuality(const QVariantMap &song,const QString &bvid,const QString &cid,
+                                const QString &quality,const QString &audioQuality);
+    using MediaDone=std::function<void(const QJsonObject &,bool,const QString &)>;
+    void requestMediaQuality(const QString &bvid,const QString &cid,const QString &quality,const QString &purpose,
+                             MediaDone done);
     void readVideoInfo(const QString &bvid,Done done);
     QHash<QString,QVector<Done>> m_videoInfoPending;
     QHash<QString,quint64> m_videoInfoTokens;quint64 m_videoInfoSerial=0;

@@ -93,7 +93,7 @@ private:
     QColor m_border;
 };
 QStringList preferenceKeys() {
-    return {"theme", "threshold", "closeToTray", "showLyricTranslation", "playerCoverBackground", "lyricColor", "reduceMotion", "animationMode", "uiGpuAcceleration", "playbackFade", "rememberPosition", "onlineVideoMode", "localVideoMode", "showLocalVideoLyrics", "autoExpandVideo", "videoBlackBars", "cacheLimitMB", "discoveryActions", "fontSize", "playlistCovers", "playlistHeaderAnimation", "mutedBold", "favoriteDisplayScopes", "songColumnWidths", "sidebarSections", "sidebarWidth", "wideWindowWidth", "vipMarkMode", "settingsEntryMode", "historyEntryMode"};
+    return {"theme", "threshold", "closeToTray", "showLyricTranslation", "playerCoverBackground", "lyricColor", "reduceMotion", "animationMode", "uiGpuAcceleration", "playbackFade", "rememberPosition", "onlineVideoMode", "videoDownloadMode", "automaticDownloadConversion", "automaticDownloadImport", "localVideoMode", "showLocalVideoLyrics", "autoExpandVideo", "videoBlackBars", "cacheLimitMB", "discoveryActions", "fontSize", "playlistCovers", "playlistHeaderAnimation", "profileHeaderAnimation", "mutedBold", "favoriteDisplayScopes", "cloudPlaylistMarkMode", "cloudSongMarkMode", "cloudSongMarkScopes", "songColumnWidths", "sidebarSections", "sidebarWidth", "wideWindowWidth", "vipMarkMode", "settingsEntryMode", "historyEntryMode"};
 }
 QColor mixed(const QColor &first, const QColor &second, double amount) {
     return QColor(qRound(first.red() * amount + second.red() * (1 - amount)),
@@ -128,24 +128,27 @@ SettingsBridge::SettingsBridge(Library *library, QObject *parent, SystemThemeRea
       m_midiSoundFontAtStartup(m_store.get("midiSoundFont",QString()).toString()),
       m_midiSynthesisAtStartup(normalizedMidiSynthesis(m_store.get("midiSynthesis",QJsonObject()).toObject())) {
     m_midiSoundFontPool.setMaxThreadCount(1);
-    // Invalidate before QML handles the existing notification, including live previews.
-    connect(this, &SettingsBridge::settingsChanged, this, &SettingsBridge::invalidateCaches);
     connect(library, &Library::settingsUpdated, this, [this](const QStringList &keys) {
         static const QStringList relevant{"theme", "threshold", "closeToTray", "showLyricTranslation",
-            "playerCoverBackground", "lyricColor", "qml.reduceMotion", "mutedBold", "showFavorites", "favoriteDisplayMode", "favoriteDisplayScopes", "songColumnWidths", "sidebarSections", "sidebarWidth", "wideWindowWidth", "vipMarkMode", "settingsEntryMode", "historyEntryMode",
-            "midiSoundFont", "midiSoundFonts", "midiSynthesis", "qml.animationMode", "uiGpuAcceleration", "playbackFade", "rememberPosition", "onlineVideoMode", "localVideoMode", "showLocalVideoLyrics", "autoExpandVideo", "videoBlackBars", "cacheLimitMB", "discoveryActions", "discoveryActionLayout", "fontSize", "playlistCovers", "playlistHeaderAnimation", "shortcuts", "uiFont", "windowWidth", "windowHeight", "windowMaximized", "appearanceHistory"};
+            "playerCoverBackground", "lyricColor", "qml.reduceMotion", "mutedBold", "showFavorites", "favoriteDisplayMode", "favoriteDisplayScopes", "cloudPlaylistMarkMode", "cloudSongMarkMode", "cloudSongMarkScopes", "songColumnWidths", "sidebarSections", "sidebarWidth", "wideWindowWidth", "vipMarkMode", "settingsEntryMode", "historyEntryMode",
+            "midiSoundFont", "midiSoundFonts", "midiSynthesis", "qml.animationMode", "uiGpuAcceleration", "playbackFade", "rememberPosition", "onlineVideoMode", "videoDownloadMode", "automaticDownloadConversion", "automaticDownloadImport", "localVideoMode", "showLocalVideoLyrics", "autoExpandVideo", "videoBlackBars", "cacheLimitMB", "discoveryActions", "discoveryActionLayout", "fontSize", "playlistCovers", "playlistHeaderAnimation", "profileHeaderAnimation", "shortcuts", "uiFont", "windowWidth", "windowHeight", "windowMaximized", "appearanceHistory"};
         for (const auto &key : keys) if (relevant.contains(key)) { invalidateCaches(); break; }
     });
     resetDraft();
     DiskCache::trim(library);
     updateFont();
     if (auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
-        connect(app, &QGuiApplication::paletteChanged, this, [this] {
-            if (m_store.get("theme", 0).toInt() == 2) emit settingsChanged();
-        });
-        connect(app->styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
-            if (m_store.get("theme", 0).toInt() == 2) emit settingsChanged();
-        });
+        const auto updateSystemAppearance = [this] {
+            if (!m_preview.isEmpty()) {
+                if (m_preview["preset"].toInt(3) == 2) notifySettingsChanged();
+                return;
+            }
+            const int theme = m_store.get("theme", 0).toInt();
+            if (theme == 2 || (theme == 3 && m_appearance.active()["followSystem"].toBool()))
+                notifySettingsChanged();
+        };
+        connect(app, &QGuiApplication::paletteChanged, this, updateSystemAppearance);
+        connect(app->styleHints(), &QStyleHints::colorSchemeChanged, this, updateSystemAppearance);
     }
 }
 SettingsBridge::~SettingsBridge() {
@@ -169,6 +172,9 @@ QVariantMap SettingsBridge::values() const {
             {"playerCoverBackground", m_store.get("playerCoverBackground", true).toBool()},
             {"lyricColor", m_store.get("lyricColor", QString()).toString()},
             {"favoriteDisplayScopes",favoriteScopes},
+            {"cloudPlaylistMarkMode",qBound(0,m_store.get("cloudPlaylistMarkMode",1).toInt(1),2)},
+            {"cloudSongMarkMode",qBound(0,m_store.get("cloudSongMarkMode",2).toInt(2),2)},
+            {"cloudSongMarkScopes",qBound(0,m_store.get("cloudSongMarkScopes",7).toInt(7),7)},
             {"reduceMotion", m_store.get("qml.animationMode",m_store.get("qml.reduceMotion",false).toBool()?2:0).toInt()==2},
             {"animationMode",m_store.get("qml.animationMode",m_store.get("qml.reduceMotion",false).toBool()?2:0).toInt()},
             {"uiGpuAcceleration",m_store.get("uiGpuAcceleration",true).toBool(true)},
@@ -178,6 +184,9 @@ QVariantMap SettingsBridge::values() const {
             {"settingsEntryMode",m_store.get("settingsEntryMode",0).toInt()},
             {"historyEntryMode",m_store.get("historyEntryMode",1).toInt()},
             {"onlineVideoMode",m_store.get("onlineVideoMode",0).toInt()},
+            {"videoDownloadMode",m_store.get("videoDownloadMode",0).toInt()},
+            {"automaticDownloadConversion",m_store.get("automaticDownloadConversion",true).toBool()},
+            {"automaticDownloadImport",m_store.get("automaticDownloadImport",true).toBool()},
             {"localVideoMode",m_store.get("localVideoMode",0).toInt()},
             {"showLocalVideoLyrics",m_store.get("showLocalVideoLyrics",false).toBool()},
             {"autoExpandVideo",m_store.get("autoExpandVideo",false).toBool()},
@@ -185,6 +194,7 @@ QVariantMap SettingsBridge::values() const {
             {"fontSize",m_store.get("fontSize",15).toInt()},
             {"playlistCovers",m_store.get("playlistCovers",true).toBool()},
             {"playlistHeaderAnimation",m_store.get("playlistHeaderAnimation",true).toBool()},
+            {"profileHeaderAnimation",m_store.get("profileHeaderAnimation",true).toBool()},
             {"cacheLimitMB",m_store.get("cacheLimitMB",1024).toInt()},
             {"discoveryActions",m_store.get("discoveryActions",QJsonArray{"download","next","more"}).toArray().toVariantList()},
             {"discoveryActionLayout",discoveryActionLayout()},
@@ -202,12 +212,19 @@ QVariantMap SettingsBridge::values() const {
     return *m_valuesCache;
 }
 
+bool SettingsBridge::isSystemDark() const {
+    return m_systemTheme ? m_systemTheme() : systemDark();
+}
+
 QVariantMap SettingsBridge::palette() const {
     if (m_paletteCache) return *m_paletteCache;
     const int theme = m_preview.isEmpty() ? values().value("theme").toInt() : m_preview["preset"].toInt(3);
     const bool custom = theme == 3;
-    const auto appearance = m_preview.isEmpty() ? m_appearance.active() : m_preview;
-    bool dark = theme == 1 || (theme == 2 && (m_systemTheme ? m_systemTheme() : systemDark()));
+    const auto saved = m_preview.isEmpty() && custom ? m_appearance.active() : QJsonObject();
+    const bool followsSystem = theme == 2 || saved["followSystem"].toBool();
+    const bool systemIsDark = followsSystem && isSystemDark();
+    const auto appearance = m_preview.isEmpty() ? AppearanceStore::forColorScheme(saved, systemIsDark) : m_preview;
+    bool dark = theme == 1 || systemIsDark;
     QColor background(dark ? "#19191e" : "#ffffff"), side(dark ? "#222228" : "#f5f5f7");
     QColor ink(dark ? "#f0edf1" : "#25252b"), sideInk(ink), muted(dark ? "#a09ca6" : "#86818a");
     QColor border(dark ? "#34343c" : "#e9e7eb"), card(dark ? "#25252d" : "#f7f6f8"), accent("#e5455f");
@@ -263,13 +280,26 @@ QVariantList SettingsBridge::appearances() const {
     if (m_appearancesCache) return *m_appearancesCache;
     QVariantList rows;
     const auto state = m_appearance.state();
+    const auto preview = [this](const QJsonObject &appearance) {
+        QVariantMap colors;
+        for (const auto *key : {"left", "right", "accent"}) colors[key] = appearance[key].toString();
+        const auto left = m_appearance.imagePath(appearance, "left");
+        const auto right = appearance["shareLR"].toBool() ? left : m_appearance.imagePath(appearance, "right");
+        colors["leftImageUrl"] = left.isEmpty() ? QUrl() : QUrl::fromLocalFile(left);
+        colors["rightImageUrl"] = right.isEmpty() ? QUrl() : QUrl::fromLocalFile(right);
+        return colors;
+    };
     for (const auto &value : state["items"].toArray()) {
-        auto item = value.toObject().toVariantMap();
-        item["active"] = value.toObject()["id"] == state["active"];
-        const auto left = m_appearance.imagePath(value.toObject(), "left");
-        const auto right = value.toObject()["shareLR"].toBool() ? left : m_appearance.imagePath(value.toObject(), "right");
-        item["leftImageUrl"] = left.isEmpty() ? QUrl() : QUrl::fromLocalFile(left);
-        item["rightImageUrl"] = right.isEmpty() ? QUrl() : QUrl::fromLocalFile(right);
+        const auto saved = value.toObject();
+        auto item = saved.toVariantMap();
+        item["active"] = saved["id"] == state["active"];
+        const auto light = preview(saved);
+        item["leftImageUrl"] = light.value("leftImageUrl");
+        item["rightImageUrl"] = light.value("rightImageUrl");
+        item["lightPreview"] = light;
+        const auto dark = saved["darkVariant"].toObject();
+        item["followSystem"] = saved["followSystem"].toBool() && !dark.isEmpty();
+        if (item["followSystem"].toBool()) item["darkPreview"] = preview(dark);
         rows.append(item);
     }
     m_appearancesCache = rows;
@@ -277,6 +307,11 @@ QVariantList SettingsBridge::appearances() const {
 }
 void SettingsBridge::invalidateCaches() {
     m_valuesCache.reset(); m_paletteCache.reset(); m_appearancesCache.reset();
+}
+void SettingsBridge::notifySettingsChanged() {
+    // QML bindings can read settings synchronously as soon as the signal is emitted.
+    invalidateCaches();
+    emit settingsChanged();
 }
 void SettingsBridge::message(const QString &value) { m_status = value; emit statusChanged(); }
 void SettingsBridge::resetDraft() {
@@ -298,10 +333,13 @@ QString SettingsBridge::validatePreference(const QString &key, const QJsonValue 
     if(key=="discoveryActions"){
         if(!value.isArray()||value.toArray().size()>3)return "快捷功能配置无效";
         QSet<QString> seen;for(const auto &entry:value.toArray()){const auto id=entry.toString();if(!QStringList{"download","next","more"}.contains(id)||seen.contains(id))return "快捷功能配置无效";seen.insert(id);}
-    }else if(key=="favoriteDisplayScopes"){
+    }else if(key=="cloudPlaylistMarkMode"||key=="cloudSongMarkMode"){
+        if(!value.isDouble()||value.toDouble()!=value.toInt()||value.toInt()<0||value.toInt()>2)
+            return "云端标记档位无效";
+    }else if(key=="favoriteDisplayScopes"||key=="cloudSongMarkScopes"){
         if(!value.isDouble()||value.toDouble()!=value.toInt()||value.toInt()<0||value.toInt()>7)
-            return "红心显示范围无效";
-    }else if (key == "theme" || key == "threshold" || key=="animationMode" || key=="cacheLimitMB" || key=="fontSize" || key=="sidebarWidth" || key=="wideWindowWidth" || key=="vipMarkMode" || key=="settingsEntryMode" || key=="historyEntryMode" || key=="onlineVideoMode" || key=="localVideoMode") {
+            return key=="favoriteDisplayScopes"?"红心显示范围无效":"歌曲标记显示选项无效";
+    }else if (key == "theme" || key == "threshold" || key=="animationMode" || key=="cacheLimitMB" || key=="fontSize" || key=="sidebarWidth" || key=="wideWindowWidth" || key=="vipMarkMode" || key=="settingsEntryMode" || key=="historyEntryMode" || key=="onlineVideoMode" || key=="videoDownloadMode" || key=="localVideoMode") {
         if (!value.isDouble() || value.toDouble() != value.toInt()) return "设置需要整数";
         if (key == "theme" && (value.toInt() < 0 || value.toInt() > 3)) return "主题超出范围";
         if (key == "threshold" && (value.toInt() < 70 || value.toInt() > 100)) return "有效播放比例应为 70%～100%";
@@ -311,6 +349,7 @@ QString SettingsBridge::validatePreference(const QString &key, const QJsonValue 
         if(key=="sidebarWidth"&&(value.toInt()<160||value.toInt()>400))return "侧栏宽度应为 160～400 px";
         if(key=="wideWindowWidth"&&(value.toInt()<547||value.toInt()>32768))return "宽窗口宽度超出范围";
         if((key=="settingsEntryMode"||key=="historyEntryMode"||key=="onlineVideoMode"||key=="localVideoMode")&&(value.toInt()<0||value.toInt()>1))return "入口位置无效";
+        if(key=="videoDownloadMode"&&(value.toInt()<0||value.toInt()>1))return "视频下载方式无效";
         if(key=="vipMarkMode"&&(value.toInt()<0||value.toInt()>3))return "会员标识档位无效";
     } else if (key == "sidebarSections") {
         if (!value.isArray() || (value.toArray().size()!=6&&value.toArray().size()!=7)) return "侧栏配置需要包含全部板块";
@@ -348,7 +387,7 @@ bool SettingsBridge::save() {
     auto data = m_draft; data["qml.reduceMotion"] = data.take("reduceMotion");
     data["qml.animationMode"]=data.take("animationMode");data["qml.reduceMotion"]=data["qml.animationMode"].toInt()==2;
     if (!m_store.setMany(data)) { message(m_library->lastError()); return false; }
-    emit settingsChanged(); message("设置已保存"); return true;
+    notifySettingsChanged(); message("设置已保存"); return true;
 }
 bool SettingsBridge::setPreference(const QString &key, const QVariant &value) {
     const auto encoded = QJsonValue::fromVariant(value);
@@ -365,7 +404,7 @@ bool SettingsBridge::setPreference(const QString &key, const QVariant &value) {
     m_draft[key] = encoded;
     if(key=="reduceMotion")m_draft["animationMode"]=encoded.toBool()?2:0;
     if(key=="animationMode")m_draft["reduceMotion"]=encoded.toInt()==2;
-    emit draftChanged(); emit settingsChanged(); message({}); return true;
+    emit draftChanged(); notifySettingsChanged(); message({}); return true;
 }
 bool SettingsBridge::setTheme(int theme) { return setPreference("theme", theme); }
 QVariantList SettingsBridge::discoveryActionLayout()const{
@@ -380,7 +419,7 @@ bool SettingsBridge::saveDiscoveryActionLayout(const QVariantList &rows){
     QSet<int> seen;QJsonArray layout,actions;const QStringList keys{"download","next","more"};
     for(const auto &entry:rows){const auto row=QJsonObject::fromVariantMap(entry.toMap());const auto id=row.value("id");if(!id.isDouble()||id.toDouble()!=id.toInt()||id.toInt()<0||id.toInt()>2||seen.contains(id.toInt())||!row.value("visible").isBool()){message("快捷功能配置无效");return false;}seen.insert(id.toInt());layout.append(row);if(row.value("visible").toBool())actions.append(keys[id.toInt()]);}
     if(!m_store.setMany({{"discoveryActionLayout",layout},{"discoveryActions",actions}})){message(m_library->lastError());return false;}
-    m_draft["discoveryActions"]=actions;emit draftChanged();emit settingsChanged();message({});return true;
+    m_draft["discoveryActions"]=actions;emit draftChanged();notifySettingsChanged();message({});return true;
 }
 bool SettingsBridge::saveWindowState(int width, int height, bool maximized) {
     if (width < 414 || width > 32768 || height < 400 || height > 32768) return false;
@@ -392,6 +431,24 @@ bool SettingsBridge::openDataRoot() { return QDesktopServices::openUrl(QUrl::fro
 QString SettingsBridge::cacheRoot()const{return DiskCache::root(m_library);}
 QString SettingsBridge::legacyCacheRoot()const{return DiskCache::legacyFiles(m_library).isEmpty()?QString():QDir(m_library->root()).filePath("Online");}
 double SettingsBridge::cacheUsageMB()const{return DiskCache::usage(m_library)/1048576.;}
+QString SettingsBridge::clearLegacyCache(){
+    int removed=0,active=0,failed=0;
+    {
+        QMutexLocker lock(&DiskCache::activeMutex);
+        for(const auto &file:DiskCache::legacyFiles(m_library)){
+            const auto path=file.absoluteFilePath();
+            if(DiskCache::activeFiles.contains(path))++active;
+            else if(QFile::remove(path))++removed;
+            else if(QFileInfo::exists(path))++failed;
+        }
+    }
+    notifySettingsChanged();
+    QString result=QString("已清理 %1 项旧缓存").arg(removed);
+    if(active)result+=QString("，%1 项使用中").arg(active);
+    if(failed)result+=QString("，%1 项清理失败").arg(failed);
+    return result;
+}
+
 bool SettingsBridge::openCacheRoot(){QDir().mkpath(cacheRoot());return QDesktopServices::openUrl(QUrl::fromLocalFile(cacheRoot()));}
 
 void SettingsBridge::updateFont() {
@@ -442,7 +499,7 @@ bool SettingsBridge::saveFont(const QUrl &source, const QVariantMap &regions) {
     if (!source.isEmpty()&&!importFont(source,relative,false))return false;
     font["file"] = relative;
     if (!m_store.set("uiFont", font)) { message(m_library->lastError()); return false; }
-    updateFont(); emit settingsChanged(); message("字体已保存"); return true;
+    updateFont(); notifySettingsChanged(); message("字体已保存"); return true;
 }
 bool SettingsBridge::saveFonts(const QVariantMap &files,int fontSize) {
     if(fontSize!=-1){const auto error=validatePreference("fontSize",fontSize);if(!error.isEmpty()){message(error);return false;}}
@@ -460,12 +517,12 @@ bool SettingsBridge::saveFonts(const QVariantMap &files,int fontSize) {
     QJsonObject changes{{"uiFont",configuration}};if(fontSize!=-1)changes["fontSize"]=fontSize;
     if(!m_store.setMany(changes)){message(m_library->lastError());return false;}
     if(fontSize!=-1)m_draft["fontSize"]=fontSize;
-    updateFont();emit settingsChanged();message("字体已保存");return true;
+    updateFont();notifySettingsChanged();message("字体已保存");return true;
 }
 bool SettingsBridge::resetFont() {
     if (!m_store.setMany({{"uiFont",QJsonObject()},{"fontSize",15}})) return false;
     m_draft["fontSize"]=15;
-    updateFont(); emit settingsChanged(); message("已恢复系统字体"); return true;
+    updateFont(); notifySettingsChanged(); message("已恢复系统字体"); return true;
 }
 QVariantList SettingsBridge::shortcutActions() const {
     QVariantList result; const auto keys = ShortcutRules::actionKeys(), names = ShortcutRules::actionNames();
@@ -481,7 +538,7 @@ bool SettingsBridge::saveShortcuts(const QVariantMap &configuration) {
     const auto candidate = QJsonObject::fromVariantMap(configuration); QString error;
     if (!candidate["globalEnabled"].isBool() || !ShortcutRules::validate(candidate, &error)) { message(error.isEmpty() ? "快捷键配置无效" : error); return false; }
     if (!m_store.set("shortcuts", candidate)) { message(m_library->lastError()); return false; }
-    emit settingsChanged(); message("快捷键已保存"); return true;
+    notifySettingsChanged(); message("快捷键已保存"); return true;
 }
 
 void SettingsBridge::beginAppearance(const QString &id) {
@@ -499,14 +556,67 @@ void SettingsBridge::beginAppearance(const QString &id) {
         appearance["rightInk"] = colors.value("text").toString(); appearance["muted"] = colors.value("secondary").toString(); appearance["customText"] = true;
     }
     m_appearanceDraft = m_appearance.withProgressColors(m_appearance.draft(appearance));
+    const auto darkVariant = appearance["darkVariant"].toObject();
+    if (!darkVariant.isEmpty())
+        m_appearanceDraft["darkVariant"] = m_appearance.withProgressColors(m_appearance.draft(darkVariant));
+    m_editDarkAppearance = appearance["followSystem"].toBool() && !darkVariant.isEmpty() && isSystemDark();
     const auto theme = id.isEmpty() ? m_store.get("theme", 0).toInt() : 3;
     m_appearanceMode = theme < 3 ? theme : m_appearanceDraft["mode"] == "image" ? 4 : 3;
-    m_appearanceDirty = false; m_preview = {}; emit appearanceChanged(); emit settingsChanged();
+    m_appearanceDirty = false; m_preview = {}; emit appearanceChanged(); notifySettingsChanged();
 }
+QJsonObject SettingsBridge::editableAppearance() const {
+    auto variant = m_editDarkAppearance ? m_appearanceDraft["darkVariant"].toObject() : m_appearanceDraft;
+    variant["mode"] = m_appearanceDraft.value("mode");
+    return variant;
+}
+
+void SettingsBridge::setEditableAppearance(const QJsonObject &variant) {
+    if (m_editDarkAppearance) m_appearanceDraft["darkVariant"] = variant;
+    else m_appearanceDraft = variant;
+}
+
+QVariantMap SettingsBridge::appearanceDraft() const {
+    auto draft = editableAppearance().toVariantMap();
+    draft["followSystem"] = m_appearanceDraft["followSystem"].toBool();
+    draft["editingDark"] = m_editDarkAppearance;
+    return draft;
+}
+
 void SettingsBridge::previewAppearance() {
-    m_appearanceDraft = m_appearance.withProgressColors(m_appearanceDraft, true);
-    m_preview = m_appearanceDraft; m_preview["preset"] = m_appearanceMode < 3 ? m_appearanceMode : 3;
-    emit appearanceChanged(); emit settingsChanged();
+    const auto variant = m_appearance.withProgressColors(editableAppearance(), true);
+    setEditableAppearance(variant);
+    m_preview = variant;
+    m_preview["preset"] = m_appearanceMode < 3 ? m_appearanceMode : 3;
+    emit appearanceChanged(); notifySettingsChanged();
+}
+
+void SettingsBridge::setAppearanceFollowsSystem(bool enabled) {
+    if (m_appearanceMode < 3 || enabled == m_appearanceDraft["followSystem"].toBool()) return;
+    if (enabled && m_appearanceDraft["darkVariant"].toObject().isEmpty()) {
+        auto dark = m_appearanceDraft;
+        for (const auto *key : {"id", "name", "followSystem", "darkVariant"}) dark.remove(key);
+        dark["left"] = "#222228";
+        dark["right"] = "#19191e";
+        dark["leftInk"] = "#f0edf1";
+        dark["rightInk"] = "#f0edf1";
+        dark["muted"] = "#a09ca6";
+        dark["footer"] = "#25252d";
+        dark["customProgressColors"] = false;
+        dark["progressColorsCustomized"] = false;
+        m_appearanceDraft["darkVariant"] = m_appearance.withProgressColors(dark, true);
+    }
+    m_appearanceDraft["followSystem"] = enabled;
+    m_appearanceDirty = true;
+    if (!enabled && m_editDarkAppearance) selectAppearanceScheme(false);
+    else previewAppearance();
+}
+
+void SettingsBridge::selectAppearanceScheme(bool dark) {
+    if (dark == m_editDarkAppearance || (dark && !m_appearanceDraft["followSystem"].toBool())) return;
+    ++m_appearanceSession;
+    if (m_colorDialog) m_colorDialog->reject();
+    m_editDarkAppearance = dark;
+    previewAppearance();
 }
 bool SettingsBridge::editAppearance(const QString &key, const QVariant &value) {
     const QStringList colors{"left", "right", "accent", "leftInk", "rightInk", "muted", "footer", "progressFill", "progressTrack"};
@@ -514,19 +624,21 @@ bool SettingsBridge::editAppearance(const QString &key, const QVariant &value) {
     const QStringList images{"sourceLeft", "sourceRight", "sourceFooter"};
     const QStringList blurs{"blurLeft", "blurRight", "blurFooter", "blurExpanded"};
     const auto encoded = QJsonValue::fromVariant(value);
+    auto variant = editableAppearance();
     if (colors.contains(key)) {
         if (!QColor(value.toString()).isValid()) { message("颜色无效"); return false; }
-        m_appearanceDraft[key] = QColor(value.toString()).name();
-        if (key == "progressFill" || key == "progressTrack") m_appearanceDraft["progressColorsCustomized"] = true;
-    } else if (flags.contains(key) && encoded.isBool()) m_appearanceDraft[key] = encoded;
+        variant[key] = QColor(value.toString()).name();
+        if (key == "progressFill" || key == "progressTrack") variant["progressColorsCustomized"] = true;
+    } else if (flags.contains(key) && encoded.isBool()) variant[key] = encoded;
     else if (images.contains(key)) {
         const auto url = value.canConvert<QUrl>() ? value.toUrl() : QUrl();
         const auto path = url.isLocalFile() ? url.toLocalFile() : value.toString();
         if (!path.isEmpty() && !QFileInfo(path).isAbsolute()) { message("请选择本地背景图片"); return false; }
-        m_appearanceDraft[key] = path;
+        variant[key] = path;
     } else if (blurs.contains(key) && encoded.isDouble() && std::isfinite(encoded.toDouble()) && encoded.toDouble() >= 0 && encoded.toDouble() <= 50)
-        m_appearanceDraft[key] = encoded;
+        variant[key] = encoded;
     else { message("外观设置值无效"); return false; }
+    setEditableAppearance(variant);
     m_appearanceDirty = true; previewAppearance(); return true;
 }
 bool SettingsBridge::setAppearanceMode(int mode) {
@@ -537,7 +649,7 @@ bool SettingsBridge::setAppearanceMode(int mode) {
 bool SettingsBridge::chooseAppearanceColor(const QString &key, QObject *ownerWindow) {
     const QStringList colors{"left", "right", "accent", "leftInk", "rightInk", "muted", "footer", "progressFill", "progressTrack"};
     if(!colors.contains(key))return false;
-    auto *dialog=createColorDialog(m_appearanceDraft[key].toString(),ownerWindow,"appearanceFullColorDialog");
+    auto *dialog=createColorDialog(editableAppearance()[key].toString(),ownerWindow,"appearanceFullColorDialog");
     if(!dialog)return false;
     const auto session=m_appearanceSession;
     connect(dialog,&QColorDialog::colorSelected,this,[this,key,session](const QColor &color){
@@ -626,12 +738,13 @@ QColorDialog *SettingsBridge::createColorDialog(const QString &color,QObject *ow
 }
 void SettingsBridge::resetAppearance() {
     m_appearanceDraft = m_appearance.withProgressColors(AppearanceStore::defaults()); m_appearanceMode = 3;
+    m_editDarkAppearance = false;
     m_appearanceDirty = true; previewAppearance();
 }
 void SettingsBridge::discardAppearance() {
     ++m_appearanceSession;
     if (m_colorDialog) m_colorDialog->reject();
-    m_preview = {}; m_appearanceDirty = false; emit appearanceChanged(); emit settingsChanged();
+    m_preview = {}; m_appearanceDirty = false; emit appearanceChanged(); notifySettingsChanged();
 }
 bool SettingsBridge::saveAppearance(bool overwrite) {
     QString error;
@@ -640,28 +753,28 @@ bool SettingsBridge::saveAppearance(bool overwrite) {
         : m_appearance.save(m_appearanceDraft, overwrite ? m_activeAppearanceId : QString(), &error);
     if (!ok) { message(error.isEmpty() ? m_library->lastError() : error); return false; }
     m_activeAppearanceId = m_appearance.state()["active"].toString(); m_preview = {}; m_appearanceDirty = false;
-    resetDraft(); emit appearanceChanged(); emit settingsChanged(); message("外观已保存并应用"); return true;
+    resetDraft(); emit appearanceChanged(); notifySettingsChanged(); message("外观已保存并应用"); return true;
 }
 bool SettingsBridge::useAppearance(const QString &id) {
     if (!m_appearance.use(id)) { message("外观不存在或保存失败"); return false; }
     m_preview = {}; m_appearanceDirty = false; resetDraft(); beginAppearance(id);
-    emit settingsChanged(); message("已应用保存的外观"); return true;
+    notifySettingsChanged(); message("已应用保存的外观"); return true;
 }
 bool SettingsBridge::renameAppearance(const QString &id, const QString &name) {
     if (!m_appearance.rename(id, name)) { message("外观重命名失败"); return false; }
-    emit settingsChanged(); message("外观已重命名"); return true;
+    notifySettingsChanged(); message("外观已重命名"); return true;
 }
 bool SettingsBridge::removeAppearance(const QString &id) {
     if (!m_appearance.remove(id)) { message("外观删除失败"); return false; }
     if (m_activeAppearanceId == id) { m_activeAppearanceId.clear(); m_preview = {}; m_appearanceDirty = false; emit appearanceChanged(); }
-    resetDraft(); emit settingsChanged(); message("已删除保存的外观，原始图片保留"); return true;
+    resetDraft(); notifySettingsChanged(); message("已删除保存的外观，原始图片保留"); return true;
 }
 bool SettingsBridge::savePalette(const QString &name, const QString &background, const QString &panel, const QString &accent) {
     if (name.trimmed().isEmpty() || !QColor(background).isValid() || !QColor(panel).isValid() || !QColor(accent).isValid()) { message("请填写名称和有效颜色"); return false; }
     auto value = AppearanceStore::defaults(); value["left"] = panel; value["right"] = background; value["accent"] = accent;
     QString error; if (!m_appearance.save(value, {}, &error)) { message(error); return false; }
     const auto id = m_appearance.state()["active"].toString();
-    if (!m_appearance.rename(id, name.trimmed())) { message("配色已保存，但名称未能保存"); emit settingsChanged(); return false; }
-    m_preview = {}; resetDraft(); emit settingsChanged(); message("配色已保存并应用"); return true;
+    if (!m_appearance.rename(id, name.trimmed())) { message("配色已保存，但名称未能保存"); notifySettingsChanged(); return false; }
+    m_preview = {}; resetDraft(); notifySettingsChanged(); message("配色已保存并应用"); return true;
 }
 } // namespace relaxer

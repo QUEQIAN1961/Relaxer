@@ -1,4 +1,5 @@
 #include "playback-facade.h"
+#include "kugou-track-metadata.h"
 #include <QVideoFrame>
 #include <QJsonArray>
 #include <algorithm>
@@ -186,13 +187,17 @@ void PlaybackFacade::beginAttempt(qint64 requested) {
     ++m_operation; m_requestedTrack = requested; m_reportedFailures.clear();
     emit playbackAttemptStarted(m_operation);
 }
-void PlaybackFacade::play(const QVector<qint64> &ids, qint64 start,const QVariantMap &origin) {
+void PlaybackFacade::play(const QVector<qint64> &ids,qint64 start,const QVariantMap &origin,bool keepPlaying) {
     if (!isShutdown()) {
         // Install the source context before local/MIDI can render its first buffer.
         if(!origin.isEmpty()){
             if(m_queueOrigins.isEmpty())m_queueOrigins=m_library->setting("queueOrigins").toObject().toVariantMap();
             for(auto id:ids)m_queueOrigins[QString::number(id)]=origin;
             m_library->setSetting("queueOrigins",QJsonObject::fromVariantMap(m_queueOrigins));
+        }
+        if(keepPlaying&&!m_onlineActive&&start==current().id&&m_playback->playing()&&ids.contains(start)){
+            m_sharedQueueActive=false;pruneOnlineTracks();m_playback->setExternalQueue(false);m_queueFailures.clear();
+            if(m_playback->replacePlayingQueue(ids,start)){emit stateChanged();publish();return;}
         }
         if(m_sharedQueueActive&&std::any_of(ids.cbegin(),ids.cend(),[this](qint64 id){return isOnline(track(id));})){m_queueFailures.clear();m_onlineQueue.set(ids,start);activateQueuedCurrent();return;}
         stopOnline();
@@ -210,7 +215,7 @@ void PlaybackFacade::toggle() {
             if(m_onlineSeekWaiting){m_onlineSeekAutoplay=!m_onlineSeekAutoplay;m_onlineAutoPlay=m_onlineSeekAutoplay;publish();return;}
             if(m_onlinePending||m_onlineFailed||m_onlinePlayer->source().isEmpty()||m_onlinePlayer->mediaStatus()==QMediaPlayer::EndOfMedia||m_onlinePlayer->mediaStatus()==QMediaPlayer::InvalidMedia)requestOnlineCurrent(m_onlineResumePosition>=0);
             else if(playing()&&!m_onlineFader.pausing()){pause();return;}
-            else{if(!playing())m_onlineFader.reset(m_library->setting("playbackFade",false).toBool()?0:1);else m_onlineFader.to(1,m_library->setting("playbackFade",false).toBool());m_onlinePlayer->play();}
+            else{m_onlineAutoPlay=true;if(!m_onlineSession.id)beginOnlineSession();if(!playing())m_onlineFader.reset(m_library->setting("playbackFade",false).toBool()?0:1);else m_onlineFader.to(1,m_library->setting("playbackFade",false).toBool());m_onlinePlayer->play();}
             publish();return;
         }
         const bool retry = !playing() && m_failedTrack == current().id && m_failedTrack;
@@ -233,6 +238,7 @@ void PlaybackFacade::pause() {
     } else if (m_onlinePending) {
         m_onlineAutoPlay = false;
     } else if (playing() && !m_onlineFader.pausing()) {
+        m_onlineAutoPlay = false;
         m_onlineFader.to(0, m_library->setting("playbackFade", false).toBool(), [this] { m_onlinePlayer->pause(); });
     } else {
         return;
@@ -268,11 +274,20 @@ QVector<qint64> PlaybackFacade::editableUpcoming() const {
     for(int i=0;i<preview.items.size()*2;++i){const auto id=preview.next(true);if(!id)break;if(id!=playing&&!seen.contains(id)){seen.insert(id);order.append(id);}}
     return order;
 }
-bool PlaybackFacade::editUpcoming(const QVector<qint64> &order){
+bool PlaybackFacade::editUpcoming(const QVector<qint64> &order, bool rewind){
     if(isShutdown())return false;
-    if(!m_sharedQueueActive)return m_playback->editUpcoming(order);
+    if(!m_sharedQueueActive){
+        const bool edited=m_playback->editUpcoming(order,rewind);
+        if(edited&&rewind)publish();
+        return edited;
+    }
     if(!m_onlineQueue.editUpcoming(order))return false;
-    ++m_onlineMetadataRevision;pruneOnlineTracks();emit stateChanged();publish();saveOnlineState();return true;
+    ++m_onlineMetadataRevision;pruneOnlineTracks();
+    if (rewind) {
+        if (m_onlineActive) rewindOnlineForQueueClear();
+        else m_playback->rewindForQueueClear();
+    }
+    emit stateChanged();publish();saveOnlineState();return true;
 }
 void PlaybackFacade::rememberQueueOrigin(const QVector<qint64> &ids,const QVariantMap &origin){
     if(isShutdown())return;
@@ -399,7 +414,10 @@ void PlaybackFacade::restore(bool includeOnline) {
                     stableIds.insert(track.id,stable);
                     track.id=stable;
                 }
-                track.title=row.value("title").toString();track.artist=row.value("artist").toString();track.album=row.value("album").toString();track.duration=qint64(row.value("duration").toDouble());track.cover=row.value("cover").toString();track.onlineMetadata=row.value("metadata").toObject();track.requiresSubscription=row.value("vip").toBool();m_onlineTracks.insert(track.id,track);ids.append(track.id);
+                track.title=row.value("title").toString();track.artist=row.value("artist").toString();track.album=row.value("album").toString();track.duration=qint64(row.value("duration").toDouble());track.cover=row.value("cover").toString();track.onlineMetadata=row.value("metadata").toObject();track.requiresSubscription=row.value("vip").toBool();
+                if(track.hash.startsWith("kugou:")&&!track.onlineMetadata.contains("kugouHashes"))
+                    splitKugouFileName(track.title,track.artist,true);
+                m_onlineTracks.insert(track.id,track);ids.append(track.id);
             }
             if(!ids.isEmpty()){
                 const auto savedCurrent=saved.value("current").toString().toLongLong();

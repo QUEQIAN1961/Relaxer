@@ -106,7 +106,7 @@ Rectangle {
             ColumnLayout {
                 objectName:"shortcutsHelp";Layout.fillWidth:true;Layout.minimumWidth:0;spacing:8
                 UiText { Layout.fillWidth:true;text:uiIntegration.shortcutStatus;wrapMode:Text.Wrap;color:Theme.secondary;basePixelSize:14 }
-                UiText { Layout.fillWidth:true;text:"录入后点击保存；输入文字时不触发应用内播放快捷键。";wrapMode:Text.Wrap;color:Theme.secondary;basePixelSize:14 }
+                UiText { Layout.fillWidth:true;text:"录入后点击保存。";wrapMode:Text.Wrap;color:Theme.secondary;basePixelSize:14 }
             }
             Flow {
                 objectName:"shortcutsActions";Layout.fillWidth:Theme.compact

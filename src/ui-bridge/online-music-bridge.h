@@ -36,6 +36,10 @@ class OnlineMusicBridge final:public QObject {
     Q_PROPERTY(QVariantList searchResults READ searchResults NOTIFY changed)
     Q_PROPERTY(QVariantMap currentPlaylist READ currentPlaylist NOTIFY changed)
     Q_PROPERTY(QString quality READ quality WRITE setQuality NOTIFY changed)
+    Q_PROPERTY(QString videoQuality READ videoQuality WRITE setVideoQuality NOTIFY videoQualityChanged)
+    Q_PROPERTY(QStringList videoQualities READ videoQualities CONSTANT)
+    Q_PROPERTY(bool currentVideo READ currentVideo NOTIFY videoPlaybackChanged)
+    Q_PROPERTY(QString actualVideoQuality READ actualVideoQuality NOTIFY videoPlaybackChanged)
 public:
     OnlineMusicBridge(Library *library,PlaybackFacade *facade,LyricsModel *lyrics,ai::AiRuntime *ai,OnlineArtworkCache *artwork,QObject *parent=nullptr,QNetworkAccessManager *transport=nullptr);
     ~OnlineMusicBridge() override;
@@ -54,6 +58,11 @@ public:
     QVariantMap currentPlaylist() const{return m_currentPlaylist;}
     QString quality() const{return m_quality;}
     void setQuality(const QString &quality);
+    QString videoQuality() const {return m_videoQuality;}
+    QStringList videoQualities() const;
+    void setVideoQuality(const QString &quality);
+    bool currentVideo() const;
+    QString actualVideoQuality() const;
     Q_INVOKABLE void activate();
     Q_INVOKABLE void startLogin();
     Q_INVOKABLE void stopLogin();
@@ -63,12 +72,13 @@ public:
     Q_INVOKABLE void loadPlaylists();
     Q_INVOKABLE void recommendedPlaylists();
     Q_INVOKABLE void showPage(const QString &kind,const QString &argument,bool refresh);
+    Q_INVOKABLE void enrichVideoTags(const QVariantMap &row);
     Q_INVOKABLE void downloadSong(const QString &id);
     void resolveDownload(const QVariantMap &song,const QString &quality);
     Q_INVOKABLE void openPlaylist(const QString &id);
     Q_INVOKABLE void recommend();
-    Q_INVOKABLE void playSong(const QString &id);
-    void playSongs(const QStringList &ids,const QString &start);
+    Q_INVOKABLE void playSong(const QString &id,bool keepPlaying=false);
+    void playSongs(const QStringList &ids,const QString &start,bool keepPlaying=false);
     Q_INVOKABLE bool batchSongs(const QStringList &ids,const QString &action);
     void savePinnedPlaylist(const QString &id){m_pageCache.savePinned("playlist:"+id);}
     Q_INVOKABLE void cancelRecommendation();
@@ -79,6 +89,8 @@ signals:
     void loginCompleted();
     void changed();
     void songsChanged();
+    void videoQualityChanged();
+    void videoPlaybackChanged();
     void downloadReady(const QVariantMap &song,const QUrl &url,const QString &extension);
     void downloadFailed(const QVariantMap &song,const QString &error);
 private:
@@ -88,28 +100,53 @@ private:
     OnlineArtworkCache *m_artwork;
     OnlinePageCache m_pageCache;bool m_forcePage=false;QTimer m_pageCommit;
     QNetworkAccessManager m_network;QNetworkAccessManager *m_transport;MusicCookieJar *m_cookies;
-    QSet<QNetworkReply *> m_requests;
+    QSet<QNetworkReply *> m_requests,m_videoTagRequests;
+    QList<QVariantMap> m_videoTagQueue;
+    QSet<QString> m_requestedVideoTags;
+    bool m_enrichingVideoTags=false;
+    void fetchNextVideoTags();
+    void storeVideoTags(const QString &key,const QString &artist,const QString &album);
     QPointer<QNetworkReply> m_loginPoll;
     QTimer m_poll;
     QUrl m_avatarUrl;
     QString m_membership;
     QString m_nickname,m_status=QStringLiteral("连接网易云账号，发现更多音乐"),m_qrImage,m_qrKey,m_quality="hires";
     QString m_userId,m_deviceId;bool m_loggedIn=false,m_activated=false;
-    QVariantList m_songs,m_playlists,m_searchResults;QHash<QString,QVariantMap> m_collections;QHash<qint64,QVariantMap> m_catalog;
+    QVariantList m_songs,m_playlists,m_searchResults;QHash<QString,QVariantMap> m_collections;QHash<QString,QVariantMap> m_catalog;
     QVariantMap m_currentPlaylist;
     quint64 m_loginRevision=0,m_listRevision=0,m_aiRevision=0,m_aiTask=0,m_playRevision=0;
     QString onlinePath(const QString &file) const;
-    QNetworkReply *post(const QString &path,const QJsonObject &data,std::function<void(const QJsonObject &)> done);
+    QNetworkReply *post(const QString &path,const QJsonObject &data,std::function<void(const QJsonObject &)> done,bool background=false);
     void traceLogin(const QString &message) const;
     void setStatus(const QString &status);
     void refreshAccount();void pollLogin();void saveSession();void restoreSession();
-    void setSongs(const QJsonArray &songs);
+    void setSongs(const QJsonArray &songs,bool video=false);
+    void finishVideoPlaylist(quint64 revision,const QJsonObject &playlist);
+    struct VideoResource {
+        QUrl url;
+        QString resolution;
+        QString next;
+        bool preview=false,temporary=false;
+    };
+    QString m_videoQuality="1080";
+    void requestVideoResource(const QString &key,const QString &quality,std::function<void(const VideoResource &)> done);
+    void requestVideoSource(qint64 id,quint64 revision,const QString &key,const QString &quality,
+                            const VideoResource &preview);
+    void playVideoResource(qint64 id,const VideoResource &resource,std::function<void()> fallback={});
+    void resolveVideoDownload(const QVariantMap &song,const QString &quality);
     struct PlaylistLoad;
     void fetchPlaylistBatch(const std::shared_ptr<PlaylistLoad> &load);
     void finishPlaylist(const std::shared_ptr<PlaylistLoad> &load,bool failed=false);
     QVariantMap song(const QJsonObject &object) const;
     void requestSource(qint64 internalId);
-    void loadExtras(qint64 internalId);
+    struct PreviewSource {
+        QUrl url;
+        OnlinePreview timing;
+    };
+    void requestPlaybackQuality(qint64 id,quint64 revision,const QString &quality,
+                                const std::optional<PreviewSource> &preview=std::nullopt);
+    void playPreview(qint64 id,const PreviewSource &source);
+    void requestLyrics(qint64 internalId);
     void rankWithAi();
     bool beginPage(const QString &key);
     void openCollection(const QString &kind,const QString &id);

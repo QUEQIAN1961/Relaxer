@@ -198,7 +198,8 @@ static ArtworkResult readArtwork(const QString &root, const QString &source, con
     }
     return result;
 }
-ArtworkResult Importer::repairArtwork(const QString &root, const Track &track, std::atomic_bool *cancel) {
+ArtworkResult Importer::repairArtwork(const QString &root, const Track &track, std::atomic_bool *cancel,
+                                      const QStringList &customDirectories) {
     ArtworkResult result;result.id=track.id;result.hash=track.hash;result.previousCover=track.cover;result.trackFile=track.file;
     const auto source=QDir(root).filePath(track.file);
     result.sourceVersion=artworkFileVersion(source);
@@ -206,7 +207,7 @@ ArtworkResult Importer::repairArtwork(const QString &root, const Track &track, s
     auto stop=[&]{return cancel&&cancel->load();};
     if(stop()){result.outcome=ArtworkOutcome::Cancelled;result.error="已取消";return result;}
     result.previousUsable=!readArtworkImage(QDir(root).filePath(track.cover),QSize(64,64)).isNull();
-    if(!managedArtworkSource(root,track)){result.error="原音乐不存在或已离开受管音乐目录";return result;}
+    if(!isManagedMusicFile(root,track.file,customDirectories)){result.error="原音乐不存在或已离开受管音乐目录";return result;}
     ArtworkSourceGuard guard(source);
     result.sourceObjectIdentity=guard.objectIdentity();result.sourceSha256=guard.sha256(cancel);
     if(result.sourceSha256.size()!=32||result.sourceObjectIdentity.isEmpty()||!(result.sourceVersion==artworkFileVersion(source))){
@@ -228,7 +229,8 @@ ArtworkResult Importer::repairArtwork(const QString &root, const Track &track, s
     }
     return result;
 }
-ImportResult Importer::importOne(const QString &root, const QString &source, std::atomic_bool *cancel) {
+ImportResult Importer::importOne(const QString &root, const QString &source, std::atomic_bool *cancel,
+                                 bool useManagedSource, const MusicStorage &storage) {
     ImportResult r;
     r.source = source;
     QFileInfo fi(source);
@@ -312,14 +314,34 @@ ImportResult Importer::importOne(const QString &root, const QString &source, std
     }
     r.track.hash = QString::fromLatin1(hash.result().toHex());
     const bool convert = needsTranscodedPlayback(fi.suffix()) && !toolPath("ffmpeg").isEmpty();
-    r.track.file = "Music/" + r.track.hash + "." + (convert ? QString("flac") : fi.suffix().toLower());
     QDir data(root);
-    for (const auto &d : QStringList{"Music", "Artwork", "Lyrics"})
+    const auto defaultMusic=data.filePath("Music");
+    const auto music=storage.directory.isEmpty()?defaultMusic:storage.directory;
+    const bool custom=!sameMusicPath(music,defaultMusic);
+    if(!QDir().mkpath(music)||(custom&&!sameMusicPath(QFileInfo(music).canonicalFilePath(),music))){
+        r.error="无法访问本地音乐目录";
+        return r;
+    }
+    for (const auto &d : QStringList{"Artwork", "Lyrics"})
         if (!data.mkpath(d)) {
             r.error = "无法创建资料目录";
             return r;
         }
-    QString dest = data.filePath(r.track.file);
+    const auto filename=r.track.hash+"."+(convert?QString("flac"):fi.suffix().toLower());
+    r.track.file=custom?QDir(music).filePath(filename):"Music/"+filename;
+    if(useManagedSource&&!convert){
+        const auto canonical=fi.canonicalFilePath();
+        const auto defaultFile="Music/"+fi.fileName();
+        if(sameMusicPath(QFileInfo(data.filePath(defaultFile)).canonicalFilePath(),canonical)
+            &&isManagedMusicFile(root,defaultFile,storage.customDirectories))
+            r.track.file=defaultFile;
+        else if(isManagedMusicFile(root,canonical,storage.customDirectories))r.track.file=canonical;
+    }
+    const auto dest = data.filePath(r.track.file);
+    if(QFileInfo(dest).isSymLink()||(QFileInfo::exists(dest)&&!QFileInfo(dest).isFile())){
+        r.error="音乐目录中已有同名的文件夹或链接";
+        return r;
+    }
     if (QFileInfo::exists(dest) && QFileInfo(dest).size() <= 0)
         QFile::remove(dest);
     if (!QFileInfo::exists(dest)) {
@@ -435,7 +457,7 @@ void Importer::run() {
                 if(m_cancel->load())return;
                 const auto name = QFileInfo(files[i]).fileName();
                 emit progress(doneCount.load(), total, name);
-                emit imported(importOne(m_root, files[i], m_cancel.get()));
+                emit imported(importOne(m_root, files[i], m_cancel.get(), m_useManagedSource,m_musicStorage));
                 emit progress(doneCount.fetch_add(1) + 1, total, name);
             }
         });
@@ -447,7 +469,7 @@ void ArtworkRepair::run() {
     for (const auto &track : m_tracks) {
         if (m_cancel->load())
             break;
-        const auto result = Importer::repairArtwork(m_root, track, m_cancel.get());
+        const auto result = Importer::repairArtwork(m_root, track, m_cancel.get(),m_customMusicDirectories);
         if (!m_cancel->load()) {
             emit repaired(result);
             // Only one result/image may wait for the owner. Cancellation also

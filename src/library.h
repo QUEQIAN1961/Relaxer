@@ -1,6 +1,7 @@
 #pragma once
 #include <QCache>
 #include "model.h"
+#include "music-storage.h"
 #include <QJsonValue>
 #include <QJsonArray>
 #include <QObject>
@@ -39,6 +40,8 @@ class Library : public QObject {
     ~Library() override;
     QString root() const { return m_root; }
     QString absolute(const QString &relative) const;
+    MusicStorage musicStorage() const;
+    bool setMusicDirectory(const QString &directory);
     bool open(QString *error = nullptr);
     qint64 trackCount() const;
     QVector<Track> tracks(qint64 playlist = 0, const QString &filter = {}) const;
@@ -46,6 +49,7 @@ class Library : public QObject {
     bool containsPlaylistEntry(qint64 playlist,qint64 track) const;
     QVector<Track> searchEqualizerSongs(const QString &query,int limit=41,QString *error=nullptr) const;
     QVector<Track> recent() const;
+    QVector<Track> profileTracks(bool recent) const;
     Track track(qint64 id) const;
     QVector<Track> matchingTracks() const;
     // Unique existing rows only; callers retain their own order/duplicates.
@@ -63,6 +67,7 @@ class Library : public QObject {
     bool playlistTags(qint64 id, const QStringList &tags);
     bool playlistDescription(qint64 id, const QString &description);
     bool addToPlaylist(qint64 playlist, const QVector<qint64> &ids);
+    bool fillOnlineVideoTags(const QString &key,const QString &artist,const QString &album);
     bool addPlaylistEntries(qint64 playlist,const QVector<Track> &entries);
     bool removeFromPlaylist(qint64 playlist, const QVector<qint64> &ids);
     bool reorder(qint64 playlist,const QVector<qint64> &ids,bool includeOnline=false);

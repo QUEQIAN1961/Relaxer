@@ -87,3 +87,7 @@ V0.2.5-RC 的 48 个歌单标记为 Relaxer 独立重绘的矢量图，遵循项
 ## Phase G 的 FFmpeg DASH 取消修复
 
 当前 V0.2.6-RC 本地构建额外采用已修改的 FFmpeg 9.0.2 avformat-63.dll，只修复 DASH 取消时的错误返回，保持原版权与 GPL-3.0-or-later 许可路线。来源、补丁、修改日期、精确源码及重建方式见 docs/third-party/ffmpeg/README.md，构建身份见 runtime-ffmpeg.json。公开发行时必须附匹配的新组件源码/补丁/配置与许可证，不沿用旧 GA 二进制身份。
+
+## VST3 宿主
+
+V0.2.7-GA 的可选 VST3 宿主基于 Steinberg VST 3 SDK 3.8.1 build 84（MIT）。运行包在 licenses/vst3/LICENSE.txt 保留 SDK 许可原文。本版宿主源码、构建步骤与 SDK 来源见 [VST3 构建说明](src/audio/vst3/README.md)。插件由用户自行提供，受各自的许可约束。

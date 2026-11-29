@@ -1,6 +1,7 @@
 #pragma once
 #include "app-bridge.h"
 #include "equalizer-bridge.h"
+#include "vst3-preview-bridge.h"
 #include "feedback-bridge.h"
 #include "playback-bridge.h"
 #include "library-bridge.h"
@@ -73,6 +74,7 @@ class QmlShell final : public QObject {
     PlaybackFacade m_facade;
     AppBridge m_appBridge;
     EqualizerBridge m_equalizer;
+    Vst3PreviewBridge m_vst3Preview;
     PlaybackBridge m_playbackBridge;
     TrackListModel m_tracks;
     TrackFilterModel m_trackView;

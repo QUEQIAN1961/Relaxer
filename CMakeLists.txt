@@ -4,6 +4,7 @@ include(CTest)
 set(RELAXER_QT_TEST_COMPONENT)
 if(BUILD_TESTING)
   set(RELAXER_QT_TEST_COMPONENT Test)
+  option(RELAXER_ENABLE_AUDIO_DEVICE_TESTS "Register explicit physical-output acceptance separately from the headless suite" OFF)
 endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -47,9 +48,14 @@ else()
 endif()
 function(relaxer_add_qt_test test_name target)
   if(BUILD_TESTING)
+  set(test_case)
+  if(ARGC GREATER 2)
+    set(test_case "-DRELAXER_TEST_CASE=${ARGV2}")
+  endif()
   add_test(NAME ${test_name} COMMAND "${CMAKE_COMMAND}"
     "-DRELAXER_TEST_EXECUTABLE=$<TARGET_FILE:${target}>"
     "-DRELAXER_TEST_LOG=${CMAKE_CURRENT_BINARY_DIR}/Testing/QtResults/${test_name}.txt"
+    ${test_case}
     -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run-qt-test.cmake")
   endif()
   # The first-start suite is deterministic/headless; physical audio playback
@@ -195,7 +201,9 @@ relaxer_add_qt_test(relaxer_lyrics_replacement_policy relaxer_lyrics_replacement
 endif()
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Sql Multimedia ${RELAXER_QT_TEST_COMPONENT})
 add_library(relaxer_core src/artwork-recovery.cpp src/library.cpp src/storage/settings-store.cpp src/storage/appearance-store.cpp src/appearance-image.cpp src/importer.cpp src/import-coordinator.cpp src/lyrics.cpp src/lyrics-document-reader.cpp src/lyric-text.cpp src/playback.cpp src/midi-transport.cpp)
-add_library(relaxer_audio_dsp SHARED src/audio/parametric-equalizer.cpp src/audio/peq-api.h src/build-identity.cpp)
+add_library(relaxer_audio_dsp SHARED
+  src/audio/parametric-equalizer.cpp src/audio/peq-api.h
+  src/audio/vst3-preview.cpp src/audio/vst3-preview.h src/build-identity.cpp)
 set_target_properties(relaxer_audio_dsp PROPERTIES PREFIX "" OUTPUT_NAME "RelaxerAudioDsp")
 target_compile_definitions(relaxer_audio_dsp PRIVATE RELAXER_DSP_BUILD=1)
 target_include_directories(relaxer_audio_dsp PUBLIC src)
@@ -548,6 +556,7 @@ if(RELAXER_ENABLE_QML)
     src/ui-bridge/queue-model.cpp src/ui-bridge/queue-model.h
     src/ui-bridge/lyrics-model.cpp src/ui-bridge/lyrics-model.h
     src/ui-bridge/equalizer-bridge.cpp src/ui-bridge/equalizer-bridge.h src/ui-bridge/midi-settings.cpp src/ui-bridge/settings-bridge.cpp src/ui-bridge/settings-bridge.h
+    src/ui-bridge/vst3-preview-bridge.cpp src/ui-bridge/vst3-preview-bridge.h
     src/ui-bridge/import-bridge.cpp src/ui-bridge/import-bridge.h
     src/ui-bridge/ai-bridge.cpp src/ui-bridge/ai-bridge.h
     src/ui-bridge/translation-bridge.cpp src/ui-bridge/translation-bridge.h
@@ -555,6 +564,8 @@ if(RELAXER_ENABLE_QML)
     src/ui-bridge/online-music-bridge.cpp src/ui-bridge/online-music-bridge.h
     src/ui-bridge/online-artwork-cache.cpp src/ui-bridge/online-artwork-cache.h
     src/ui-bridge/online-download-bridge.cpp src/ui-bridge/online-download-bridge.h src/ncm-restore.cpp src/ncm-restore.h
+    src/ui-bridge/private-audio.cpp src/ui-bridge/private-audio.h
+    src/ui-bridge/download-media.cpp src/ui-bridge/download-media.h
     src/ui-bridge/qq-music-bridge.cpp src/ui-bridge/qq-music-bridge.h
     src/ui-bridge/bilibili-bridge.cpp src/ui-bridge/bilibili-bridge.h
     src/ui-bridge/additional-music-bridge.cpp src/ui-bridge/additional-music-bridge.h
@@ -567,7 +578,9 @@ if(RELAXER_ENABLE_QML)
   # LyricsSearchBridge calls the shared classification API directly. Keep that
   # dependency explicit after removing the old aggregate Widgets UI edge.
   target_link_libraries(relaxer_qml PUBLIC relaxer_shortcut_rules relaxer_lyrics_translation_classification relaxer_library_models relaxer_playback_facade relaxer_translation relaxer_lyrics_search relaxer_services Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickControls2)
-  target_link_libraries(relaxer_qml PRIVATE Qt6::Svg)
+  find_package(FFmpeg REQUIRED COMPONENTS AVCODEC AVFORMAT AVUTIL)
+  find_package(LibLZMA REQUIRED)
+  target_link_libraries(relaxer_qml PRIVATE Qt6::Svg FFmpeg::avformat FFmpeg::avcodec FFmpeg::avutil LibLZMA::LibLZMA)
   if(WIN32)
     target_link_libraries(relaxer_qml PRIVATE user32 dwmapi crypt32 bcrypt dxgi)
   endif()
@@ -593,6 +606,21 @@ if(RELAXER_ENABLE_QML)
     set_tests_properties(relaxer_phase_g PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     set_property(TEST relaxer_phase_g APPEND PROPERTY ENVIRONMENT_MODIFICATION
       "QT_QPA_PLATFORM=set:windows" "QT_QUICK_BACKEND=set:rhi" "QSG_RHI_BACKEND=set:d3d11")
+  endif()
+  # Run each device-backed DASH case in a fresh process under the same hardware opt-in.
+  if(RELAXER_ENABLE_AUDIO_DEVICE_TESTS)
+    relaxer_add_qt_test(relaxer_phase_g_native_dash_quality relaxer_phase_g_tests dashVideoAndAudioShareTheQtClockAndQualityCeiling:native)
+    relaxer_add_qt_test(relaxer_phase_g_native_dash_visibility relaxer_phase_g_tests onlineVideoVisibilityRequestsOnlyTheNeededTracksAndKeepsAudioCache:native)
+    foreach(test IN ITEMS relaxer_phase_g_native_dash_quality relaxer_phase_g_native_dash_visibility)
+      relaxer_qml_test_environment(${test})
+      set_tests_properties(${test} PROPERTIES LABELS audio-hardware TIMEOUT 240 RUN_SERIAL TRUE
+        SKIP_REGULAR_EXPRESSION "SKIP +: PhaseGTests::")
+      set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT_MODIFICATION "RELAXER_SKIP_AUDIO_DEVICE_TESTS=unset:")
+      if(WIN32)
+        set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+          "QT_QPA_PLATFORM=set:windows" "QT_QUICK_BACKEND=set:rhi" "QSG_RHI_BACKEND=set:d3d11")
+      endif()
+    endforeach()
   endif()
   target_link_libraries(relaxer_qml_resources_tests PRIVATE relaxer_qml Qt6::Test)
   relaxer_add_qt_test(relaxer_qml_resources relaxer_qml_resources_tests)
@@ -684,7 +712,7 @@ if(RELAXER_ENABLE_QML)
       set_property(TEST relaxer_qml_adaptive APPEND PROPERTY ENVIRONMENT_MODIFICATION
         "QT_QPA_PLATFORM=set:windows")
     endif()
-    set_tests_properties(relaxer_qml_adaptive PROPERTIES TIMEOUT 300)
+    set_tests_properties(relaxer_qml_adaptive PROPERTIES TIMEOUT 420)
   endif()
   target_link_libraries(relaxer_qml_phase_e_tests PRIVATE relaxer_qml Qt6::Test)
   if(WIN32)
@@ -940,6 +968,9 @@ target_link_libraries(relaxer_tests PRIVATE relaxer_core Qt6::Test)
 add_executable(relaxer_audio_device_probe tests/audio-device-probe.cpp)
 target_link_libraries(relaxer_audio_device_probe PRIVATE Qt6::Core Qt6::Multimedia)
 add_dependencies(relaxer_tests relaxer_audio_device_probe)
+if(TARGET relaxer_phase_g_tests)
+  add_dependencies(relaxer_phase_g_tests relaxer_audio_device_probe)
+endif()
 relaxer_add_qt_test(relaxer_core relaxer_tests)
 add_executable(relaxer_queue_playback_tests tests/queue-playback-tests.cpp)
 target_link_libraries(relaxer_queue_playback_tests PRIVATE relaxer_core Qt6::Test)
@@ -966,7 +997,6 @@ add_executable(relaxer_gui_tests tests/gui-tests.cpp)
 target_link_libraries(relaxer_gui_tests PRIVATE relaxer_ui Qt6::Test)
 add_dependencies(relaxer_gui_tests relaxer_audio_device_probe)
 relaxer_add_qt_test(relaxer_gui relaxer_gui_tests)
-option(RELAXER_ENABLE_AUDIO_DEVICE_TESTS "Register explicit physical-output acceptance separately from the headless suite" OFF)
 if(RELAXER_ENABLE_AUDIO_DEVICE_TESTS)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_test(NAME relaxer_audio_hardware COMMAND "${Python3_EXECUTABLE}"

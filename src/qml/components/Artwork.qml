@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Effects
+import Relaxer.Artwork 1.0
 import "../theme"
 Item {
     id:artwork
@@ -15,6 +16,9 @@ Item {
     property bool animated:true
     property bool retainWhenHidden:false
     property bool cacheOnlineCover:true
+    property bool reuseDecoded:false
+    property url warmUrl
+    readonly property bool showWarm:reuseDecoded&&!animated&&String(warmUrl).length>0&&warmUrl===requestUrl
     property int direction:0
     property real radius:Math.min(width,height)*Theme.artworkCornerRatio
     property url imageUrl:(String(file).startsWith("https://")||String(file).startsWith("http://"))?file:
@@ -36,7 +40,11 @@ Item {
     readonly property bool reduceMotion:settingsBridge.values.reduceMotion
     readonly property bool contentCurrent:animated||contentKey===displayedContentKey
     readonly property bool remoteImage:String(imageUrl).startsWith("https://")||String(imageUrl).startsWith("http://")
-    readonly property url requestUrl:cacheOnlineCover&&remoteImage?onlineArtwork.coverImageUrl(imageUrl):imageUrl
+    readonly property url providerUrl:cacheOnlineCover&&remoteImage?onlineArtwork.coverImageUrl(imageUrl):imageUrl
+    // Qt Quick scales Image.sourceSize internally at high DPI. For static
+    // covers hand the same explicit physical size to Image, Canvas and reuse.
+    readonly property url requestUrl:reuseDecoded&&String(providerUrl).startsWith("image://")?
+        String(providerUrl)+(String(providerUrl).includes("?")?"&":"?")+"w="+decodeWidth+"&h="+decodeHeight:providerUrl
     readonly property int decodeWidth:Math.max(64,Math.min(960,Math.ceil(resolution*(Window.window?Window.window.devicePixelRatio:1))))
     readonly property int decodeHeight:Math.max(1,Math.ceil(decodeWidth/coverAspect))
     readonly property alias imageItem:pocket
@@ -62,9 +70,18 @@ Item {
         }
         paintFallback()
     }
+    function clearWarm(){if(String(warmUrl).length){warmUrl="";warmCover.item?.release()}}
     function updateImage(){
         if(!initialized||!mayUpdateImage())return
         const next=String(requestUrl),changed=contentKey!==displayedContentKey
+        if(!animated&&warmCover.item&&next.length&&
+                (next!==String(displayedUrl)||!showWarm&&!loaded(displayedUrl))&&
+                warmCover.item.reuse(requestUrl,Qt.size(decodeWidth,decodeHeight),onlineArtwork)){
+            suspendImages(false)
+            warmUrl=requestUrl;displayedContentKey=contentKey;displayedUrl=requestUrl
+            return
+        }
+        if(next!==String(warmUrl))clearWarm()
         if(next===String(displayedUrl)){
             if(changed&&!animated){motion.stop();pendingTransition=false;transition=1;retireOutgoing()}
             displayedContentKey=contentKey;imageArrived();return
@@ -105,7 +122,8 @@ Item {
         motion.stop();pendingTransition=false;transition=1
         if(loaded(displayedUrl))retireOutgoing()
     }
-    function suspendImages(){
+    function suspendImages(releaseWarm=true){
+        if(releaseWarm)clearWarm()
         motion.stop();pendingTransition=false;transition=1
         if(softwareLoader.item){
             if(String(displayedUrl).length)softwareLoader.item.unloadImage(displayedUrl)
@@ -126,8 +144,8 @@ Item {
         if(index===activeSlot&&activeDirection>0)return width*(1-progress())
         return 0
     }
-    onRequestUrlChanged:scheduleImageUpdate()
-    onContentKeyChanged:{paintFallback();scheduleImageUpdate()}
+    onRequestUrlChanged:if(!reuseDecoded)scheduleImageUpdate();else updateImage()
+    onContentKeyChanged:{paintFallback();if(!reuseDecoded)scheduleImageUpdate();else updateImage()}
     onPresentationActiveChanged:if(initialized){
         if(presentationActive){
             imageUpdate.stop();updateImage();paintFallback()
@@ -157,14 +175,14 @@ Item {
     Timer {id:imageUpdate;interval:0;onTriggered:if(artwork.initialized)artwork.updateImage()}
     Item {
         id:pocket
-        readonly property int status:artwork.loaded(artwork.displayedUrl)?Image.Ready:Image.Loading
+        readonly property int status:artwork.showWarm||artwork.loaded(artwork.displayedUrl)?Image.Ready:Image.Loading
         readonly property size sourceSize:Qt.size(artwork.decodeWidth,artwork.decodeHeight)
-        function isImageLoaded(value:url):bool{return artwork.loaded(value)}
+        function isImageLoaded(value:url):bool{return (artwork.showWarm&&artwork.warmUrl===value)||artwork.loaded(value)}
         function requestPaint(){artwork.paintFallback()}
     }
     ContinuousCorner {
         objectName:"artworkLoadingPlaceholder";anchors.fill:parent;radius:Math.min(artwork.radius,width/2,height/2)
-        visible:!artwork.animated&&artwork.presentationActive&&(!artwork.contentCurrent||(!artwork.loaded(artwork.displayedUrl)&&!artwork.loaded(artwork.outgoingUrl)))
+        visible:!artwork.animated&&artwork.presentationActive&&!artwork.showWarm&&(!artwork.contentCurrent||(!artwork.loaded(artwork.displayedUrl)&&!artwork.loaded(artwork.outgoingUrl)))
         color:Theme.card
         Symbol {anchors.centerIn:parent;width:Math.min(24,artwork.width*.4);height:width;name:artwork.videoCover?"video":"music";color:Theme.secondary;opacity:.38}
     }
@@ -195,6 +213,10 @@ Item {
             fillMode:artwork.videoCover?Image.PreserveAspectCrop:Image.Stretch
             onStatusChanged:if(status===Image.Ready)artwork.imageArrived()
         }
+    }
+    Loader {
+        id:warmCover;anchors.fill:parent;active:artwork.reuseDecoded;visible:artwork.showWarm;z:1
+        sourceComponent:CachedArtwork {radius:artwork.radius;crop:artwork.videoCover}
     }
     Loader {
         id:coverMask;anchors.fill:parent;active:artwork.needsMask&&(artwork.visible||artwork.retainWhenHidden)
