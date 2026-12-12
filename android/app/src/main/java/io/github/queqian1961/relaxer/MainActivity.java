@@ -19,14 +19,15 @@ import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final int MUSIC = 10, LRC = 11, FILL = -1, WRAP = -2;
-    private static final int BG = 0xff101015, BAR = 0xff15151b, SOFT = 0xff25252f;
-    private static final int INK = 0xfffaf9fc, MUTED = 0xffaaa9b9, RED = 0xffff6685;
-    private static final int HOME = 0, LIBRARY = 1, LIKES = 2, SEARCH = 3;
+    static final int BG = 0xff101015, BAR = 0xff15151b, SOFT = 0xff25252f;
+    static final int INK = 0xfffaf9fc, MUTED = 0xffaaa9b9, RED = 0xffff6685;
+    private static final int HOME = 0, DISCOVER = 1, LIBRARY = 2, LIKES = 3, SEARCH = 4;
     private static final int TRACKS = 0, ALBUMS = 1, ARTISTS = 2;
     private static final String[] CATEGORIES = {"歌曲", "专辑", "歌手"};
     private static final int[] MODES = {R.drawable.seq, R.drawable.repeat, R.drawable.one, R.drawable.shuffle};
-    private static final int[] NAV_ICONS = {R.drawable.home, R.drawable.library, R.drawable.outline, R.drawable.search};
-    private static final String[] DESTINATIONS = {"首页", "曲库", "喜欢", "搜索"};
+    private static final int[] NAV_ICONS = {R.drawable.home, R.drawable.discover, R.drawable.library,
+            R.drawable.outline, R.drawable.search};
+    private static final String[] DESTINATIONS = {"首页", "发现", "曲库", "喜欢", "搜索"};
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService art = Executors.newSingleThreadExecutor();
     private final LruCache<Long, Bitmap> thumbnails = new LruCache<>(60);
@@ -37,9 +38,10 @@ public final class MainActivity extends Activity {
     private final Map<String,List<Track>> groups = new LinkedHashMap<>();
     private final TrackAdapter adapter = new TrackAdapter();
     private final TextView[] tabs = new TextView[3];
-    private final LinearLayout[] destinations = new LinearLayout[4];
-    private final ImageView[] navIcon = new ImageView[4];
-    private final TextView[] navText = new TextView[4];
+    private final LinearLayout[] destinations = new LinearLayout[DESTINATIONS.length];
+    private final ImageView[] navIcon = new ImageView[DESTINATIONS.length];
+    private final TextView[] navText = new TextView[DESTINATIONS.length];
+    private DiscoverView discover;
     private PlayerService service;
     private boolean bound, dragging, expanded, showLyrics, history, alphabetical, keyboard;
     private long lyricTrack;
@@ -52,6 +54,7 @@ public final class MainActivity extends Activity {
     private ScrollView home;
     private ListView songs, lines;
     private ImageButton favorite, transport, miniPlay, mode, sort, goBack, importButton, historyButton;
+    private ImageButton detailMenu;
     private ImageView cover, thumb, logo, emptyArt, heroIcon;
     private TextView heading, title, artist, elapsed, total, intro, sub, emptyTitle, emptyText, counter;
     private TextView heroTitle, heroSub, heroAction, recentLabel, moreRecent, albumTab, lyricTab;
@@ -83,6 +86,8 @@ public final class MainActivity extends Activity {
                 new int[]{0xff211722, BG, BG});
         root.setBackground(browseBackground);
         buildLibrary();
+        discover = new DiscoverView(this, state);
+        add(library, discover, FILL, 0, 1);
         bottomBar = landscape() ? row() : column();
         if (landscape()) bottomBar.setBackgroundColor(BAR);
         add(root, bottomBar, FILL, WRAP, 0);
@@ -108,6 +113,7 @@ public final class MainActivity extends Activity {
         filter();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
+        discover.save(state);
         state.putInt("page", page);
         state.putInt("category", category);
         state.putString("group", group);
@@ -134,6 +140,7 @@ public final class MainActivity extends Activity {
         handler.post(tick);
     }
     @Override protected void onStop() {
+        discover.cancelSelection();
         handler.removeCallbacks(tick);
         if (service != null) { service.listen(null); service.save(false); }
         if (bound) unbindService(connection);
@@ -143,16 +150,19 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         if (sheet != null) sheet.dismiss();
+        discover.close();
         art.shutdownNow();
         super.onDestroy();
     }
     @Override public void onBackPressed() {
         if (expanded) expand(false);
+        else if (page == DISCOVER && discover.back()) return;
         else if (group != null) { group = null; displayPage(); }
         else if (history || page != HOME) navigate(HOME, TRACKS);
         else super.onBackPressed();
     }
     private void navigate(int to, int section) {
+        if (page == DISCOVER && to == DISCOVER) discover.back();
         history = false;
         page = to;
         group = null;
@@ -170,12 +180,14 @@ public final class MainActivity extends Activity {
         songs.setSelection(0);
         if (page == HOME && !history) home.scrollTo(0, 0);
     }
-    private void dismissKeyboard() {
+    void dismissKeyboard() {
         search.clearFocus();
+        discover.clearFocus();
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
     }
     private void expand(boolean open) {
         if (open && (service == null || service.current() == null)) return;
+        discover.cancelSelection();
         expanded = open;
         if (open) dismissKeyboard();
         updateChrome();
@@ -187,48 +199,49 @@ public final class MainActivity extends Activity {
         target.animate().translationY(0).alpha(1).setDuration(180).start();
     }
     private void updateChrome() {
-        boolean compact = keyboard && page == SEARCH;
+        boolean compact = keyboard && (page == SEARCH || page == DISCOVER);
         root.setBackground(expanded && playerBackground != null ? playerBackground : browseBackground);
         visible(library, !expanded);
         visible(details, expanded);
         visible(bottomBar, !expanded && !compact);
         visible(mini, service != null && service.current() != null);
-        visible(header, !compact && !(landscape() && page == SEARCH));
+        visible(header, page != DISCOVER && !compact && !(landscape() && page == SEARCH));
+        discover.setKeyboard(keyboard && page == DISCOVER);
     }
     private static void visible(View v, boolean show) { v.setVisibility(show ? View.VISIBLE : View.GONE); }
-    private boolean landscape() {
+    boolean landscape() {
         return getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
     }
     private boolean shortScreen() { return getResources().getConfiguration().screenHeightDp <= 640; }
     private boolean narrowLandscape() {
         return landscape() && getResources().getConfiguration().screenWidthDp < 660;
     }
-    private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
-    private LinearLayout column() {
+    int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+    LinearLayout column() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         return l;
     }
-    private LinearLayout row() {
+    LinearLayout row() {
         LinearLayout l = new LinearLayout(this);
         l.setGravity(Gravity.CENTER_VERTICAL);
         return l;
     }
-    private void add(LinearLayout p, View v, int w, int h, float weight) {
+    void add(LinearLayout p, View v, int w, int h, float weight) {
         p.addView(v, new LinearLayout.LayoutParams(w > 0 ? dp(w) : w, h > 0 ? dp(h) : h, weight));
     }
     private void pad(View v, int x, int y) { v.setPadding(dp(x), dp(y), dp(x), dp(y)); }
-    private GradientDrawable rounded(int color, int radius) {
+    GradientDrawable rounded(int color, int radius) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
         g.setCornerRadius(dp(radius));
         return g;
     }
-    private void buttonBg(View v, int color, int radius) {
+    void buttonBg(View v, int color, int radius) {
         v.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30ffffff), rounded(color, radius),
                 rounded(Color.WHITE, radius)));
     }
-    private TextView label(String s, int size, int color, boolean bold) {
+    TextView label(String s, int size, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(size);
@@ -239,7 +252,7 @@ public final class MainActivity extends Activity {
         if (bold) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         return t;
     }
-    private ImageButton icon(int res, String desc, View.OnClickListener cb) {
+    ImageButton icon(int res, String desc, View.OnClickListener cb) {
         ImageButton v = new ImageButton(this);
         v.setImageResource(res);
         v.setColorFilter(INK);
@@ -250,14 +263,14 @@ public final class MainActivity extends Activity {
         v.setOnClickListener(cb);
         return v;
     }
-    private ImageView image(int radius) {
+    ImageView image(int radius) {
         ImageView v = new ImageView(this);
         v.setScaleType(ImageView.ScaleType.CENTER_CROP);
         v.setBackground(rounded(SOFT, radius));
         v.setClipToOutline(true);
         return v;
     }
-    private void margin(View v, int left, int top, int right, int bottom) {
+    void margin(View v, int left, int top, int right, int bottom) {
         ((ViewGroup.MarginLayoutParams)v.getLayoutParams()).setMargins(dp(left),dp(top),dp(right),dp(bottom));
     }
     private ImageView glyph(int resource, int tint) {
@@ -273,6 +286,7 @@ public final class MainActivity extends Activity {
         else v.setImageDrawable(new MusicArtwork(MusicArtwork.COVER, t.title.hashCode()));
     }
     private void thumbnail(ImageView v, Track t) {
+        if (t.cloudId > 0) { discover.artwork(v, t.artworkUrl, t.title); return; }
         Bitmap cached = thumbnails.get(t.id);
         artwork(v, t, cached);
         if (cached != null || noThumbnail.contains(t.id) || art.isShutdown() || !inFlight.add(t.id)) return;
@@ -314,7 +328,7 @@ public final class MainActivity extends Activity {
         mini = column();
         mini.setBackground(rounded(SOFT,15));
         mini.setClipToOutline(true);
-        add(bottomBar, mini, landscape() ? 0 : FILL, WRAP, landscape() ? 1.25f : 0);
+        add(bottomBar, mini, landscape() ? 0 : FILL, WRAP, landscape() ? (narrowLandscape() ? .92f : 1.1f) : 0);
         margin(mini, 12, 5, landscape() ? 0 : 12, 6);
         LinearLayout strip = row();
         strip.setPadding(dp(9), 0, dp(5), 0);
@@ -334,6 +348,7 @@ public final class MainActivity extends Activity {
         add(meta,artist,FILL,19,0);
         add(open,meta,0,WRAP,1);
         add(strip,open,0,FILL,1);
+        open.setContentDescription("展开播放器");
         miniPlay = icon(R.drawable.play,"播放",v -> toggle());
         pad(miniPlay,9,9);
         add(strip,miniPlay,48,48,0);
@@ -346,8 +361,8 @@ public final class MainActivity extends Activity {
         miniProgress.setPadding(0,0,0,0);
         add(mini,miniProgress,FILL,3,0);
     }
-    private void toggle() { if (service != null) service.toggle(); }
-    private void next() { if (service != null) service.advance(true); }
+    private void toggle() { discover.cancelSelection(); if (service != null) service.toggle(); }
+    private void next() { discover.cancelSelection(); if (service != null) service.advance(true); }
     // Keep ordinary taps and accessibility actions on the same click handlers.
     private final class PlayerGestures implements View.OnTouchListener {
         private float x, y;
@@ -374,6 +389,7 @@ public final class MainActivity extends Activity {
     private void buildLibrary() {
         library = column();
         library.setFocusableInTouchMode(true);
+        library.setDefaultFocusHighlightEnabled(false);
         add(root, library, FILL, 0, 1);
         header = row();
         header.setPadding(dp(18),0,dp(8),0);
@@ -619,7 +635,7 @@ public final class MainActivity extends Activity {
         margin(searchBar,16,6,16,8);
         add(searchBar,glyph(R.drawable.search,MUTED),21,21,0);
         search = new EditText(this);
-        search.setHint("搜索歌曲、歌手或专辑");
+        search.setHint("搜索本地歌曲、歌手或专辑");
         search.setTextSize(15);
         search.setSingleLine();
         search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
@@ -671,6 +687,13 @@ public final class MainActivity extends Activity {
             navText[i].setTextColor(tint);
             navIcon[i].setColorFilter(tint);
             if (i==LIKES) navIcon[i].setImageResource(on ? R.drawable.heart : R.drawable.outline);
+        }
+        discover.display(page == DISCOVER, service);
+        if (page == DISCOVER) {
+            visible(songs,false);
+            visible(empty,false);
+            visible(resultsHeader,false);
+            return;
         }
         for(int i=0;i<tabs.length;i++) {
             boolean on = category==i;
@@ -901,6 +924,7 @@ public final class MainActivity extends Activity {
         add(target,button,FILL,54,0);
     }
     private void options(Track t) {
+        if (t.cloudId > 0) { discover.openSong(t); return; }
         LinearLayout content=sheetContent(t.title);
         ScrollView scroll=new ScrollView(this);
         LinearLayout actions=column();
@@ -992,9 +1016,10 @@ public final class MainActivity extends Activity {
         add(bar,albumTab,64,48,0);
         add(bar,lyricTab,64,48,0);
         add(bar,new View(this),0,1,1);
-        add(bar,icon(R.drawable.more,"歌曲操作",v -> {
+        detailMenu=icon(R.drawable.more,"歌曲操作",v -> {
             if(service!=null && service.current()!=null) options(service.current());
-        }),48,48,0);
+        });
+        add(bar,detailMenu,48,48,0);
         add(details,bar,FILL,landscape()?48:62,0);
         LinearLayout body=landscape()?row():column();
         add(details,body,FILL,0,1);
@@ -1027,6 +1052,7 @@ public final class MainActivity extends Activity {
         buttonBg(link,0x16ffffff,25);
         link.setOnClickListener(v -> {
             if(service==null || service.current()==null) return;
+            if(service.current().cloudId>0) { discover.openSong(service.current()); return; }
             lyricTrack=service.current().id;
             pick(LRC);
         });
@@ -1144,6 +1170,10 @@ public final class MainActivity extends Activity {
         intro.setText(t.title);
         sub.setText(credit(t)+(t.album.isEmpty()?"":"  ·  "+t.album));
         setHeart(favorite,t.favorite);
+        visible(favorite,t.cloudId==0);
+        detailMenu.setImageResource(t.cloudId==0?R.drawable.more:R.drawable.external);
+        detailMenu.setContentDescription(t.cloudId==0?"歌曲操作":"在网易云音乐中打开");
+        ((TextView)lines.getEmptyView()).setText(t.cloudId>0 ? "在网易云音乐查看歌词" : "关联LRC或文本歌词");
         boolean active=service.active();
         for(ImageButton button:new ImageButton[]{transport,miniPlay}){
             button.setImageResource(active?R.drawable.pause:R.drawable.play);

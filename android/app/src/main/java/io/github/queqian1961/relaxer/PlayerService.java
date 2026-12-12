@@ -22,7 +22,11 @@ public final class PlayerService extends Service {
     private static final String CHANNEL = "playback";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService net = Executors.newFixedThreadPool(2);
     private final Map<Long, Track> tracks = new LinkedHashMap<>();
+    private final Map<Long, Track> online = new HashMap<>();
+    private final Map<Long, String> streams = new HashMap<>();
+    private long resolvedAt;
     private final PlayQueue queue = new PlayQueue();
     private MusicLibrary db;
     private SharedPreferences prefs;
@@ -102,7 +106,8 @@ public final class PlayerService extends Service {
     void listen(Runnable callback) { listener = callback; }
     boolean ready() { return ready; }
     Collection<Track> library() { return Collections.unmodifiableCollection(tracks.values()); }
-    Track current() { return tracks.get(queue.current()); }
+    private Track lookup(long id) { return online.containsKey(id) ? online.get(id) : tracks.get(id); }
+    Track current() { return lookup(queue.current()); }
     Bitmap cover() { return cover; }
     Lyrics lyrics() { return lyrics; }
     boolean active() { return wantsPlay; }
@@ -150,6 +155,7 @@ public final class PlayerService extends Service {
         });
     }
     void setFavorite(Track track) {
+        if (track.cloudId != 0) return;
         background(() -> db.favorite(track.id, !track.favorite));
         refresh(null);
     }
@@ -206,6 +212,20 @@ public final class PlayerService extends Service {
         lyrics = Lyrics.parse(new byte[0]);
         cover = null;
         if (t == null) return;
+        if (t.cloudId != 0) {
+            net.execute(() -> {
+                Bitmap image = CloudMusic.image(t.artworkUrl, 640);
+                main.post(() -> {
+                    if (!destroyed && current() == t) { cover = image; publish(); }
+                });
+                if (Thread.currentThread().isInterrupted()) return;
+                Lyrics parsed = CloudMusic.lyrics(t.cloudId);
+                main.post(() -> {
+                    if (!destroyed && current() == t) { lyrics = parsed; changed(); }
+                });
+            });
+            return;
+        }
         background(() -> {
             Lyrics parsed = Lyrics.parse(db.lyrics(t.id));
             Bitmap image = MusicLibrary.cover(this, t.uri, 768);
@@ -218,8 +238,27 @@ public final class PlayerService extends Service {
         });
     }
 
+    void playOnline(List<Track> songs, Map<Long,String> urls, Track selected) {
+        if (!ready || !urls.containsKey(selected.cloudId) || !songs.contains(selected)) return;
+        save(true);
+        online.clear();
+        streams.clear();
+        List<Long> ids = new ArrayList<>();
+        for (Track t : songs) {
+            String url = urls.get(t.cloudId);
+            if (url == null) continue;
+            online.put(t.id, t);
+            streams.put(t.id, url);
+            ids.add(t.id);
+        }
+        resolvedAt = SystemClock.elapsedRealtime();
+        queue.set(ids, selected.id);
+        loadCurrent();
+    }
     void play(List<Long> ids, long id) {
         if (!tracks.containsKey(id)) return;
+        online.clear();
+        streams.clear();
         List<Long> valid = new ArrayList<>(ids);
         valid.retainAll(tracks.keySet());
         queue.set(valid, id);
@@ -258,7 +297,7 @@ public final class PlayerService extends Service {
     }
     List<Track> upcoming() {
         List<Track> list = new ArrayList<>();
-        for (long id : queue.upcoming(-1)) if (tracks.containsKey(id)) list.add(tracks.get(id));
+        for (long id : queue.upcoming(-1)) if (lookup(id) != null) list.add(lookup(id));
         return list;
     }
     void jump(int index) {
@@ -331,6 +370,19 @@ public final class PlayerService extends Service {
             if (player == mp) failed();
             return true;
         });
+        if (t.cloudId != 0) {
+            if (SystemClock.elapsedRealtime() - resolvedAt < 300_000 && streams.containsKey(t.id)) {
+                stream(p, streams.get(t.id));
+            } else {
+                net.execute(() -> {
+                    try {
+                        String url = CloudMusic.streams(Collections.singletonList(t)).get(t.cloudId);
+                        main.post(() -> stream(p, url));
+                    } catch (Exception unavailable) { main.post(() -> stream(p, null)); }
+                });
+            }
+            return;
+        }
         // Document providers may need a disk seek or a download to open a file.
         background(() -> {
             try {
@@ -350,13 +402,23 @@ public final class PlayerService extends Service {
             }
         });
     }
+    private void stream(MediaPlayer target, String url) {
+        if (destroyed || player != target) return;
+        if (url == null) { failed(); return; }
+        try {
+            target.setDataSource(url);
+            target.prepareAsync();
+        } catch (IOException | RuntimeException error) { failed(); }
+    }
     private void startPrepared() {
         try {
             player.start();
             playing = true;
             final long id = queue.current();
-            background(() -> db.played(id));
-            refresh(null);
+            if (!online.containsKey(id)) {
+                background(() -> db.played(id));
+                refresh(null);
+            }
             main.removeCallbacks(checkpoint);
             main.postDelayed(checkpoint, 5000);
             publish();
@@ -378,13 +440,14 @@ public final class PlayerService extends Service {
         if (current() == null) return;
         pendingMs = Math.max(0, Math.min(ms, Math.max(0, duration() - 1)));
         if (prepared) player.seekTo(pendingMs, MediaPlayer.SEEK_CLOSEST);
-        prefs.edit().putInt("position", pendingMs).apply();
+        if (online.isEmpty()) prefs.edit().putInt("position", pendingMs).apply();
         publish();
     }
     private void failed() {
         releasePlayer();
         stopPlayback();
-        message("无法播放，请检查音频格式或重新导入文件");
+        message(online.containsKey(queue.current()) ? "在线音源暂时不可用，可在网易云音乐中打开"
+                : "无法播放，请检查音频格式或重新导入文件");
     }
     private void releasePlayer() {
         MediaPlayer old = player;
@@ -428,7 +491,8 @@ public final class PlayerService extends Service {
         return ids.toString();
     }
     void save(boolean structure) {
-        if (!ready) return;
+        // Online queues are session-only. Leave the last local queue and position intact.
+        if (!ready || !online.isEmpty()) return;
         SharedPreferences.Editor editor = prefs.edit().putLong("current", queue.current())
                 .putInt("mode", queue.mode()).putInt("position", position());
         if (structure) {
@@ -487,6 +551,7 @@ public final class PlayerService extends Service {
         unregisterReceiver(noisy);
         audio.abandonAudioFocusRequest(focus);
         session.release();
+        net.shutdownNow();
         releasePlayer();
         io.execute(db::close);
         io.shutdown();
