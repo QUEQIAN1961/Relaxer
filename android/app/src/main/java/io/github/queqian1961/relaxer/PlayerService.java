@@ -225,6 +225,21 @@ public final class PlayerService extends Service {
         queue.set(valid, id);
         loadCurrent();
     }
+    void playAll(List<Long> ids) {
+        if (ids.isEmpty() || !tracks.containsKey(ids.get(0))) return;
+        if (queue.mode() == PlayQueue.SHUFFLE || queue.mode() == PlayQueue.SINGLE_LOOP)
+            queue.setMode(PlayQueue.LIST_LOOP);
+        play(ids, ids.get(0));
+    }
+    void shuffleLibrary() {
+        if (tracks.isEmpty()) return;
+        List<Long> ids = new ArrayList<>(tracks.keySet());
+        int exclude = ids.size() > 1 ? ids.indexOf(queue.current()) : -1;
+        int start = new Random().nextInt(ids.size() - (exclude >= 0 ? 1 : 0));
+        if (exclude >= 0 && start >= exclude) start++;
+        queue.setMode(PlayQueue.SHUFFLE);
+        play(ids, ids.get(start));
+    }
     void enqueue(long id, boolean next) {
         if (!tracks.containsKey(id)) return;
         boolean empty = current() == null;

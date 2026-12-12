@@ -1,12 +1,31 @@
 # Relaxer Android预览版
 
-本地音乐播放器，包名`io.github.queqian1961.relaxer`，版本`0.2.7-android.1`。最低Android 8.0（API 26），目标Android 15（API 35）。沿用项目GPL-3.0-only许可和Relaxer图标。
+本地音乐播放器，包名`io.github.queqian1961.relaxer`，版本`0.2.7-android.2`（20702）。最低Android 8.0（API 26），目标Android 15（API 35）。沿用项目GPL-3.0-only许可和Relaxer图标。
 
 ## 使用
 
-1. 点右上角加号或“导入本地音乐”。从系统文件选择器选择音频，可长按多选。应用只持有选中文档的读取授权，文件移动或授权撤销后需重新选择。
-2. 轻点歌曲即可播放当前列表。爱心用于收藏，长按歌曲或点右侧菜单可设置下一首、加入队尾、关联歌词或移除曲目。移除操作保留手机上的音频原件。
-3. 点底部曲名展开播放器。可导入4MiB以内的LRC或文本歌词，点击带时间戳的歌词跳转。播放时可在系统媒体控件中切歌和暂停。进度通常每5秒保存一次，切换和暂停时也会保存。
+第一次打开时，点首页的“导入音乐”或右上角加号，在系统文件选择器中选择音频，长按可多选。应用只持有选中文档的读取授权，文件移动或授权撤销后需重新选择。
+
+| 底部入口 | 常用操作 |
+|---|---|
+| 首页 | 导入后可随机播放整座曲库，也可以从分类入口和最近播放继续听歌。右上角时钟打开播放记录 |
+| 曲库 | 按歌曲、专辑或歌手浏览。歌曲列表支持按导入顺序或歌名排序，“播放全部”从当前列表的第一首开始 |
+| 喜欢 | 点歌曲或播放页的爱心添加或取消收藏，可连续播放已收藏的歌曲 |
+| 搜索 | 输入歌曲、歌手或专辑名称，筛选本地曲库。收起键盘后恢复底部导航 |
+
+选歌后，迷你播放器会出现在底部导航上方。横屏时两者并排显示。轻点或上滑曲名可展开播放页，下滑封面可收起。左右滑动封面或迷你播放器曲名可以切歌。点队列图标可查看接下来的歌曲，点其中一首会跳转播放，下滑弹层标题可以关闭。
+
+点封面或“歌词”切换到歌词页。可关联4MiB以内的LRC或文本歌词，点带时间戳的歌词跳转。长按曲目或点右侧菜单，还可设置下一首、加入队尾或移除歌曲。移除会保留手机中的音频原件。
+
+播放时可以在系统媒体控件中切歌和暂停。进度通常每5秒保存一次，切换和暂停时也会保存。
+
+## 界面实现和学习资料
+
+本版用Android原生View实现。`MainActivity.java`里的`buildDock()`负责四个入口，`buildMini()`和`buildDetails()`共用同一个播放服务。`MusicArtwork.java`用Canvas绘制首页插画和缺少封面时的默认图。歌曲有内嵌封面时优先使用，播放页背景随封面配色变化。
+
+- [Material底部导航指南](https://github.com/material-components/material-components-android/blob/master/docs/components/BottomNavigation.md)讲解底部入口、图标和选中状态。
+- Retro Music的[播放面板布局](https://github.com/RetroMusicPlayer/RetroMusicPlayer/blob/dev/app/src/main/res/layout/sliding_music_panel_layout.xml)和[迷你播放器布局](https://github.com/RetroMusicPlayer/RetroMusicPlayer/blob/dev/app/src/main/res/layout/fragment_mini_player.xml)展示了浏览页面和常驻播放控制的组织方式。
+- [Google Jetcaster示例](https://github.com/android/compose-samples/blob/main/Jetcaster/README.md)可用于学习从媒体封面提取配色。Relaxer保留原生Java工程，没有引入Compose依赖。
 
 ## 与桌面版的对应关系
 
