@@ -1,4 +1,6 @@
 #include "ui-bridge/library-model.h"
+#include "disk-cache.h"
+#include <QProcess>
 #include <QAbstractItemModelTester>
 #include <QElapsedTimer>
 #include <QJsonDocument>
@@ -22,6 +24,73 @@ static bool seedRows(Library &library, int count) {
 class LibraryModelTests : public QObject {
     Q_OBJECT
   private slots:
+    void cacheCleanupDoesNotFollowLinkedParent() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Library library(dir.filePath("data"));
+        QVERIFY(library.open());
+        QVERIFY(QDir().mkpath(dir.filePath("outside/online")));
+        QFile sentinel(dir.filePath("outside/online/keep.bin"));
+        QVERIFY(sentinel.open(QIODevice::WriteOnly));
+        QCOMPARE(sentinel.write("keep"), qint64(4));
+        sentinel.close();
+#ifdef Q_OS_WIN
+        QProcess makeLink;
+        makeLink.setWorkingDirectory(dir.path());
+        makeLink.start("powershell.exe", {"-NoProfile", "-NonInteractive", "-Command",
+            "New-Item -ItemType Junction -Path data/cache -Target (Resolve-Path outside).Path -ErrorAction Stop"});
+        QVERIFY(makeLink.waitForFinished());
+        QCOMPARE(makeLink.exitCode(), 0);
+        QVERIFY(QFileInfo(DiskCache::root(&library)).isJunction());
+#else
+        QVERIFY(QFile::link(dir.filePath("outside"), DiskCache::root(&library)));
+#endif
+        QVERIFY(QDir().mkpath(library.absolute("Online")));
+        QFile legacy(library.absolute("Online/recommendations.json"));
+        QVERIFY(legacy.open(QIODevice::WriteOnly));
+        QCOMPARE(legacy.write("[]"), qint64(2));
+        legacy.close();
+        QCOMPARE(DiskCache::usage(&library), qint64(2));
+        QCOMPARE(DiskCache::trim(&library, {}, 0), qint64(0));
+        QVERIFY(!legacy.exists());
+        QVERIFY(sentinel.open(QIODevice::ReadOnly));
+        QCOMPARE(sentinel.readAll(), QByteArray("keep"));
+    }
+    void historyPagingPreservesTiesAndFiltersBeforeOffset() {
+        QTemporaryDir dir;
+        Library library(dir.path());
+        QVERIFY(library.open());
+        QVERIFY(seedRows(library, 1));
+        Track song = library.tracks().first();
+        auto db = QSqlDatabase::database(QSqlDatabase::connectionNames().last());
+        QVERIFY(db.transaction());
+        for (int n = 1; n <= 205; ++n) {
+            song.title = QString("%1 %2").arg(n % 2 ? "奇数" : "偶数").arg(n);
+            QVERIFY(library.recordPlaybackHistory(song));
+        }
+        QSqlQuery q(db);
+        QVERIFY(q.exec("UPDATE playback_history SET ended=CASE WHEN id<=103 THEN "
+                       "'2026-01-01T00:00:00.000Z' ELSE '2026-01-02T00:00:00.000Z' END"));
+        QVERIFY(db.commit());
+        QSignalSpy reads(&library, &Library::querySucceeded);
+        auto first = library.playbackHistory("", -1);
+        QCOMPARE(first.size(), 100);
+        QCOMPARE(first.first().toMap()["historyId"].toString(), QString("205"));
+        QCOMPARE(first.last().toMap()["historyId"].toString(), QString("106"));
+        QVERIFY(first.first().toMap()["available"].toBool());
+        QCOMPARE(reads.size(), 1);
+        QCOMPARE(reads.first().first().toString(), QString("tracksByIds"));
+        auto second = library.playbackHistory("", 100, "endedAt", false);
+        QCOMPARE(second.size(), 100);
+        QCOMPARE(second[0].toMap()["historyId"].toString(), QString("3"));
+        QCOMPARE(second[3].toMap()["historyId"].toString(), QString("205"));
+        auto filtered = library.playbackHistory(" 奇数 ", 100);
+        QCOMPARE(filtered.size(), 3);
+        QCOMPARE(filtered.first().toMap()["title"].toString(), QString("奇数 5"));
+        QCOMPARE(filtered.last().toMap()["title"].toString(), QString("奇数 1"));
+        QVERIFY(library.playbackHistory("奇数", 103).isEmpty());
+        QVERIFY(library.playbackHistory("", 205).isEmpty());
+    }
     void countAndScale_data() {
         QTest::addColumn<int>("count");
         for (int n : {0, 1000, 10000}) QTest::newRow(qPrintable(QString::number(n))) << n;

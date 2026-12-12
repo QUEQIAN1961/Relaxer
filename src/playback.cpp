@@ -468,21 +468,31 @@ bool Playback::save() {
 }
 void Playback::restore() {
     if (m_shutdown) return;
+    const auto stored = m_library->setting("queue").toArray();
     QVector<qint64> ids;
-    for (const auto &v : m_library->setting("queue").toArray())
-        if (m_library->track(qint64(v.toDouble())).id)
-            ids << qint64(v.toDouble());
-    auto id = qint64(m_library->setting("current").toDouble());
+    ids.reserve(stored.size());
+    for (const auto &v : stored)
+        if (const auto id = v.toInteger(); id > 0)
+            ids.append(id);
+    // Preserve saved order. tracksByIds batches the SQLite lookups and Queue::set
+    // removes duplicates, including those in snapshots from older releases.
+    const auto available = m_library->tracksByIds(ids);
+    ids.removeIf([&](qint64 id) { return !available.contains(id); });
+    const auto id = m_library->setting("current").toInteger();
     m_queue.set(ids, id);
     QVector<qint64> priority;for(const auto &v:m_library->setting("queuePriority").toArray())priority.append(v.toString().toLongLong());
     m_queue.restoreUpcomingState(m_library->setting("queueEdited",false).toBool(),priority);
     if (!m_queue.current())
         return;
-    m_session = m_library->session(qint64(m_library->setting("activeSession").toDouble()));
+    // If the saved track disappeared, Queue::set falls back to the first song.
+    // Its play statistics and resume point must start a new session.
+    const bool sameTrack = id == m_queue.current();
+    m_session = sameTrack ? m_library->session(m_library->setting("activeSession").toInteger()) : Session{};
     m_threshold = qBound(70, m_library->setting("activeThreshold", 80).toInt(), 100);
-    m_restorePosition = m_library->setting("rememberPosition",true).toBool()?qint64(m_library->setting("position", 0).toDouble()):0;
+    m_restorePosition = sameTrack && m_library->setting("rememberPosition", true).toBool()
+                            ? qMax<qint64>(0, m_library->setting("position", 0).toInteger()) : 0;
     if (m_session.track != m_queue.current() || !m_session.id) {
-        m_session = m_library->startSession(m_queue.current(), m_library->track(m_queue.current()).duration);
+        m_session = m_library->startSession(m_queue.current(), available.value(m_queue.current()).duration);
         if (m_restorePosition > 0)
             m_session.sought = true;
     }
@@ -496,8 +506,8 @@ void Playback::forget(const QVector<qint64> &ids) {
         m_player.setSource({});
     }
     QVector<qint64> remaining = m_queue.items;
-    for (auto id : ids)
-        remaining.removeAll(id);
+    const QSet<qint64> removed(ids.cbegin(), ids.cend());
+    remaining.removeIf([&](qint64 id) { return removed.contains(id); });
     auto current = m_queue.current();
     m_queue.set(remaining, remaining.contains(current) ? current : 0);
     if (m_queue.current() && ids.contains(current))

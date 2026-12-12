@@ -63,16 +63,15 @@ void MediaPreloadWorker::cancel(){
     m_failed=true;m_probeTimer.stop();m_probeTimeout.stop();m_server.close();
     if(m_probe.state()!=QProcess::NotRunning)m_probe.kill();
     if(m_reply){m_reply->disconnect(this);m_reply->abort();}
-    for(auto *reply:m_rangeReplies.keys()){reply->disconnect(this);reply->abort();}
+    discardRanges();
     closeReaders();
 }
 MediaPreloadWorker::~MediaPreloadWorker(){
     m_probeTimer.stop();m_probeTimeout.stop();
     if(m_reply){m_reply->disconnect(this);m_reply->abort();}
-    for(auto *reply:m_rangeReplies.keys()){reply->disconnect(this);reply->abort();}
+    discardRanges();
     closeReaders();
     m_probe.disconnect(this);if(m_probe.state()!=QProcess::NotRunning){m_probe.kill();m_probe.waitForFinished(1000);}
-    for(auto *socket:m_clients.keys()){socket->disconnect(this);socket->abort();}
     DiskCache::releaseActive(m_file.fileName());
 }
 void MediaPreloadWorker::start(const QUrl &source,const QMap<QByteArray,QByteArray> &headers){
@@ -100,7 +99,7 @@ void MediaPreloadWorker::start(const QUrl &source,const QMap<QByteArray,QByteArr
             fail(reason);return;
         }
         if(m_available<=0||(m_total>0&&m_available!=m_total)){fail(QStringLiteral("接收的数据不完整"));return;}
-        m_complete=true;m_total=m_available;m_probeTimer.stop();
+        m_complete=true;m_total=m_available;m_probeTimer.stop();discardRanges();
         m_ranges=QMediaTimeRange(0,m_duration);emit rangesChanged();announce();
         for(auto *socket:m_clients.keys())pump(socket);
     });
@@ -179,33 +178,59 @@ void MediaPreloadWorker::feedProbe(){
     }
     if(m_probeOffset>=m_probeSize)m_probe.closeWriteChannel();
 }
+void MediaPreloadWorker::discardRanges(){
+    // A finished sequential download owns the file. A late range must neither
+    // overwrite its contents nor start a replacement request during abort().
+    const auto replies=m_rangeReplies.keys();
+    m_rangeReplies.clear();
+    m_bytes.clear();
+    for(auto *reply:replies){
+        reply->disconnect(this);
+        reply->abort();
+        reply->deleteLater();
+    }
+}
 void MediaPreloadWorker::fetchRange(qint64 offset){
     if(m_rangeUnsupported||m_complete||m_failed)return;
     for(const auto &transfer:m_rangeReplies)if(offset>=transfer.start&&offset<=transfer.end)return;
-    const auto end=qMin(m_total-1,offset+262143);
+    const auto end=offset+qMin<qint64>(m_total-1-offset,262143);
     auto request=m_request;request.setRawHeader("Range","bytes="+QByteArray::number(offset)+"-"+QByteArray::number(end));
     auto *reply=m_network.get(request);m_rangeReplies.insert(reply,{offset,end,0});
     connect(reply,&QNetworkReply::readyRead,this,[this,reply]{
         auto it=m_rangeReplies.find(reply);if(it==m_rangeReplies.end())return;
-        const auto expected="bytes "+QByteArray::number(it->start)+"-";
-        if(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()!=206||!reply->rawHeader("Content-Range").startsWith(expected)){
-            m_rangeUnsupported=true;reply->abort();return;
+        if(it->received==0){
+            const auto expected="bytes "+QByteArray::number(it->start)+"-"+QByteArray::number(it->end)+"/"+QByteArray::number(m_total);
+            const auto length=reply->header(QNetworkRequest::ContentLengthHeader);
+            if(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()!=206||
+               reply->rawHeader("Content-Range").trimmed().toLower()!=expected||
+               (length.isValid()&&length.toLongLong()!=it->end-it->start+1)){
+                m_rangeUnsupported=true;reply->abort();return;
+            }
         }
         const auto bytes=reply->readAll();if(bytes.isEmpty())return;
-        const auto start=it->start+it->received;
-        if(start+bytes.size()>it->end+1){m_rangeUnsupported=true;reply->abort();return;}
-        if(!m_file.seek(start)||m_file.write(bytes)!=bytes.size()||!m_file.flush()){fail();return;}
-        it->received+=bytes.size();m_bytes.addInterval(start,start+bytes.size()-1);
+        const auto offset=it->start+it->received;
+        if(bytes.size()>it->end-offset+1){m_rangeUnsupported=true;reply->abort();return;}
+        it->received+=bytes.size();
+        // The primary transfer can catch up while a seek is in flight.
+        const auto start=qMax(offset,m_available);
+        const auto size=offset+bytes.size()-start;
+        if(size<=0)return;
+        if(!m_file.seek(start)||m_file.write(bytes.constData()+(start-offset),size)!=size||!m_file.flush()){fail();return;}
+        m_bytes.addInterval(start,start+size-1);
         for(auto *socket:m_clients.keys())pump(socket);
     });
     connect(reply,&QNetworkReply::finished,this,[this,reply]{
-        if(reply->error()!=QNetworkReply::NoError)m_rangeUnsupported=true;
-        m_rangeReplies.remove(reply);reply->deleteLater();
+        const auto transfer=m_rangeReplies.take(reply);
+        // An empty 206 never emits readyRead. Fall back to the main transfer
+        // instead of issuing the same request again from pump().
+        if(reply->error()!=QNetworkReply::NoError||transfer.received!=transfer.end-transfer.start+1)m_rangeUnsupported=true;
+        reply->deleteLater();
         for(auto *socket:m_clients.keys())pump(socket);
     });
 }
 void MediaPreloadWorker::fail(const QString &reason){
     if(m_failed)return;m_failed=true;m_ranges.clear();m_probeTimer.stop();
+    discardRanges();
     if(m_reply&&m_reply->isRunning())m_reply->abort();
     for(auto *socket:m_clients.keys())socket->disconnectFromHost();
     emit failed(QStringLiteral("网络音源加载中断")+(reason.isEmpty()?QString():QStringLiteral("：")+reason));

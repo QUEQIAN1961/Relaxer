@@ -11,6 +11,7 @@
 #include <QDateTime>
 #include <QCollator>
 #include <algorithm>
+#include <utility>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -156,7 +157,8 @@ bool Library::open(QString *error) {
                        "0,sought INTEGER DEFAULT 0,counted INTEGER DEFAULT 0,finished INTEGER DEFAULT "
                        "0,started TEXT DEFAULT CURRENT_TIMESTAMP,updated TEXT DEFAULT CURRENT_TIMESTAMP)",
                        "CREATE INDEX IF NOT EXISTS session_track ON sessions(track)",
-                       "CREATE TABLE IF NOT EXISTS playback_history(id INTEGER PRIMARY KEY,payload TEXT NOT NULL,ended TEXT NOT NULL)"};
+                       "CREATE TABLE IF NOT EXISTS playback_history(id INTEGER PRIMARY KEY,payload TEXT NOT NULL,ended TEXT NOT NULL)",
+                       "CREATE INDEX IF NOT EXISTS playback_history_ended ON playback_history(ended DESC,id DESC)"};
     for (const auto &s : sql)
         if (!exec(s)) {
             if (error)
@@ -1301,32 +1303,69 @@ bool Library::recordPlaybackHistory(const Track &track){
     emit playbackHistoryChanged();return true;
 }
 QVariantList Library::playbackHistory(const QString &text,int offset,const QString &sortKey,bool descending)const{
-    QVariantList rows;QSqlQuery query(m_db);
-    // Filter decoded display fields, never raw JSON escapes or playback URLs.
-    if(!query.exec("SELECT id,payload,ended FROM playback_history ORDER BY ended DESC,id DESC"))return rows;
+    constexpr int pageSize=100;
     const auto needle=text.trimmed();
+    const bool byTime=sortKey!="title"&&sortKey!="artist"&&sortKey!="platform";
+    offset=qMax(0,offset);
+    // Retain descending IDs for equal timestamps, including oldest-first and text sorts.
+    QString sql="SELECT id,payload,ended FROM playback_history ORDER BY ";
+    sql+=byTime&&!descending?"ended ASC,id DESC":"ended DESC,id DESC";
+    QSqlQuery query(m_db);
+    query.setForwardOnly(true);
+    if(byTime&&needle.isEmpty()){
+        if(!query.prepare(sql+" LIMIT ? OFFSET ?"))return {};
+        query.addBindValue(pageSize);
+        query.addBindValue(offset);
+        if(!query.exec())return {};
+        offset=0;
+    }else if(!query.exec(sql))return {};
+
+    // Filter decoded display fields, never raw JSON escapes or playback URLs.
+    QList<QVariantMap> rows;
     while(query.next()){
-        auto row=QJsonDocument::fromJson(query.value(1).toString().toUtf8()).object().toVariantMap();const auto ended=QDateTime::fromString(query.value(2).toString(),Qt::ISODateWithMs).toLocalTime();
+        auto row=QJsonDocument::fromJson(query.value(1).toByteArray()).object().toVariantMap();
+        const auto ended=QDateTime::fromString(query.value(2).toString(),Qt::ISODateWithMs).toLocalTime();
         if(row.value("hash").toString().startsWith("kugou:")&&!row.value("metadata").toMap().contains("kugouHashes")){
             auto title=row.value("title").toString(),artist=row.value("artist").toString();
             splitKugouFileName(title,artist,true);
             row["title"]=title;row["artist"]=artist;
         }
-        row["endedAt"]=ended.toString("yyyy-MM-dd HH:mm");row["historyId"]=query.value(0).toString();row["endedUtc"]=query.value(2).toString();
-        row["platform"]=row.value("source").toString().remove(QStringLiteral("云端 · "));
-        const auto cover=row.value("cover").toString();row["coverUrl"]=cover.isEmpty()?QString():QUrl(cover).scheme().startsWith("http")?cover:QUrl::fromLocalFile(absolute(cover)).toString();
-        row["available"]=row.value("cloud").toBool()||track(row.value("trackId").toString().toLongLong()).id>0;
+        row["endedAt"]=ended.toString("yyyy-MM-dd HH:mm");
         if(!needle.isEmpty()&&!(row.value("title").toString()+" "+row.value("artist").toString()+" "+row.value("album").toString()+" "+row.value("source").toString()+" "+row.value("endedAt").toString()).contains(needle,Qt::CaseInsensitive))continue;
-        rows.append(row);
+        if(byTime&&offset>0){--offset;continue;}
+        row["historyId"]=query.value(0).toString();
+        row["endedUtc"]=query.value(2).toString();
+        row["platform"]=row.value("source").toString().remove(QStringLiteral("云端 · "));
+        rows.append(std::move(row));
+        if(byTime&&rows.size()==pageSize)break;
     }
-    const auto key=QStringList{"title","artist","platform"}.contains(sortKey)?sortKey:QString("endedUtc");
-    QCollator collator;collator.setNumericMode(true);collator.setCaseSensitivity(Qt::CaseInsensitive);
-    std::stable_sort(rows.begin(),rows.end(),[&](const QVariant &a,const QVariant &b){
-        const auto left=a.toMap().value(key).toString(),right=b.toMap().value(key).toString();
-        const int comparison=key=="endedUtc"?QString::compare(left,right):collator.compare(left,right);
-        return descending?comparison>0:comparison<0;
-    });
-    return rows.mid(qMax(0,offset),100);
+    query.finish();
+    if(!byTime){
+        QCollator collator;
+        collator.setNumericMode(true);
+        collator.setCaseSensitivity(Qt::CaseInsensitive);
+        std::stable_sort(rows.begin(),rows.end(),[&](const QVariantMap &a,const QVariantMap &b){
+            const int comparison=collator.compare(a.value(sortKey).toString(),b.value(sortKey).toString());
+            return descending?comparison>0:comparison<0;
+        });
+        rows=rows.mid(offset,pageSize);
+    }
+    // Batch only this page. SQLite can reuse a deleted song's integer ID.
+    QVector<qint64> ids;
+    for(const auto &row:std::as_const(rows))
+        if(!row.value("cloud").toBool())ids.append(row.value("trackId").toLongLong());
+    const auto local=ids.isEmpty()?QHash<qint64,Track>{}:tracksByIds(ids);
+    QVariantList result;
+    result.reserve(rows.size());
+    for(auto &row:rows){
+        const auto cover=row.value("cover").toString();
+        row["coverUrl"]=cover.isEmpty()?QString():QUrl(cover).scheme().startsWith("http")?cover:QUrl::fromLocalFile(absolute(cover)).toString();
+        const auto track=local.constFind(row.value("trackId").toLongLong());
+        row["available"]=row.value("cloud").toBool()||
+                         (track!=local.cend()&&track->hash==row.value("hash").toString());
+        result.append(std::move(row));
+    }
+    return result;
 }
 void Library::refreshTotals()const{
     if(m_totalsValid)return;

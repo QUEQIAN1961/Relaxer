@@ -1,4 +1,5 @@
 #include "playback-facade.h"
+#include "media-preload-worker.h"
 #include <QDataStream>
 #include <QFile>
 #include <QJsonArray>
@@ -89,6 +90,83 @@ class AuditDatabase {
 class PlaybackFacadeTests : public QObject {
     Q_OBJECT
   private slots:
+    void preloadSeek_data() {
+        QTest::addColumn<QByteArray>("response");
+        QTest::newRow("valid") << QByteArray("valid");
+        QTest::newRow("empty") << QByteArray("empty");
+        QTest::newRow("wrong-total") << QByteArray("wrong-total");
+        QTest::newRow("wrong-end") << QByteArray("wrong-end");
+        QTest::newRow("late") << QByteArray("late");
+    }
+    void preloadSeek() {
+        QFETCH(QByteArray, response);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QPointer<QTcpSocket> primary, pending;
+        int rangeRequests = 0;
+        QTcpServer origin;
+        QVERIFY(origin.listen(QHostAddress::LocalHost));
+        connect(&origin, &QTcpServer::newConnection, &origin, [&] {
+            while (auto *socket = origin.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [&, socket, request = QByteArray{}]() mutable {
+                    request += socket->readAll();
+                    if (!request.contains("\r\n\r\n"))
+                        return;
+                    if (!request.toLower().contains("\r\nrange:")) {
+                        primary = socket;
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n");
+                        socket->write(QByteArray(32768, 'a'));
+                        return;
+                    }
+                    ++rangeRequests;
+                    QVERIFY(request.toLower().contains("\r\nrange: bytes=65528-65535\r\n"));
+                    if (rangeRequests > 1) {
+                        // Stop a regression from creating an unbounded retry loop.
+                        socket->write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n");
+                    } else if (response == "late") {
+                        pending = socket;
+                        return;
+                    } else {
+                        const QByteArray end = response == "wrong-end" ? "65534" : "65535";
+                        const QByteArray total = response == "wrong-total" ? "70000" : "65536";
+                        const QByteArray body = response == "empty" ? QByteArray() :
+                                                response == "valid" ? "abcdefgh" : "BAD-DATA";
+                        socket->write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 65528-" + end +
+                                      "/" + total + "\r\nContent-Length: " + QByteArray::number(body.size()) +
+                                      "\r\nConnection: close\r\n\r\n" + body);
+                    }
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+        MediaPreloadWorker worker(dir.path(), 1000);
+        QSignalSpy ready(&worker, &MediaPreloadWorker::ready);
+        QSignalSpy failed(&worker, &MediaPreloadWorker::failed);
+        worker.start(QUrl(QString("http://127.0.0.1:%1/media").arg(origin.serverPort())));
+        QTRY_COMPARE(ready.size(), 1);
+        QVERIFY(primary);
+        QNetworkAccessManager reader;
+        QNetworkRequest request(ready.first().first().toUrl());
+        request.setRawHeader("Range", "bytes=65528-65535");
+        auto *reply = reader.get(request);
+        QTRY_VERIFY(rangeRequests > 0);
+        if (response == "valid") {
+            // A successful seek must not depend on the sequential download.
+            QTRY_VERIFY(reply->isFinished());
+        } else if (response != "late") {
+            QTest::qWait(100);
+        }
+        primary->write(QByteArray(32760, 'b') + "abcdefgh");
+        primary->disconnectFromHost();
+        QTRY_VERIFY(worker.complete());
+        QTRY_VERIFY(reply->isFinished());
+        QCOMPARE(reply->error(), QNetworkReply::NoError);
+        QCOMPARE(reply->readAll(), QByteArray("abcdefgh"));
+        QCOMPARE(rangeRequests, 1);
+        if (response == "late")
+            QTRY_VERIFY_WITH_TIMEOUT(!pending || pending->state() == QAbstractSocket::UnconnectedState, 1500);
+        QVERIFY(failed.isEmpty());
+    }
     void emptyLibraryAndSnapshotAreReadOnly() {
         QTemporaryDir dir;
         Library library(dir.filePath("data"));

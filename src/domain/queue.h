@@ -1,4 +1,5 @@
 #pragma once
+#include <QHash>
 #include <QVector>
 #include <QtGlobal>
 
@@ -24,6 +25,9 @@ class Queue {
     void restoreUpcomingState(bool edited, const QVector<qint64> &priority);
 
   private:
+    // Shared by queue snapshots. Rebuild only when the item order changes.
+    QHash<qint64, int> m_positions;
+    void rebuildPositions();
     QVector<qint64> bag, history;
     QVector<qint64> m_priority;
     int historyIndex = -1;

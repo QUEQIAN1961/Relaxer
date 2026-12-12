@@ -56,6 +56,7 @@ private:
     void probe();
     void feedProbe();
     void fetchRange(qint64 offset);
+    void discardRanges();
     void fail(const QString &reason={});
 };
 }

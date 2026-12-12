@@ -42,7 +42,17 @@ PlaybackBridge::PlaybackBridge(PlaybackFacade *facade, QObject *parent, Library 
 }
 void PlaybackBridge::playHistory(const QVariantMap &row){
     if(!m_facade)return;
-    if(!row.value("cloud").toBool()){m_facade->play({row.value("trackId").toString().toLongLong()},0,{{"provider","local"},{"localKey","0"}});return;}
+    if(!row.value("cloud").toBool()){
+        // The library may have changed since this history page was loaded.
+        const auto id=row.value("trackId").toLongLong();
+        const auto local=m_facade->track(id);
+        if(!local.id||local.hash!=row.value("hash").toString()){
+            setError(QStringLiteral("原歌曲已不在本地音乐库中"));
+            return;
+        }
+        m_facade->play({id},0,{{"provider","local"},{"localKey","0"}});
+        return;
+    }
     Track track;track.id=row.value("trackId").toString().toLongLong();track.hash=row.value("hash").toString();track.title=row.value("title").toString();track.artist=row.value("artist").toString();track.album=row.value("album").toString();track.cover=row.value("cover").toString();track.duration=row.value("duration").toLongLong();track.onlineMetadata=QJsonObject::fromVariantMap(row.value("metadata").toMap());
     if(track.id>0)m_facade->playOnline({track},track.id);
 }

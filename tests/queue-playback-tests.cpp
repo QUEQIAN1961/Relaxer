@@ -50,6 +50,45 @@ class QueuePlaybackTests : public QObject {
     }
 
   private slots:
+    void missingCurrentDoesNotTransferPositionToAnotherSong() {
+        QTemporaryDir dir;
+        Library library(dir.filePath("data"));
+        QVERIFY(library.open());
+        const auto ids = seed(library);
+        QCOMPARE(ids.size(), 7);
+        QVERIFY(library.setSettings({{"queue", jsonIds(ids)}, {"current", double(ids[3])},
+                                     {"position", 17000}}));
+        QVERIFY(library.remove({ids[3]}));
+        Playback playback(&library, nullptr, true);
+        playback.restore();
+        QCOMPARE(playback.current().id, ids[0]);
+        QCOMPARE(playback.position(), qint64(0));
+        QVERIFY(!playback.playing());
+        QVERIFY(!library.session(library.setting("activeSession").toInteger()).sought);
+    }
+    void restoreChecksSavedTracksInBatches() {
+        QTemporaryDir dir;
+        Library library(dir.filePath("data"));
+        QVERIFY(library.open());
+        auto ids = seed(library);
+        QCOMPARE(ids.size(), 7);
+        QJsonArray stored;
+        for (int i = 0; i < 700; ++i)
+            stored << 10000 + i;
+        stored << double(ids[5]) << double(ids[0]) << double(ids[5]) << double(ids[3]);
+        QVERIFY(library.setSettings({{"queue", stored}, {"current", double(ids[3])},
+                                     {"position", 6000}}));
+        Playback playback(&library, nullptr, true);
+        int trackLookups = 0;
+        connect(&library, &Library::querySucceeded, this, [&](const QString &name) {
+            if (name == "track") ++trackLookups;
+        });
+        playback.restore();
+        QCOMPARE(playback.queue().items, (QVector<qint64>{ids[5], ids[0], ids[3]}));
+        QCOMPARE(playback.queue().current(), ids[3]);
+        QCOMPARE(playback.position(), qint64(6000));
+        QVERIFY2(trackLookups <= 3, qPrintable(QString::number(trackLookups)));
+    }
     void restoresFiltersAndPersistsTheSameQueue() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

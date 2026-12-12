@@ -147,6 +147,63 @@ class QueueTests : public QObject {
         }
         QCOMPARE(seen, members(ids()));
     }
+    void shuffleAppendPreservesBatchOrderAndRemovesDuplicates() {
+        Queue q;
+        q.set({1, 2}, 1);
+        q.setMode(Mode::Shuffle);
+        q.upcoming(); // A forecast made before the edit must be invalidated.
+        QVERIFY(q.enqueue({3, 4, 5, 4, -1, 1}, false));
+        QCOMPARE(q.current(), 1);
+        QCOMPARE(q.items, (QVector<qint64>{1, 2, 3, 4, 5}));
+        const QVector<qint64> expected{2, 3, 4, 5};
+        QCOMPARE(q.upcoming(4), expected);
+        for (auto id : expected)
+            QCOMPARE(q.next(), id);
+    }
+    void shuffleAppendAfterPreviousMovesForwardHistoryToTailOnce() {
+        Queue q;
+        q.set({1, 2, 3, 4}, 1);
+        q.setMode(Mode::Shuffle);
+        const auto first = q.next(), moved = q.next(), remaining = q.upcoming(1).first();
+        QCOMPARE(q.previous(), first);
+        QCOMPARE(q.previous(), 1);
+        QVERIFY(q.enqueue({moved, 5}, false));
+        const QVector<qint64> expected{first, remaining, moved, 5};
+        QCOMPARE(q.upcoming(4), expected);
+        for (auto id : expected)
+            QCOMPARE(q.next(), id);
+        QCOMPARE(q.previous(), moved);
+    }
+    void largeBatchEditsAndRestoreKeepThePlayingTrackAndSnapshot() {
+        Queue q;
+        q.set(ids(10000), 5001);
+        q.setMode(Mode::Shuffle);
+        const Queue snapshot = q;
+        QVector<qint64> batch;
+        for (int i = 10000; i >= 2; i -= 2)
+            batch.append(i);
+        QVERIFY(q.enqueue(batch, true));
+        QCOMPARE(q.current(), 5001);
+        QCOMPARE(q.index, 2500);
+        QCOMPARE(q.upcoming(batch.size()), batch);
+        QCOMPARE(snapshot.index, 5000);
+        QCOMPARE(snapshot.items, ids(10000));
+        QVERIFY(q.editUpcoming(batch));
+        QCOMPARE(q.items, QVector<qint64>{5001} + batch);
+        QCOMPARE(q.current(), 5001);
+        QCOMPARE(q.upcoming(), batch);
+        Queue restored;
+        restored.set(q.items, q.current());
+        restored.setMode(q.mode);
+        restored.restoreUpcomingState(true, batch + QVector<qint64>{5001, 2, 7, -2});
+        QCOMPARE(restored.pendingPriority(), batch);
+        QCOMPARE(restored.upcoming(), batch);
+        for (auto id : batch) {
+            QCOMPARE(restored.next(), id);
+            QCOMPARE(restored.current(), id);
+        }
+        QCOMPARE(restored.previous(), 4);
+    }
     void shuffleFullRoundsAndBoundaryDoNotRepeat() {
         Queue q;
         q.set(ids(7), 1);

@@ -126,6 +126,7 @@ private slots:
     void historyEntriesAndFallbackNavigationStayReachable();
     void historyTableSortsAllRowsAndShowsPlatformLogos();
     void completedPlaybackHistoryPreservesSourcesAndDoesNotLogRestores();
+    void historyRejectsReusedLocalTrackId();
     void videoAutoExpansionCanBeEnabledAfterEarlierPlayback();
     void collectionSearchPagesWithinTheCurrentBiliFolderAndUser();
     void startupVideoCoverAndClosingMetadataKeepTheirBounds();
@@ -2683,6 +2684,34 @@ void PhaseGTests::historyEntriesAndFallbackNavigationStayReachable(){
     QVERIFY(settings->setPreference("historyEntryMode",0));for(auto &value:rows){auto row=value.toMap();if(row.value("id").toInt()==6)row["visible"]=true;value=row;}QVERIFY(settings->saveSidebarSections(rows));QTRY_VERIFY(visual(root,"navigation6"));QVERIFY(QMetaObject::invokeMethod(visual(root,"navigation6"),"clicked"));QTRY_COMPARE(shell.appBridge()->page(),5);
     QVERIFY(shell.appBridge()->navigate(3));QTRY_VERIFY(visual(root,"openVersionLog"));QVERIFY(QMetaObject::invokeMethod(visual(root,"openVersionLog"),"clicked"));QTRY_VERIFY(visual(root,"openLegalNotices"));auto *legal=visual(root,"openLegalNotices"),*back=visual(root,"versionLogBack");QVERIFY(back);QVERIFY(legal->mapToScene(QPointF(legal->width(),0)).x()<back->mapToScene(QPointF()).x());
     QVERIFY2(shell.warnings().isEmpty(),qPrintable(shell.warnings().join('\n')));QVERIFY(shell.shutdown());
+}
+void PhaseGTests::historyRejectsReusedLocalTrackId(){
+    Fixture f;
+    QVERIFY(f.ok);
+    PlaybackBridge bridge(&f.facade,nullptr,&f.library);
+    Track song;
+    song.file=syntheticWave(f.dir.filePath("original"));
+    song.hash="history-original";
+    song.id=f.library.insert(song);
+    QVERIFY(song.id>0);
+    QVERIFY(f.library.recordPlaybackHistory(song));
+    const auto stale=f.library.playbackHistory().first().toMap();
+    QVERIFY(stale.value("available").toBool());
+    QVERIFY(f.library.remove({song.id}));
+    song.hash="history-replacement";
+    song.file=syntheticWave(f.dir.filePath("replacement"));
+    QCOMPARE(f.library.insert(song),song.id);
+    QVERIFY(!f.library.playbackHistory().first().toMap().value("available").toBool());
+    bridge.playHistory(stale);
+    QVERIFY(!bridge.error().isEmpty());
+    QVERIFY(f.facade.queue().items.isEmpty());
+    QVERIFY(f.library.recordPlaybackHistory(song));
+    const auto current=f.library.playbackHistory().first().toMap();
+    QVERIFY(current.value("available").toBool());
+    bridge.playHistory(current);
+    QTRY_VERIFY(f.facade.playing());
+    QCOMPARE(f.facade.current().hash,song.hash);
+    QVERIFY(f.facade.shutdown());
 }
 void PhaseGTests::completedPlaybackHistoryPreservesSourcesAndDoesNotLogRestores(){
     Fixture f;QVERIFY(f.ok);Track local;local.file=syntheticWave(f.dir.filePath("audio"));local.hash="history-generated";local.title="Generated matched song";local.artist="Synthetic";local.duration=12000;local.id=f.library.insert(local);QVERIFY(local.id);

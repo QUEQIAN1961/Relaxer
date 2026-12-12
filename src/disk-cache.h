@@ -23,7 +23,15 @@ public:
     static QList<QFileInfo> legacyFiles(const Library *library){const auto folder=QDir(library->root()).filePath("Online");const QFileInfo info(folder);if(info.isSymLink()||info.isJunction())return {};return QDir(folder).entryInfoList({"thumbnail-*.png","cover-*.png","qq-cover-*.png","kugou-*.png","qishui-*.png","catalog-*.json","recommendations.json","qq-recommendations.json"},QDir::Files|QDir::NoSymLinks);}
     static QList<QFileInfo> files(const Library *library){
         QList<QFileInfo> entries;
-        for(const auto &folder:{root(library),QDir(root(library)).filePath("online")}){const QFileInfo info(folder);if(!info.isSymLink()&&!info.isJunction())entries.append(QDir(folder).entryInfoList(QDir::Files|QDir::NoSymLinks));}
+        // A normal online directory can still be outside the library if its parent is a link.
+        const auto cache=root(library);
+        const QFileInfo base(cache);
+        if(!base.isSymLink()&&!base.isJunction()){
+            entries=QDir(cache).entryInfoList(QDir::Files|QDir::NoSymLinks);
+            const QFileInfo child(QDir(cache).filePath("online"));
+            if(!child.isSymLink()&&!child.isJunction())
+                entries.append(QDir(child.filePath()).entryInfoList(QDir::Files|QDir::NoSymLinks));
+        }
         entries.append(legacyFiles(library));
         return entries;
     }
@@ -33,7 +41,13 @@ public:
         auto entries=files(library);qint64 total=0;for(const auto &file:entries)total+=file.size();
         if(total<=limit)return total;
         std::sort(entries.begin(),entries.end(),[](const auto &a,const auto &b){return a.lastModified()<b.lastModified();});
-        for(const auto &file:entries){if(total<=limit)break;if(!protectedFiles.contains(file.absoluteFilePath())&&!isActive(file.absoluteFilePath())&&QFile::remove(file.absoluteFilePath()))total-=file.size();}
+        for(const auto &file:entries){
+            if(total<=limit)break;
+            const auto path=file.absoluteFilePath();
+            if(protectedFiles.contains(path))continue;
+            QMutexLocker lock(&activeMutex);
+            if(!activeFiles.contains(path)&&QFile::remove(path))total-=file.size();
+        }
         return total;
     }
 };
