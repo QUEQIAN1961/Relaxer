@@ -1,0 +1,480 @@
+package io.github.queqian1961.relaxer;
+
+import android.app.*;
+import android.content.*;
+import android.graphics.Bitmap;
+import android.media.*;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.net.Uri;
+import android.os.*;
+import android.widget.Toast;
+
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Single owner of the player and queue. Only the main looper changes transport state. */
+public final class PlayerService extends Service {
+    static final String[] MODES = {"顺序播放", "列表循环", "单曲循环", "随机播放"};
+    private static final int NOTIFICATION = 7;
+    private static final String CHANNEL = "playback";
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final Map<Long, Track> tracks = new LinkedHashMap<>();
+    private final PlayQueue queue = new PlayQueue();
+    private MusicLibrary db;
+    private SharedPreferences prefs;
+    private AudioManager audio;
+    private AudioFocusRequest focus;
+    private MediaSession session;
+    private MediaPlayer player;
+    private boolean ready, destroyed, prepared, wantsPlay, playing, resumeOnGain, foreground;
+    private int pendingMs;
+    private Runnable listener;
+    private Bitmap cover;
+    private Lyrics lyrics = Lyrics.parse(new byte[0]);
+    private final LocalBinder binder = new LocalBinder();
+    final class LocalBinder extends Binder {
+        PlayerService service() { return PlayerService.this; }
+    }
+
+    @Override public IBinder onBind(Intent intent) { return binder; }
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ready) {
+            String action = intent.getAction();
+            if ("toggle".equals(action)) toggle();
+            if ("next".equals(action)) advance(true);
+            if ("previous".equals(action)) previous();
+            if ("stop".equals(action)) stopPlayback();
+        }
+        return START_NOT_STICKY;
+    }
+
+    private final BroadcastReceiver noisy = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) pause(false);
+        }
+    };
+    private final AudioAttributes attrs = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
+
+    @Override public void onCreate() {
+        super.onCreate();
+        db = new MusicLibrary(this);
+        prefs = getSharedPreferences("transport", MODE_PRIVATE);
+        audio = getSystemService(AudioManager.class);
+        focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs).setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener(change -> {
+                    if (change == AudioManager.AUDIOFOCUS_GAIN) {
+                        if (resumeOnGain) resume();
+                    } else if (change == AudioManager.AUDIOFOCUS_LOSS) pause(false);
+                    else if (wantsPlay) pause(true);
+                }, main).build();
+        IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, filter, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(noisy, filter);
+        getSystemService(NotificationManager.class).createNotificationChannel(
+                new NotificationChannel(CHANNEL, "音乐播放", NotificationManager.IMPORTANCE_LOW));
+        session = new MediaSession(this, "Relaxer");
+        session.setSessionActivity(openApp());
+        session.setCallback(new MediaSession.Callback() {
+            @Override public void onPlay() { resume(); }
+            @Override public void onPause() { pause(false); }
+            @Override public void onSkipToNext() { advance(true); }
+            @Override public void onSkipToPrevious() { previous(); }
+            @Override public void onSeekTo(long ms) { seek((int) Math.min(ms, Integer.MAX_VALUE)); }
+            @Override public void onStop() { stopPlayback(); }
+        });
+        refresh(() -> {
+            long id = prefs.getLong("current", 0);
+            queue.setMode(prefs.getInt("mode", PlayQueue.LIST_LOOP));
+            queue.set(savedIds("queue"), id);
+            queue.restorePriority(savedIds("priority"));
+            pendingMs = queue.current() == id ? prefs.getInt("position", 0) : 0;
+            ready = true;
+            readDetails();
+        });
+    }
+
+    void listen(Runnable callback) { listener = callback; }
+    boolean ready() { return ready; }
+    Collection<Track> library() { return Collections.unmodifiableCollection(tracks.values()); }
+    Track current() { return tracks.get(queue.current()); }
+    Bitmap cover() { return cover; }
+    Lyrics lyrics() { return lyrics; }
+    boolean active() { return wantsPlay; }
+    int mode() { return queue.mode(); }
+    int position() { return prepared ? Math.max(0, player.getCurrentPosition()) : pendingMs; }
+    int duration() {
+        if (prepared) return Math.max(0, player.getDuration());
+        return current() == null ? 0 : (int) Math.min(current().duration, Integer.MAX_VALUE);
+    }
+    void message(String text) {
+        if (!destroyed) Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+    private void changed() { if (listener != null) listener.run(); }
+    private void background(Runnable task) {
+        io.execute(() -> {
+            try { task.run(); }
+            catch (RuntimeException ex) { main.post(() -> message("读写失败，请检查文件授权或存储空间")); }
+        });
+    }
+    private void refresh(Runnable callback) {
+        background(() -> {
+            List<Track> snapshot = db.all();
+            main.post(() -> {
+                if (destroyed) return;
+                tracks.clear();
+                for (Track t : snapshot) tracks.put(t.id, t);
+                if (callback != null) callback.run();
+                changed();
+            });
+        });
+    }
+    void add(List<Uri> uris) {
+        background(() -> {
+            int count = 0;
+            for (Uri uri : uris) {
+                try { db.add(uri); ++count; }
+                catch (RuntimeException ignored) { /* Continue the multi-selection. */ }
+            }
+            final int ok = count;
+            main.post(() -> {
+                if (destroyed) return;
+                refresh(() -> message(ok == uris.size() ? "已读取 " + ok + " 首，重复歌曲自动合并"
+                        : "已读取 " + ok + " 首，" + (uris.size() - ok) + " 首格式或文件授权不可用"));
+            });
+        });
+    }
+    void setFavorite(Track track) {
+        background(() -> db.favorite(track.id, !track.favorite));
+        refresh(null);
+    }
+    void remove(long id) {
+        background(() -> {
+            db.remove(id);
+            main.post(() -> {
+                if (destroyed) return;
+                tracks.remove(id);
+                if (queue.items().contains(id)) {
+                    long old = queue.current();
+                    if (old == id) { stopPlayback(); releasePlayer(); pendingMs = 0; }
+                    List<Long> kept = new ArrayList<>(queue.items());
+                    kept.remove(Long.valueOf(id));
+                    List<Long> priority = queue.pendingPriority();
+                    queue.set(kept, old);
+                    queue.restorePriority(priority);
+                    if (old == id) readDetails();
+                    save(true);
+                }
+                changed();
+            });
+        });
+    }
+    void importLyrics(long id, Uri uri) {
+        background(() -> {
+            try (InputStream input = getContentResolver().openInputStream(uri);
+                 ByteArrayOutputStream data = new ByteArrayOutputStream()) {
+                if (input == null) throw new IOException();
+                byte[] buf = new byte[8192];
+                int read;
+                while ((read = input.read(buf)) > 0) {
+                    if (data.size() + read > MusicLibrary.MAX_LYRICS_BYTES) throw new IOException();
+                    data.write(buf, 0, read);
+                }
+                byte[] bytes = data.toByteArray();
+                Lyrics parsed = Lyrics.parse(bytes);
+                if (parsed.lines.isEmpty()) throw new IOException();
+                for (String line : parsed.lines) if (line.indexOf(0) >= 0) throw new IOException();
+                db.setLyrics(id, bytes);
+                main.post(() -> {
+                    if (destroyed) return;
+                    if (queue.current() == id) lyrics = parsed;
+                    message("歌词已关联");
+                    changed();
+                });
+            } catch (IOException ex) {
+                main.post(() -> message("请选择4MiB以内的LRC或文本歌词"));
+            }
+        });
+    }
+    private void readDetails() {
+        Track t = current();
+        lyrics = Lyrics.parse(new byte[0]);
+        cover = null;
+        if (t == null) return;
+        background(() -> {
+            Lyrics parsed = Lyrics.parse(db.lyrics(t.id));
+            Bitmap image = MusicLibrary.cover(this, t.uri, 768);
+            main.post(() -> {
+                if (destroyed || queue.current() != t.id) return;
+                cover = image;
+                lyrics = parsed;
+                publish();
+            });
+        });
+    }
+
+    void play(List<Long> ids, long id) {
+        if (!tracks.containsKey(id)) return;
+        List<Long> valid = new ArrayList<>(ids);
+        valid.retainAll(tracks.keySet());
+        queue.set(valid, id);
+        loadCurrent();
+    }
+    void enqueue(long id, boolean next) {
+        if (!tracks.containsKey(id)) return;
+        boolean empty = current() == null;
+        if (queue.enqueue(Collections.singletonList(id), next)) {
+            if (empty) readDetails();
+            save(true);
+            changed();
+            message(next ? "已设为下一首" : "已加入队尾");
+        } else message("当前正在播放这首歌");
+    }
+    void cycleMode() {
+        queue.setMode((queue.mode() + 1) % MODES.length);
+        save(false);
+        changed();
+        message(MODES[queue.mode()]);
+    }
+    List<Track> upcoming() {
+        List<Track> list = new ArrayList<>();
+        for (long id : queue.upcoming(-1)) if (tracks.containsKey(id)) list.add(tracks.get(id));
+        return list;
+    }
+    void jump(int index) {
+        if (index < 0 || index >= queue.items().size()) return;
+        for (int i = 0; i <= index; ++i) if (queue.next(true) == 0) return;
+        loadCurrent();
+    }
+    void advance(boolean manual) {
+        if (queue.next(manual) != 0) loadCurrent();
+        else {
+            pause(false);
+            seek(0);
+            if (manual) message("已到队尾");
+        }
+    }
+    void previous() { if (queue.previous() != 0) loadCurrent(); }
+    private void loadCurrent() {
+        releasePlayer();
+        pendingMs = 0;
+        readDetails();
+        save(true);
+        resume();
+    }
+    void toggle() { if (wantsPlay) pause(false); else resume(); }
+    private void resume() {
+        Track t = current();
+        if (t == null || wantsPlay) return;
+        resumeOnGain = false;
+        main.removeCallbacks(retire);
+        wantsPlay = true;
+        try {
+            if (!foreground) {
+                startService(new Intent(this, PlayerService.class));
+                startForeground(NOTIFICATION, notification());
+                foreground = true;
+            }
+            session.setActive(true);
+            if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                pause(false);
+                message("暂时无法取得音频焦点");
+                return;
+            }
+            if (prepared) { startPrepared(); return; }
+            if (player == null) prepare(t);
+            publish();
+        } catch (RuntimeException ex) { failed(); }
+    }
+    private void prepare(Track t) {
+        MediaPlayer p = new MediaPlayer();
+        player = p;
+        p.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
+        p.setAudioAttributes(attrs);
+        p.setOnPreparedListener(mp -> {
+            if (player != mp) return;
+            prepared = true;
+            if (pendingMs > 0) seek(pendingMs);
+            if (wantsPlay) startPrepared(); else publish();
+        });
+        p.setOnCompletionListener(mp -> {
+            if (player == mp && wantsPlay) { playing = false; advance(false); }
+        });
+        p.setOnSeekCompleteListener(mp -> {
+            if (mp == player && prepared) {
+                pendingMs = mp.getCurrentPosition();
+                save(false);
+                publish();
+            }
+        });
+        p.setOnErrorListener((mp, what, extra) -> {
+            if (player == mp) failed();
+            return true;
+        });
+        // Document providers may need a disk seek or a download to open a file.
+        background(() -> {
+            try {
+                final android.content.res.AssetFileDescriptor fd = getContentResolver().openAssetFileDescriptor(t.uri, "r");
+                if (fd == null) throw new IOException();
+                main.post(() -> {
+                    try {
+                        if (p != player || destroyed) return;
+                        p.setDataSource(fd);
+                        p.prepareAsync();
+                    } catch (IOException | RuntimeException ex) { failed(); }
+                    finally { try { fd.close(); } catch (IOException ignored) {} }
+                });
+                // Transfer ownership of the descriptor to the main-thread callback.
+            } catch (IOException | RuntimeException ex) {
+                main.post(() -> { if (player == p) failed(); });
+            }
+        });
+    }
+    private void startPrepared() {
+        try {
+            player.start();
+            playing = true;
+            final long id = queue.current();
+            background(() -> db.played(id));
+            refresh(null);
+            main.removeCallbacks(checkpoint);
+            main.postDelayed(checkpoint, 5000);
+            publish();
+        } catch (IllegalStateException ex) { failed(); }
+    }
+    private void pause(boolean transientLoss) {
+        resumeOnGain = transientLoss && wantsPlay;
+        wantsPlay = false;
+        if (playing) player.pause();
+        playing = false;
+        if (!transientLoss) audio.abandonAudioFocusRequest(focus);
+        main.removeCallbacks(checkpoint);
+        main.removeCallbacks(retire);
+        if (foreground) main.postDelayed(retire, 120000);
+        save(false);
+        publish();
+    }
+    void seek(int ms) {
+        if (current() == null) return;
+        pendingMs = Math.max(0, Math.min(ms, Math.max(0, duration() - 1)));
+        if (prepared) player.seekTo(pendingMs, MediaPlayer.SEEK_CLOSEST);
+        prefs.edit().putInt("position", pendingMs).apply();
+        publish();
+    }
+    private void failed() {
+        releasePlayer();
+        stopPlayback();
+        message("无法播放，请检查音频格式或重新导入文件");
+    }
+    private void releasePlayer() {
+        MediaPlayer old = player;
+        player = null;
+        prepared = playing = wantsPlay = false;
+        main.removeCallbacks(checkpoint);
+        if (old != null) old.release();
+    }
+    private void stopPlayback() {
+        pause(false);
+        main.removeCallbacks(retire);
+        retire.run();
+    }
+    private final Runnable retire = () -> {
+        if (!wantsPlay) {
+            session.setActive(false);
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            foreground = false;
+            stopSelf();
+        }
+    };
+    private final Runnable checkpoint = new Runnable() {
+        @Override public void run() {
+            if (playing) { save(false); main.postDelayed(this, 5000); }
+        }
+    };
+    private List<Long> savedIds(String key) {
+        List<Long> ids = new ArrayList<>();
+        for (String part : prefs.getString(key, "").split(",")) {
+            if (part.isEmpty()) continue;
+            try {
+                long id = Long.parseLong(part);
+                if (tracks.containsKey(id)) ids.add(id);
+            } catch (NumberFormatException ignored) {}
+        }
+        return ids;
+    }
+    private static String serialize(List<Long> items) {
+        StringBuilder ids = new StringBuilder();
+        for (long id : items) ids.append(id).append(',');
+        return ids.toString();
+    }
+    void save(boolean structure) {
+        if (!ready) return;
+        SharedPreferences.Editor editor = prefs.edit().putLong("current", queue.current())
+                .putInt("mode", queue.mode()).putInt("position", position());
+        if (structure) {
+            editor.putString("queue", serialize(queue.items()));
+            editor.putString("priority", serialize(queue.pendingPriority()));
+        }
+        editor.apply();
+    }
+
+    private PendingIntent openApp() {
+        return PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+    }
+    private Notification.Action action(int icon, String name, String command) {
+        Intent intent = new Intent(this, PlayerService.class).setAction(command);
+        return new Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, icon), name,
+                PendingIntent.getService(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)).build();
+    }
+    private Notification notification() {
+        Track t = current();
+        return new Notification.Builder(this, CHANNEL)
+                .setContentIntent(openApp()).setOnlyAlertOnce(true).setOngoing(wantsPlay)
+                .setContentTitle(t.title).setContentText(t.artist).setSmallIcon(R.drawable.note)
+                .setLargeIcon(cover).setVisibility(Notification.VISIBILITY_PUBLIC)
+                .addAction(action(android.R.drawable.ic_media_previous, "上一首", "previous"))
+                .addAction(action(wantsPlay ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                        wantsPlay ? "暂停" : "播放", "toggle"))
+                .addAction(action(android.R.drawable.ic_media_next, "下一首", "next"))
+                .addAction(action(android.R.drawable.ic_menu_close_clear_cancel, "停止", "stop"))
+                .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken())
+                        .setShowActionsInCompactView(0, 1, 2)).build();
+    }
+    private void publish() {
+        Track t = current();
+        if (t != null && session.isActive()) {
+            session.setMetadata(new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, t.title)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, t.artist)
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, duration())
+                    .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cover).build());
+            int state = playing ? PlaybackState.STATE_PLAYING :
+                    wantsPlay ? PlaybackState.STATE_BUFFERING : PlaybackState.STATE_PAUSED;
+            session.setPlaybackState(new PlaybackState.Builder()
+                    .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
+                            | PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_SKIP_TO_NEXT
+                            | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_STOP)
+                    .setState(state, position(), playing ? 1f : 0f).build());
+            if (foreground) getSystemService(NotificationManager.class).notify(NOTIFICATION, notification());
+        }
+        changed();
+    }
+    @Override public void onDestroy() {
+        destroyed = true;
+        save(false);
+        listener = null;
+        main.removeCallbacks(retire);
+        unregisterReceiver(noisy);
+        audio.abandonAudioFocusRequest(focus);
+        session.release();
+        releasePlayer();
+        io.execute(db::close);
+        io.shutdown();
+        super.onDestroy();
+    }
+}
