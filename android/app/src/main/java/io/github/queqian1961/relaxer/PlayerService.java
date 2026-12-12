@@ -14,6 +14,7 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /** Single owner of the player and queue. Only the main looper changes transport state. */
 public final class PlayerService extends Service {
@@ -23,6 +24,23 @@ public final class PlayerService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService net = Executors.newFixedThreadPool(2);
+    private final ExecutorService synth = Executors.newSingleThreadExecutor();
+    private Future<?> artRequest, lyricsRequest, streamRequest;
+    private int direction=1;
+    private MidiRenderer rendering;
+    private final ToneControl tone = new ToneControl();
+    private java.util.function.Consumer<String> tips;
+    private long sleepUntil;
+    private boolean stopAfterSong;
+    private final AlarmManager.OnAlarmListener deadline=this::checkDeadline;
+    private final Runnable sleep = () -> {
+        cancelDeadline();
+        sleepUntil=0;
+        stopAfterSong=false;
+        pause(false);
+        message("已按定时设置暂停播放");
+    };
+    long libraryVersion;
     private final Map<Long, Track> tracks = new LinkedHashMap<>();
     private final Map<Long, Track> online = new HashMap<>();
     private final Map<Long, String> streams = new HashMap<>();
@@ -93,17 +111,68 @@ public final class PlayerService extends Service {
             @Override public void onStop() { stopPlayback(); }
         });
         refresh(() -> {
-            long id = prefs.getLong("current", 0);
-            queue.setMode(prefs.getInt("mode", PlayQueue.LIST_LOOP));
-            queue.set(savedIds("queue"), id);
-            queue.restorePriority(savedIds("priority"));
-            pendingMs = queue.current() == id ? prefs.getInt("position", 0) : 0;
+            restoreLocal(savedIds("queue"));
             ready = true;
             readDetails();
         });
     }
+    private void restoreLocal(List<Long> ids){
+        long id=prefs.getLong("current",0);
+        queue.setMode(prefs.getInt("mode",PlayQueue.LIST_LOOP));
+        queue.set(ids,id);
+        queue.restorePriority(savedIds("priority"));
+        pendingMs=queue.current()==id && sound().getBoolean("remember",true)?prefs.getInt("position",0):0;
+    }
+    boolean canReturnLocal(){return !online.isEmpty() && !savedIds("queue").isEmpty();}
+    void returnLocal(){
+        if(online.isEmpty())return;
+        List<Long> ids=savedIds("queue");
+        if(ids.isEmpty()){message("原来的本地歌曲已移除");return;}
+        releasePlayer();
+        online.clear();streams.clear();
+        restoreLocal(ids);
+        direction=-1;
+        readDetails();
+        resume();
+    }
+    void updateRemember(){
+        if(!sound().getBoolean("remember",true))prefs.edit().remove("position").apply();
+        else save(false);
+    }
+    int trackDirection(){return direction;}
 
     void listen(Runnable callback) { listener = callback; }
+    void feedback(java.util.function.Consumer<String> listener){tips=listener;}
+    private SharedPreferences sound(){return getSharedPreferences("sound",0);}
+    void applyTone(){tone.apply(player!=null && prepared?player.getAudioSessionId():0,sound());}
+    String toneStatus(){return tone.status;}
+    private void cancelDeadline(){
+        main.removeCallbacks(sleep);
+        if(sleepUntil!=0)getSystemService(AlarmManager.class).cancel(deadline);
+    }
+    private boolean checkDeadline(){
+        if(destroyed || sleepUntil==0 || SystemClock.elapsedRealtime()<sleepUntil)return false;
+        sleep.run();
+        return true;
+    }
+    void setTimer(int minutes){
+        cancelDeadline();
+        stopAfterSong=minutes<0;
+        sleepUntil=minutes>0?SystemClock.elapsedRealtime()+minutes*60000L:0;
+        if(minutes>0){
+            // Handler time excludes deep sleep. Also check elapsed time when the device wakes.
+            main.postDelayed(sleep,minutes*60000L);
+            getSystemService(AlarmManager.class).set(AlarmManager.ELAPSED_REALTIME,sleepUntil,
+                    "Relaxer sleep",deadline,main);
+        }
+        changed();
+    }
+    String timerText(){
+        if(stopAfterSong)return "本曲结束后暂停";
+        if(sleepUntil==0)return "未开启";
+        long seconds=Math.max(0,(sleepUntil-SystemClock.elapsedRealtime()+999)/1000);
+        return String.format(Locale.ROOT,"%d:%02d 后暂停",seconds/60,seconds%60);
+    }
     boolean ready() { return ready; }
     Collection<Track> library() { return Collections.unmodifiableCollection(tracks.values()); }
     private Track lookup(long id) { return online.containsKey(id) ? online.get(id) : tracks.get(id); }
@@ -118,7 +187,9 @@ public final class PlayerService extends Service {
         return current() == null ? 0 : (int) Math.min(current().duration, Integer.MAX_VALUE);
     }
     void message(String text) {
-        if (!destroyed) Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+        if (destroyed) return;
+        if(tips!=null)tips.accept(text);
+        else Toast.makeText(this,text,Toast.LENGTH_SHORT).show();
     }
     private void changed() { if (listener != null) listener.run(); }
     private void background(Runnable task) {
@@ -134,6 +205,7 @@ public final class PlayerService extends Service {
                 if (destroyed) return;
                 tracks.clear();
                 for (Track t : snapshot) tracks.put(t.id, t);
+                libraryVersion++;
                 if (callback != null) callback.run();
                 changed();
             });
@@ -156,8 +228,16 @@ public final class PlayerService extends Service {
     }
     void setFavorite(Track track) {
         if (track.cloudId != 0) return;
-        background(() -> db.favorite(track.id, !track.favorite));
-        refresh(null);
+        background(() -> {
+            db.toggleFavorite(track.id);
+            main.post(()->{
+                Track t=tracks.get(track.id);
+                if(destroyed || t==null)return;
+                tracks.put(t.id,new Track(t.id,t.uri,t.title,t.artist,t.album,t.duration,!t.favorite,t.lastPlayed,t.midi));
+                libraryVersion++;
+                changed();
+            });
+        });
     }
     void remove(long id) {
         background(() -> {
@@ -165,6 +245,7 @@ public final class PlayerService extends Service {
             main.post(() -> {
                 if (destroyed) return;
                 tracks.remove(id);
+                libraryVersion++;
                 if (queue.items().contains(id)) {
                     long old = queue.current();
                     if (old == id) { stopPlayback(); releasePlayer(); pendingMs = 0; }
@@ -208,17 +289,20 @@ public final class PlayerService extends Service {
         });
     }
     private void readDetails() {
+        if(artRequest!=null)artRequest.cancel(true);
+        if(lyricsRequest!=null)lyricsRequest.cancel(true);
         Track t = current();
         lyrics = Lyrics.parse(new byte[0]);
         cover = null;
         if (t == null) return;
         if (t.cloudId != 0) {
-            net.execute(() -> {
+            artRequest=net.submit(() -> {
                 Bitmap image = CloudMusic.image(t.artworkUrl, 640);
                 main.post(() -> {
                     if (!destroyed && current() == t) { cover = image; publish(); }
                 });
-                if (Thread.currentThread().isInterrupted()) return;
+            });
+            lyricsRequest=net.submit(() -> {
                 Lyrics parsed = CloudMusic.lyrics(t.cloudId);
                 main.post(() -> {
                     if (!destroyed && current() == t) { lyrics = parsed; changed(); }
@@ -228,7 +312,7 @@ public final class PlayerService extends Service {
         }
         background(() -> {
             Lyrics parsed = Lyrics.parse(db.lyrics(t.id));
-            Bitmap image = MusicLibrary.cover(this, t.uri, 768);
+            Bitmap image = t.midi ? null : MusicLibrary.cover(this, t.uri, 768);
             main.post(() -> {
                 if (destroyed || queue.current() != t.id) return;
                 cover = image;
@@ -313,8 +397,10 @@ public final class PlayerService extends Service {
             if (manual) message("已到队尾");
         }
     }
-    void previous() { if (queue.previous() != 0) loadCurrent(); }
-    private void loadCurrent() {
+    void previous() { if (queue.previous() != 0) loadCurrent(-1); }
+    private void loadCurrent(){loadCurrent(1);}
+    private void loadCurrent(int step) {
+        direction=step;
         releasePlayer();
         pendingMs = 0;
         readDetails();
@@ -324,7 +410,7 @@ public final class PlayerService extends Service {
     void toggle() { if (wantsPlay) pause(false); else resume(); }
     private void resume() {
         Track t = current();
-        if (t == null || wantsPlay) return;
+        if (t == null || wantsPlay || checkDeadline()) return;
         resumeOnGain = false;
         main.removeCallbacks(retire);
         wantsPlay = true;
@@ -353,11 +439,16 @@ public final class PlayerService extends Service {
         p.setOnPreparedListener(mp -> {
             if (player != mp) return;
             prepared = true;
+            applyTone();
             if (pendingMs > 0) seek(pendingMs);
             if (wantsPlay) startPrepared(); else publish();
         });
         p.setOnCompletionListener(mp -> {
-            if (player == mp && wantsPlay) { playing = false; advance(false); }
+            if (player == mp && wantsPlay) {
+                playing = false;
+                if(stopAfterSong){sleep.run();seek(0);}
+                else advance(false);
+            }
         });
         p.setOnSeekCompleteListener(mp -> {
             if (mp == player && prepared) {
@@ -374,7 +465,7 @@ public final class PlayerService extends Service {
             if (SystemClock.elapsedRealtime() - resolvedAt < 300_000 && streams.containsKey(t.id)) {
                 stream(p, streams.get(t.id));
             } else {
-                net.execute(() -> {
+                streamRequest=net.submit(() -> {
                     try {
                         String url = CloudMusic.streams(Collections.singletonList(t)).get(t.cloudId);
                         main.post(() -> stream(p, url));
@@ -383,6 +474,7 @@ public final class PlayerService extends Service {
             }
             return;
         }
+        if (t.midi) { prepareMidi(t,p); return; }
         // Document providers may need a disk seek or a download to open a file.
         background(() -> {
             try {
@@ -402,6 +494,53 @@ public final class PlayerService extends Service {
             }
         });
     }
+    private void prepareMidi(Track track,MediaPlayer target){
+        final MidiRenderer task;
+        try {task=new MidiRenderer();}
+        catch(LinkageError unavailable){failed();return;}
+        rendering=task;
+        main.postDelayed(()->{if(rendering==task)message("正在合成MIDI…");},900);
+        synth.execute(()->{
+            ParcelFileDescriptor handle=null;
+            try {
+                if(task.cancelled)return;
+                File wav=File.createTempFile("relaxer-midi-",".wav",getCacheDir());
+                try{
+                    handle=ParcelFileDescriptor.open(wav,ParcelFileDescriptor.MODE_READ_WRITE);
+                }finally{
+                    // Anonymous after opening, including if Android kills the process during render.
+                    if(!wav.delete())throw new IOException();
+                }
+                int ms=task.synthesize(this,track.uri,handle);
+                if(task.cancelled)return;
+                if(ms<=0){
+                    main.post(()->{
+                        if(player!=target || destroyed)return;
+                        releasePlayer();stopPlayback();
+                        message(ms==-2?"音色库无法读取":ms==-3?"MIDI时长超过30分钟":ms==-4?"合成空间不足":"MIDI文件无法解析");
+                    });
+                    return;
+                }
+                ParcelFileDescriptor source=handle;
+                main.post(()->{
+                    try(ParcelFileDescriptor stream=source){
+                        if(player!=target || destroyed)return;
+                        rendering=null;
+                        target.setDataSource(stream.getFileDescriptor(),0,stream.getStatSize());
+                        target.prepareAsync();
+                        if(track.duration!=ms)background(()->db.updateDuration(track.id,ms));
+                    }catch(IOException|RuntimeException error){if(player==target)failed();}
+                });
+                handle=null;
+            }catch(IOException|RuntimeException|LinkageError e){
+                main.post(()->{if(!destroyed && player==target)failed();});
+            }finally{if(handle!=null)try{handle.close();}catch(IOException ignored){}}
+        });
+    }
+    void replayMidi(){
+        if(current()!=null && current().midi) loadCurrent();
+        else message("选一首MIDI歌曲，就能听到新的音色");
+    }
     private void stream(MediaPlayer target, String url) {
         if (destroyed || player != target) return;
         if (url == null) { failed(); return; }
@@ -416,8 +555,17 @@ public final class PlayerService extends Service {
             playing = true;
             final long id = queue.current();
             if (!online.containsKey(id)) {
-                background(() -> db.played(id));
-                refresh(null);
+                final int length=duration();
+                background(() -> {
+                    long time=db.played(id);
+                    main.post(()->{
+                        Track t=tracks.get(id);
+                        if(destroyed || t==null)return;
+                        tracks.put(id,new Track(id,t.uri,t.title,t.artist,t.album,t.midi?length:t.duration,t.favorite,time,t.midi));
+                        libraryVersion++;
+                        changed();
+                    });
+                });
             }
             main.removeCallbacks(checkpoint);
             main.postDelayed(checkpoint, 5000);
@@ -440,7 +588,7 @@ public final class PlayerService extends Service {
         if (current() == null) return;
         pendingMs = Math.max(0, Math.min(ms, Math.max(0, duration() - 1)));
         if (prepared) player.seekTo(pendingMs, MediaPlayer.SEEK_CLOSEST);
-        if (online.isEmpty()) prefs.edit().putInt("position", pendingMs).apply();
+        if (online.isEmpty() && sound().getBoolean("remember",true)) prefs.edit().putInt("position", pendingMs).apply();
         publish();
     }
     private void failed() {
@@ -450,6 +598,9 @@ public final class PlayerService extends Service {
                 : "无法播放，请检查音频格式或重新导入文件");
     }
     private void releasePlayer() {
+        if(streamRequest!=null){streamRequest.cancel(true);streamRequest=null;}
+        if(rendering!=null){rendering.cancelled=true;rendering=null;}
+        tone.release();
         MediaPlayer old = player;
         player = null;
         prepared = playing = wantsPlay = false;
@@ -471,7 +622,7 @@ public final class PlayerService extends Service {
     };
     private final Runnable checkpoint = new Runnable() {
         @Override public void run() {
-            if (playing) { save(false); main.postDelayed(this, 5000); }
+            if (playing && !checkDeadline()) { save(false); main.postDelayed(this, 5000); }
         }
     };
     private List<Long> savedIds(String key) {
@@ -494,7 +645,9 @@ public final class PlayerService extends Service {
         // Online queues are session-only. Leave the last local queue and position intact.
         if (!ready || !online.isEmpty()) return;
         SharedPreferences.Editor editor = prefs.edit().putLong("current", queue.current())
-                .putInt("mode", queue.mode()).putInt("position", position());
+                .putInt("mode", queue.mode());
+        if(sound().getBoolean("remember",true))editor.putInt("position",position());
+        else editor.remove("position");
         if (structure) {
             editor.putString("queue", serialize(queue.items()));
             editor.putString("priority", serialize(queue.pendingPriority()));
@@ -547,6 +700,9 @@ public final class PlayerService extends Service {
         destroyed = true;
         save(false);
         listener = null;
+        tips=null;
+        cancelDeadline();
+        synth.shutdownNow();
         main.removeCallbacks(retire);
         unregisterReceiver(noisy);
         audio.abandonAudioFocusRequest(focus);

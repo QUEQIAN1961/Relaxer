@@ -42,6 +42,7 @@ final class CloudMusic {
     }
 
     private static byte[] request(String url, String form, int max) throws IOException {
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
         HttpsURLConnection conn = (HttpsURLConnection)new URL(url).openConnection();
         conn.setConnectTimeout(6500);
         conn.setReadTimeout(8500);
@@ -92,7 +93,7 @@ final class CloudMusic {
         try {
             List<Track> results=fetch(playlist,query,"cloudsearch/pc");
             if (!results.isEmpty()) return results;
-        } catch (JSONException invalidResponse) { /* Try the other public song search. */ }
+        } catch (JSONException | IOException unavailable) { /* Try the other public song search. */ }
         List<Track> results=fetch(playlist,query,"search/get");
         if(!results.isEmpty())fillArtwork(results);
         return results;

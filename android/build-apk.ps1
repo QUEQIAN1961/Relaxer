@@ -5,6 +5,7 @@ param(
     [string] $SdkRoot = (Join-Path $Workspace 'tooling\sdk')
 )
 $ErrorActionPreference = 'Stop'
+& "$PSScriptRoot\prepare-midi.ps1" -Workspace $Workspace
 
 function Invoke-AndroidTool([string] $File, [string[]] $Arguments) {
     & $File @Arguments
@@ -47,6 +48,7 @@ try {
         '--version-code', (Get-AndroidSetting 'versionCode'), '--version-name', (Get-AndroidSetting 'versionName')
     )
     if (Test-Path -LiteralPath "$main\assets") { $link += @('-A', "$main\assets") }
+    $link += @('-A', "$PSScriptRoot\build\midi\assets")
     Invoke-AndroidTool "$tools\aapt2.exe" ($link + "$work\res.zip")
 
     $sources = Get-ChildItem -LiteralPath "$main\java", "$work\generated" -Recurse -File -Filter '*.java' |
@@ -64,6 +66,10 @@ try {
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $apk = [IO.Compression.ZipFile]::Open("$work\unsigned.apk", [IO.Compression.ZipArchiveMode]::Update)
     try {
+        foreach ($lib in Get-ChildItem -Path "$PSScriptRoot\build\midi\lib\*\*.so" -File | Sort-Object FullName) {
+            $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($apk,$lib.FullName,("lib/"+$lib.Directory.Name+"/"+$lib.Name))
+            $entry.LastWriteTime = [DateTimeOffset]'2000-01-01T00:00:00Z'
+        }
         foreach ($dex in Get-ChildItem -LiteralPath "$work\dex" -File -Filter 'classes*.dex' | Sort-Object Name) {
             $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($apk, $dex.FullName, $dex.Name)
             $entry.LastWriteTime = [DateTimeOffset]'2000-01-01T00:00:00Z'

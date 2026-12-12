@@ -11,9 +11,15 @@ android {
         applicationId 'io.github.queqian1961.relaxer'
         minSdk 26
         targetSdk 35
-        versionCode 20703
-        versionName '0.2.7-android.3'
+        versionCode 20704
+        versionName '0.2.7-android.4'
     }
+
+    sourceSets.main {
+        assets.srcDirs += ['../build/midi/assets']
+        jniLibs.srcDirs += ['../build/midi/lib']
+    }
+    packaging.jniLibs.useLegacyPackaging = true
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8

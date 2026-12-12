@@ -1,6 +1,5 @@
 package io.github.queqian1961.relaxer;
 
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -24,12 +23,18 @@ final class DiscoverView extends LinearLayout {
     private final MainActivity a;
     private final ExecutorService requests=Executors.newFixedThreadPool(3);
     private final ExecutorService images=Executors.newFixedThreadPool(4);
+    private Future<?> feedRequest, playlistRequest, selectionRequest;
+    private final LruCache<String,List<Track>> pages=new LruCache<>(5);
+    private final LruCache<String,int[]> anchors=new LruCache<>(6);
+    private String pageKey;
+    private int slide;
+    private final HorizontalScrollView rail;
     private final LruCache<String,Bitmap> cache=new LruCache<String,Bitmap>(10*1024*1024) {
         protected int sizeOf(String key,Bitmap b){return b.getByteCount();}
     };
     private final Map<String,Set<ImageView>> waiting=new HashMap<>();
     private final Handler main=new Handler(Looper.getMainLooper());
-    private final LinearLayout header, cards, featured, tabs;
+    private final LinearLayout header, search, cards, featured, tabs;
     private final TextView caption, status, section;
     private final ImageButton back, clear;
     private final EditText input;
@@ -39,7 +44,9 @@ final class DiscoverView extends LinearLayout {
     private List<Track> songs=Collections.emptyList();
     private PlayerService player;
     private int revision, featuredRevision, selection, feed;
-    private boolean started, closed, failed, active;
+    private boolean started, closed, failed, active, searching;
+    private long previousCollection;
+    private String previousName="";
     private long collection, highlighted, loading;
     private String query="", collectionName="";
 
@@ -52,6 +59,10 @@ final class DiscoverView extends LinearLayout {
             query=state.getString("cloudQuery","");
             collection=state.getLong("cloudList");
             collectionName=state.getString("cloudName","");
+            previousCollection=state.getLong("previousCollection");
+            previousName=state.getString("previousName","");
+            searching=state.getBoolean("cloudSearching");
+            if(state.containsKey("cloudTop"))anchors.put(key(),new int[]{state.getInt("cloudTop"),state.getInt("cloudOffset")});
         }
         header=a.row();
         header.setPadding(a.dp(18),0,a.dp(6),0);
@@ -61,24 +72,32 @@ final class DiscoverView extends LinearLayout {
         caption=a.label("发现音乐",25,INK,true);
         boolean wide=a.landscape();
         shortPage=getResources().getConfiguration().screenHeightDp<(wide?360:600);
-        boolean compact=wide && getResources().getConfiguration().screenWidthDp<660;
-        a.add(header,caption,wide?WRAP:0,FILL,wide?0:1);
-        TextView source=a.label("网易云音乐",13,RED,true);
-        source.setGravity(Gravity.CENTER);
-        source.setBackground(a.rounded(0xff39232f,16));
+        a.add(header,caption,0,FILL,1);
+        ImageView source=new ImageView(a);
+        source.setImageResource(R.drawable.netease);
+        source.setContentDescription("当前音源：网易云音乐");
+        source.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        source.setOnClickListener(v->a.notice("音源为网易云音乐 · 使用公开曲目"));
+        source.setPadding(a.dp(10),a.dp(10),a.dp(10),a.dp(10));
+        a.add(header,source,46,46,0);
+        a.add(header,a.icon(R.drawable.search,"在线搜索",v->showSearch(true)),48,48,0);
+        a.add(header,a.icon(R.drawable.refresh,"刷新发现",v->{
+            if(a.motion())v.animate().rotationBy(360).setDuration(400).start();
+            reload(true);
+        }),48,48,0);
         a.add(this,header,FILL,wide?56:62,0);
 
-        LinearLayout search=a.row();
+        search=a.row();
         search.setBackground(a.rounded(SOFT,15));
-        search.setPadding(a.dp(15),0,0,0);
+        a.add(search,a.icon(R.drawable.back,"收起在线搜索",v->back()),48,48,0);
         input=new EditText(a);
         input.setBackground(null);
         input.setSingleLine();
         input.setTextSize(15);
         input.setTextColor(INK);
         input.setHintTextColor(MUTED);
-        input.setHint(compact?"搜索网易云音乐":"在线搜索歌曲或歌手");
-        input.setText(query);
+        input.setHint("搜索网易云音乐");
+        input.setText(state==null?query:state.getString("draft",query));
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(80)});
         input.setImeOptions(EditorInfo.IME_ACTION_SEARCH|EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         input.setOnEditorActionListener((v,id,event)->{
@@ -86,8 +105,8 @@ final class DiscoverView extends LinearLayout {
             return true;
         });
         a.add(search,input,0,FILL,1);
-        clear=a.icon(R.drawable.close,"清空在线搜索",v->{input.setText("");if(!query.isEmpty())back();});
-        clear.setVisibility(query.isEmpty()?GONE:VISIBLE);
+        clear=a.icon(R.drawable.close,"清空在线搜索",v->{input.setText("");a.focusSearch(input);});
+        clear.setVisibility(input.length()==0?GONE:VISIBLE);
         input.addTextChangedListener(new android.text.TextWatcher(){
             public void beforeTextChanged(CharSequence s,int i,int n,int m){}
             public void onTextChanged(CharSequence s,int i,int n,int m){}
@@ -97,15 +116,9 @@ final class DiscoverView extends LinearLayout {
         });
         a.add(search,clear,44,48,0);
         a.add(search,a.icon(R.drawable.search,"搜索网易云音乐",v->submit()),48,48,0);
-        if(wide) {
-            a.add(header,search,0,48,1);
-            a.margin(search,14,0,compact?0:12,0);
-        } else {
-            a.add(this,search,FILL,48,0);
-            a.margin(search,17,4,17,6);
-        }
-        if(!compact)a.add(header,source,92,31,0);
-        a.add(header,a.icon(R.drawable.refresh,"刷新发现",v->reload(true)),48,48,0);
+        a.add(this,search,FILL,48,0);
+        a.margin(search,15,wide?4:7,15,wide?4:7);
+        showSearch(false);
 
         list=new ListView(a);
         list.setDivider(null);
@@ -115,11 +128,18 @@ final class DiscoverView extends LinearLayout {
         TextView title=a.label("推荐歌单",19,INK,true);
         a.add(featured,title,FILL,shortPage?28:wide?36:48,0);
         a.margin(title,18,0,0,0);
-        HorizontalScrollView rail=new HorizontalScrollView(a);
+        rail=new HorizontalScrollView(a);
         rail.setHorizontalScrollBarEnabled(false);
         cards=a.row();
         cards.setPadding(a.dp(18),0,a.dp(6),0);
         rail.addView(cards);
+        if(state!=null)rail.addOnLayoutChangeListener(new OnLayoutChangeListener(){
+            public void onLayoutChange(View view,int l,int t,int r,int b,int ol,int ot,int or,int ob){
+                if(cards.getChildCount()==0)return;
+                rail.removeOnLayoutChangeListener(this);
+                rail.scrollTo(state.getInt("rail"),0);
+            }
+        });
         a.add(featured,rail,FILL,WRAP,0);
         a.add(top,featured,FILL,WRAP,0);
         tabs=a.row();
@@ -127,7 +147,11 @@ final class DiscoverView extends LinearLayout {
             final int key=i;
             TextView tab=a.label(NAMES[i],16,MUTED,true);
             tab.setGravity(Gravity.CENTER);
-            tab.setOnClickListener(v->{feed=key; reload(false);});
+            tab.setOnClickListener(v->{
+                if(feed==key && !failed)return;
+                slide=Integer.compare(key,feed)*16;
+                feed=key;reload(failed);a.bounce(tab);
+            });
             a.add(tabs,tab,0,46,1);
         }
         a.add(top,tabs,FILL,46,0);
@@ -139,7 +163,10 @@ final class DiscoverView extends LinearLayout {
         status.setGravity(Gravity.CENTER);
         status.setOnClickListener(v->{if(failed)reload(true);});
         a.add(top,status,FILL,64,0);
-        list.addHeaderView(top,null,false);
+        // Keyboard submission leaves ListView in non-touch mode. If row 0 is disabled
+        // Android advances to row 1 and scrolls the entire catalog header off screen.
+        top.setClickable(true);
+        list.addHeaderView(top,null,true);
         list.setAdapter(adapter);
         list.setOnItemClickListener((p,v,i,id)->{
             int index=i-list.getHeaderViewsCount();
@@ -150,41 +177,90 @@ final class DiscoverView extends LinearLayout {
     }
 
     void save(Bundle state){
+        remember();
+        int[] anchor=anchors.get(key());
+        if(anchor!=null){state.putInt("cloudTop",anchor[0]);state.putInt("cloudOffset",anchor[1]);}
+        state.putInt("rail",rail.getScrollX());
         state.putInt("feed",feed);
         state.putString("cloudQuery",query);
         state.putLong("cloudList",collection);
         state.putString("cloudName",collectionName);
+        state.putString("draft",input.getText().toString());
+        state.putBoolean("cloudSearching",searching);
+        state.putLong("previousCollection",previousCollection);
+        state.putString("previousName",previousName);
     }
-    void setKeyboard(boolean visible){
-        header.setVisibility(visible && !a.landscape()?GONE:VISIBLE);
+    private void showSearch(boolean focus){
+        if(focus)searching=true;
+        header.setVisibility(searching?GONE:VISIBLE);
+        search.setVisibility(searching?VISIBLE:GONE);
+        if(focus){
+            input.setSelection(input.length());
+            a.revealSearch(search);a.focusSearch(input);
+        }
     }
     void display(boolean show, PlayerService service){
         active=show;
         player=service;
         setVisibility(show?VISIBLE:GONE);
         if(!show){cancelSelection();return;}
-        if(!started){started=true; reload(true);}
+        if(!started){started=true; reload(false);}
         long current=service==null || service.current()==null ? 0 : service.current().id;
         if(highlighted!=current){highlighted=current;adapter.notifyDataSetChanged();}
     }
     private void submit(){
         String text=input.getText().toString().trim();
-        if(text.isEmpty()){if(!back()) input.requestFocus();return;}
+        if(text.isEmpty()){a.focusSearch(input);return;}
+        if(query.isEmpty()){previousCollection=collection;previousName=collectionName;}
         query=text;
         collection=0;
+        slide=28;
         reload(false);
     }
     boolean back(){
+        if(searching){
+            a.foldSearch(search);
+            searching=false;
+            showSearch(false);
+            a.enter(header,-24,0);
+            a.dismissKeyboard();
+            input.setText("");
+            if(!query.isEmpty()){
+                query="";collection=previousCollection;collectionName=previousName;
+                slide=-28;reload(false);
+            }
+            return true;
+        }
         if(query.isEmpty() && collection==0) return false;
         input.setText("");
         query="";
         collection=0;
-        reload(cards.getChildCount()==0);
+        slide=-28;reload(false);
         return true;
+    }
+    private String key(){return !query.isEmpty()?"search:"+query:collection>0?"list:"+collection:"feed:"+feed;}
+    private void remember(){
+        if(pageKey!=null && !songs.isEmpty() && list.getChildCount()>0)
+            anchors.put(pageKey,new int[]{list.getFirstVisiblePosition(),list.getChildAt(0).getTop()});
+    }
+    private void displayResults(List<Track> result,int direction){
+        songs=result;
+        if(!query.isEmpty())section.setText("搜索结果  ·  "+result.size()+"首");
+        status.setText("没有找到歌曲，试试其他关键词");
+        status.setVisibility(songs.isEmpty()?VISIBLE:GONE);
+        adapter.notifyDataSetChanged();
+        int[] anchor=anchors.get(pageKey);
+        list.setSelectionFromTop(anchor==null?0:Math.min(anchor[0],songs.size()),anchor==null?0:anchor[1]);
+        if(active)a.enter(list,direction,direction==0?8:0);
     }
     private void reload(boolean refresh){
         a.dismissKeyboard();
         cancelSelection();
+        remember();
+        pageKey=key();
+        if(refresh){pages.remove(pageKey);anchors.remove(pageKey);}
+        if(feedRequest!=null)feedRequest.cancel(true);
+        int direction=slide;slide=0;
         int generation=++revision;
         boolean landing=collection==0 && query.isEmpty();
         back.setVisibility(landing?GONE:VISIBLE);
@@ -199,24 +275,24 @@ final class DiscoverView extends LinearLayout {
             a.buttonBg(t,i==feed?0xff39232f:0,14);
         }
         featured.setVisibility(landing && cards.getChildCount()>0?VISIBLE:GONE);
-        if(landing && refresh) loadPlaylists();
+        if(landing && (refresh || cards.getChildCount()==0 && (playlistRequest==null || playlistRequest.isDone()))) loadPlaylists();
+        failed=false;
+        List<Track> cached=pages.get(pageKey);
+        if(cached!=null){displayResults(cached,direction);return;}
         songs=Collections.emptyList();
         adapter.notifyDataSetChanged();
         list.setSelection(0);
-        failed=false;
         status.setText("正在加载音乐…");
         status.setVisibility(VISIBLE);
         final String text=query;
         final long id=landing?FEEDS[feed]:collection;
-        requests.execute(()->{
+        feedRequest=requests.submit(()->{
             try {
                 List<Track> result=CloudMusic.songs(id,text);
                 main.post(()->{
                     if(closed || generation!=revision)return;
-                    songs=result;
-                    status.setText("没有找到歌曲，试试其他关键词");
-                    status.setVisibility(songs.isEmpty()?VISIBLE:GONE);
-                    adapter.notifyDataSetChanged();
+                    if(!result.isEmpty())pages.put(pageKey,result);
+                    displayResults(result,direction);
                 });
             } catch(Exception error){
                 main.post(()->{
@@ -229,7 +305,8 @@ final class DiscoverView extends LinearLayout {
     }
     private void loadPlaylists(){
         int generation=++featuredRevision;
-        requests.execute(()->{
+        if(playlistRequest!=null)playlistRequest.cancel(true);
+        playlistRequest=requests.submit(()->{
             try {
                 List<CloudMusic.Playlist> result=CloudMusic.featured();
                 main.post(()->{
@@ -248,10 +325,12 @@ final class DiscoverView extends LinearLayout {
                         a.add(card,name,width,a.landscape()?21:40,0);
                         a.margin(name,0,shortPage?4:7,0,0);
                         card.setOnClickListener(v->{
+                            searching=false;showSearch(false);
                             input.setText("");
                             query="";
                             collection=p.id;
                             collectionName=p.name;
+                            slide=32;
                             reload(false);
                         });
                         a.add(cards,card,width,WRAP,0);
@@ -291,33 +370,33 @@ final class DiscoverView extends LinearLayout {
     private void play(Track song){
         if(player==null || !player.ready() || loading==song.id)return;
         a.dismissKeyboard();
+        cancelSelection();
         int request=++selection;
         loading=song.id;
         adapter.notifyDataSetChanged();
         List<Track> current=songs;
-        requests.execute(()->{
+        selectionRequest=requests.submit(()->{
             try{
                 Map<Long,String> urls=CloudMusic.streams(current);
                 main.post(()->{
                     if(closed || request!=selection || !active || player==null)return;
                     cancelSelection();
                     if(urls.containsKey(song.cloudId)) player.playOnline(current,urls,song);
-                    else new AlertDialog.Builder(a).setTitle(song.title)
-                            .setMessage("网易云音乐暂未提供这首歌的公开完整音源。可前往平台查看。")
-                            .setNegativeButton("取消",null)
-                            .setPositiveButton("打开网易云音乐",(d,i)->openSong(song)).show();
+                    else a.confirm(song.title,"网易云音乐暂未提供这首歌的公开完整音源。可前往平台查看。",
+                            "打开网易云音乐",()->openSong(song));
                 });
             }catch(Exception unavailable){
                 main.post(()->{
                     if(closed || request!=selection)return;
                     cancelSelection();
-                    Toast.makeText(a,"无法连接在线音源，请稍后重试",Toast.LENGTH_SHORT).show();
+                    a.notice("无法连接在线音源，请稍后重试");
                 });
             }
         });
     }
     void cancelSelection(){
         if(loading==0)return;
+        if(selectionRequest!=null)selectionRequest.cancel(true);
         ++selection;
         loading=0;
         adapter.notifyDataSetChanged();
@@ -327,7 +406,7 @@ final class DiscoverView extends LinearLayout {
             a.startActivity(new Intent(Intent.ACTION_VIEW,
                     Uri.parse("https://music.163.com/song?id="+song.cloudId)));
         }catch(ActivityNotFoundException e){
-            Toast.makeText(a,"未找到可以打开链接的应用",Toast.LENGTH_SHORT).show();
+            a.notice("未找到可以打开链接的应用");
         }
     }
     void close(){

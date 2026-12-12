@@ -10,9 +10,11 @@ public final class Track {
     public final boolean favorite;
     final long cloudId;
     final String artworkUrl;
+    final boolean midi;
 
     Track(long id, Uri uri, String title, String artist, String album,
-          long duration, boolean favorite, long lastPlayed) {
+          long duration, boolean favorite, long lastPlayed, boolean midi) {
+        this.midi = midi;
         this.id = id;
         this.uri = uri;
         this.title = title;
@@ -27,6 +29,7 @@ public final class Track {
 
     // Keep online IDs separate from SQLite row IDs and never store playback URLs here.
     Track(long cloudId, String title, String artist, String album, long duration, String artworkUrl) {
+        this.midi = false;
         this.id = 1_000_000_000_000L + cloudId;
         this.cloudId = cloudId;
         this.title = title;

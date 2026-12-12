@@ -28,7 +28,7 @@ public final class MusicLibrary extends SQLiteOpenHelper {
     private final ContentResolver resolver;
 
     public MusicLibrary(Context context) {
-        super(context.getApplicationContext(), "relaxer.db", null, 1);
+        super(context.getApplicationContext(), "relaxer.db", null, 2);
         this.context = context.getApplicationContext();
         this.resolver = this.context.getContentResolver();
     }
@@ -38,20 +38,20 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE tracks (id INTEGER PRIMARY KEY AUTOINCREMENT,"
                 + "uri TEXT NOT NULL UNIQUE, title TEXT NOT NULL, artist TEXT NOT NULL,"
                 + "album TEXT NOT NULL, duration INTEGER NOT NULL, favorite INTEGER NOT NULL DEFAULT 0,"
-                + "last_played INTEGER NOT NULL DEFAULT 0, lyrics BLOB)");
+                + "last_played INTEGER NOT NULL DEFAULT 0, lyrics BLOB, midi INTEGER NOT NULL DEFAULT 0)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
-        throw new IllegalStateException("Unsupported library upgrade " + from + " to " + to);
+        if (from < 2) db.execSQL("ALTER TABLE tracks ADD COLUMN midi INTEGER NOT NULL DEFAULT 0");
     }
 
     public List<Track> all() {
         List<Track> tracks = new ArrayList<>();
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT id,uri,title,artist,album,duration,favorite,last_played FROM tracks ORDER BY id", null)) {
+                "SELECT id,uri,title,artist,album,duration,favorite,last_played,midi FROM tracks ORDER BY id", null)) {
             while (c.moveToNext()) {
                 tracks.add(new Track(c.getLong(0), Uri.parse(c.getString(1)), c.getString(2),
-                        c.getString(3), c.getString(4), c.getLong(5), c.getInt(6) != 0, c.getLong(7)));
+                        c.getString(3), c.getString(4), c.getLong(5), c.getInt(6) != 0, c.getLong(7), c.getInt(8) != 0));
             }
         }
         return tracks;
@@ -84,6 +84,15 @@ public final class MusicLibrary extends SQLiteOpenHelper {
     }
 
     private ContentValues metadata(Uri uri) {
+        if (isMidi(uri)) {
+            ContentValues values = new ContentValues();
+            values.put("title",displayName(uri));
+            values.put("artist","MIDI");
+            values.put("album","MIDI");
+            values.put("duration",0);
+            values.put("midi",1);
+            return values;
+        }
         MediaMetadataRetriever reader = new MediaMetadataRetriever();
         try {
             reader.setDataSource(context, uri);
@@ -107,6 +116,18 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         } finally {
             releaseReader(reader);
         }
+    }
+
+    private boolean isMidi(Uri uri) {
+        try (java.io.InputStream in = resolver.openInputStream(uri)) {
+            if (in == null) return false;
+            java.io.DataInputStream data = new java.io.DataInputStream(in);
+            return data.readInt()==0x4d546864 && data.readInt()==6 && data.readUnsignedShort()<=1
+                    && data.readUnsignedShort()>0 && data.readUnsignedShort()!=0;
+        } catch (IOException ignored) { return false; }
+    }
+    void updateDuration(long id,int duration) {
+        getWritableDatabase().execSQL("UPDATE tracks SET duration=? WHERE id=? AND midi=1",new Object[]{duration,id});
     }
 
     private static String tag(MediaMetadataRetriever reader, int key) {
@@ -149,12 +170,14 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         }
     }
 
-    public void favorite(long id, boolean value) {
-        getWritableDatabase().execSQL("UPDATE tracks SET favorite=? WHERE id=?", new Object[]{value ? 1 : 0, id});
+    public void toggleFavorite(long id) {
+        getWritableDatabase().execSQL("UPDATE tracks SET favorite=1-favorite WHERE id=?", new Object[]{id});
     }
 
-    public void played(long id) {
-        getWritableDatabase().execSQL("UPDATE tracks SET last_played=? WHERE id=?", new Object[]{System.currentTimeMillis(), id});
+    public long played(long id) {
+        long when=System.currentTimeMillis();
+        getWritableDatabase().execSQL("UPDATE tracks SET last_played=? WHERE id=?", new Object[]{when, id});
+        return when;
     }
 
     public void setLyrics(long id, byte[] data) {

@@ -7,4 +7,8 @@
         <item name="android:navigationBarColor">#15151B</item>
         <item name="android:windowNoTitle">true</item>
     </style>
+    <style name="RelaxerSheetMotion">
+        <item name="android:windowEnterAnimation">@anim/sheet_enter</item>
+        <item name="android:windowExitAnimation">@anim/sheet_exit</item>
+    </style>
 </resources>
