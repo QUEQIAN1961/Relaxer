@@ -160,11 +160,13 @@ final class PlatformPanel {
         a.add(body,detail,wide?0:FILL,WRAP,wide?1:0);
         TextView status=a.label("正在获取登录二维码…",15,INK,true);
         status.setSingleLine(false);status.setGravity(Gravity.CENTER);a.add(detail,status,FILL,58,0);
-        TextView note=a.label("登录信息仅加密保存在本机",13,MUTED,false);note.setGravity(Gravity.CENTER);
-        a.add(detail,note,FILL,26,0);
+        TextView note=a.label("同一台手机可截图后从扫一扫的相册识别\n请勿分享登录二维码",13,MUTED,false);
+        note.setGravity(Gravity.CENTER);note.setSingleLine(false);
+        a.add(detail,note,FILL,WRAP,0);
         TextView retry=a.label("刷新二维码",15,RED,true);retry.setGravity(Gravity.CENTER);a.buttonBg(retry,0xff402938,22);
         a.add(detail,retry,130,44,0);a.margin(retry,0,10,0,0);
-        Dialog dialog=a.secureSheet();
+        // Allow a single phone to use the provider's album scanner. Never save an image automatically.
+        Dialog dialog=a.presentSheet();
         Future<?> task=workers.submit(()->{
             try{
                 ScanLogin scan=new ScanLogin(p);

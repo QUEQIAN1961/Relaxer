@@ -2,7 +2,10 @@ package io.github.queqian1961.relaxer;
 
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.*;
 import android.text.InputFilter;
@@ -20,6 +23,7 @@ final class DiscoverView extends LinearLayout {
     private static final int FILL=-1, WRAP=-2;
     private static final String[] QQ_NAMES={"新歌榜","热歌榜","流行指数"};
     private static final String[] NAMES={"新歌速递","热歌榜","飙升榜"};
+    private final StateListDrawable[] tabFills=new StateListDrawable[NAMES.length];
     private final MainActivity a;
     private final ExecutorService requests=Executors.newFixedThreadPool(3);
     private final ExecutorService images=Executors.newFixedThreadPool(4);
@@ -36,7 +40,8 @@ final class DiscoverView extends LinearLayout {
     };
     private final Map<String,Set<ImageView>> waiting=new HashMap<>();
     private final Handler main=new Handler(Looper.getMainLooper());
-    private final LinearLayout header, search, cards, featured, tabs, sectionBar;
+    private final LinearLayout header, search, top, cards, featured, tabs, sectionBar;
+    private final ProgressBar chartProgress;
     private final TextView caption, status, section;
     private final ImageButton back, clear, menu, saveList, playList;
     private final EditText input;
@@ -46,7 +51,7 @@ final class DiscoverView extends LinearLayout {
     private List<Track> songs=Collections.emptyList();
     private PlayerService player;
     private int revision, featuredRevision, selection, feed;
-    private boolean started, closed, failed, active, searching;
+    private boolean started, closed, failed, active, searching, changingChart;
     private long previousCollection;
     private String previousName="";
     private long collection, highlighted, loading;
@@ -124,7 +129,7 @@ final class DiscoverView extends LinearLayout {
         list=new ListView(a);
         list.setDivider(null);
         list.setVerticalScrollBarEnabled(false);
-        LinearLayout top=a.column();
+        top=a.column();
         featured=a.column();
         TextView title=a.label("推荐歌单",19,INK,true);
         a.add(featured,title,FILL,shortPage?28:wide?36:48,0);
@@ -148,15 +153,27 @@ final class DiscoverView extends LinearLayout {
             final int key=i;
             TextView tab=a.label(NAMES[i],16,MUTED,true);
             tab.setGravity(Gravity.CENTER);
+            StateListDrawable fill=new StateListDrawable();
+            tabFills[i]=fill;
+            fill.addState(new int[]{android.R.attr.state_selected},a.rounded(0xff39232f,14));
+            fill.addState(new int[0],a.rounded(0,14));
+            tab.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30ffffff),fill,a.rounded(0xffffffff,14)));
             tab.setOnClickListener(v->{
                 if(feed==key && !failed)return;
-                slide=Integer.compare(key,feed)*16;
-                feed=key;reload(failed);a.bounce(tab);
+                feed=key;
+                reload(false,true);
             });
             a.add(tabs,tab,0,46,1);
         }
         a.add(top,tabs,FILL,46,0);
-        a.margin(tabs,16,shortPage?4:10,16,8);
+        a.margin(tabs,16,shortPage?4:10,16,0);
+        // The loader occupies the existing gap. Showing it must never move the header or rows.
+        chartProgress=new ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal);
+        chartProgress.setIndeterminate(true);
+        chartProgress.setIndeterminateTintList(ColorStateList.valueOf(RED));
+        chartProgress.setContentDescription("正在切换榜单");
+        chartProgress.setVisibility(INVISIBLE);
+        a.add(top,chartProgress,FILL,2,0);a.margin(chartProgress,18,3,18,3);
         sectionBar=a.row();
         section=a.label("",17,INK,true);
         section.setSingleLine(false);section.setMaxLines(2);
@@ -172,7 +189,7 @@ final class DiscoverView extends LinearLayout {
         a.add(top,sectionBar,FILL,56,0);a.margin(sectionBar,18,0,6,0);
         status=a.label("",14,MUTED,false);
         status.setGravity(Gravity.CENTER);
-        status.setOnClickListener(v->{if(failed)reload(true);});
+        status.setOnClickListener(v->{if(failed)reload(true,collection==0 && query.isEmpty());});
         a.add(top,status,FILL,64,0);
         // Keyboard submission leaves ListView in non-touch mode. If row 0 is disabled
         // Android advances to row 1 and scrolls the entire catalog header off screen.
@@ -181,7 +198,7 @@ final class DiscoverView extends LinearLayout {
         list.setAdapter(adapter);
         list.setOnItemClickListener((p,v,i,id)->{
             int index=i-list.getHeaderViewsCount();
-            if(index>=0 && index<songs.size()) play(songs.get(index));
+            if(!changingChart && index>=0 && index<songs.size()) play(songs.get(index));
         });
         a.add(this,list,FILL,0,1);
         featured.setVisibility(GONE);
@@ -291,19 +308,37 @@ final class DiscoverView extends LinearLayout {
         if(pageKey!=null && !songs.isEmpty() && list.getChildCount()>0)
             anchors.put(pageKey,new int[]{list.getFirstVisiblePosition(),list.getChildAt(0).getTop()});
     }
-    private void displayResults(List<Track> result,int direction){
+    private void setChartLoading(boolean loading){
+        changingChart=loading;
+        chartProgress.setVisibility(tabs.getVisibility()==GONE?GONE:loading?VISIBLE:INVISIBLE);
+        for(int i=0;i<list.getChildCount();i++){
+            View row=list.getChildAt(i);
+            if(row instanceof SongRow)((SongRow)row).setPending(loading);
+        }
+    }
+    private void displayResults(List<Track> result,int direction,boolean sameHeader){
+        // The recommendation rail and chart selector are a single ListView header.
+        // On tab changes keep its current offset, even if the destination was scrolled elsewhere.
+        int offset=sameHeader && list.getChildAt(0)==top?top.getTop():0;
+        setChartLoading(false);
+        top.setMinimumHeight(sameHeader && result.isEmpty() && offset<0?list.getHeight()-offset:0);
         songs=result;
         playList.setEnabled(!result.isEmpty());
         playList.setAlpha(result.isEmpty()?.45f:1);
         if(!query.isEmpty())section.setText("搜索结果  ·  "+result.size()+"首");
-        status.setText("没有找到歌曲，试试其他关键词");
+        status.setText(query.isEmpty()?"暂无歌曲":"没有找到歌曲，试试其他关键词");
         status.setVisibility(songs.isEmpty()?VISIBLE:GONE);
         adapter.notifyDataSetChanged();
+        if(sameHeader){
+            list.setSelectionFromTop(0,offset);
+            return;
+        }
         int[] anchor=anchors.get(pageKey);
         list.setSelectionFromTop(anchor==null?0:Math.min(anchor[0],songs.size()),anchor==null?0:anchor[1]);
-        if(active)a.enter(list,direction,direction==0?8:0);
+        if(active && direction!=0)a.enter(list,direction,0);
     }
-    private void reload(boolean refresh){
+    private void reload(boolean refresh){reload(refresh,false);}
+    private void reload(boolean refresh,boolean sameHeader){
         a.dismissKeyboard();
         cancelSelection();
         remember();
@@ -313,6 +348,12 @@ final class DiscoverView extends LinearLayout {
         int direction=slide;slide=0;
         int generation=++revision;
         boolean landing=collection==0 && query.isEmpty();
+        if(sameHeader){
+            list.animate().cancel();
+            list.setAlpha(1);list.setTranslationX(0);list.setTranslationY(0);
+        }else{
+            top.setMinimumHeight(0);
+        }
         back.setVisibility(landing?GONE:VISIBLE);
         menu.setVisibility(landing?VISIBLE:GONE);
         caption.setText(landing?"发现音乐":collection>0?"歌单":"在线搜索");
@@ -325,21 +366,26 @@ final class DiscoverView extends LinearLayout {
         tabs.setVisibility(landing?VISIBLE:GONE);
         for(int i=0;i<tabs.getChildCount();i++){
             TextView t=(TextView)tabs.getChildAt(i);
-            t.setText((a.platform()==MusicPlatform.QQ?QQ_NAMES:NAMES)[i]);
+            if(!sameHeader)t.setText((a.platform()==MusicPlatform.QQ?QQ_NAMES:NAMES)[i]);
             t.setTextColor(i==feed?RED:MUTED);
+            int duration=sameHeader && a.motion()?130:0;
+            tabFills[i].setEnterFadeDuration(duration);tabFills[i].setExitFadeDuration(duration);
             t.setSelected(i==feed);
-            a.buttonBg(t,i==feed?0xff39232f:0,14);
         }
         featured.setVisibility(landing && cards.getChildCount()>0?VISIBLE:GONE);
-        if(landing && (refresh || cards.getChildCount()==0 && (playlistRequest==null || playlistRequest.isDone()))) loadPlaylists();
+        if(!sameHeader && landing && (refresh || cards.getChildCount()==0 && (playlistRequest==null || playlistRequest.isDone()))) loadPlaylists();
         failed=false;
         List<Track> cached=pages.get(pageKey);
-        if(cached!=null){displayResults(cached,direction);return;}
-        songs=Collections.emptyList();
-        adapter.notifyDataSetChanged();
-        list.setSelection(0);
-        status.setText("正在加载音乐…");
-        status.setVisibility(VISIBLE);
+        if(cached!=null){displayResults(cached,direction,sameHeader);return;}
+        // Do not collapse a partially scrolled list to one header while waiting for the network.
+        setChartLoading(sameHeader);
+        if(!sameHeader || songs.isEmpty()){
+            songs=Collections.emptyList();
+            adapter.notifyDataSetChanged();
+            if(!sameHeader)list.setSelection(0);
+            status.setText("正在加载音乐…");
+            status.setVisibility(VISIBLE);
+        }
         final String text=query;
         final long id=collection;
         final int chart=feed;
@@ -350,12 +396,13 @@ final class DiscoverView extends LinearLayout {
                 main.post(()->{
                     if(closed || generation!=revision)return;
                     if(!result.isEmpty())pages.put(pageKey,result);
-                    displayResults(result,direction);
+                    displayResults(result,direction,sameHeader);
                 });
             } catch(Exception error){
                 main.post(()->{
                     if(closed || generation!=revision)return;
                     failed=true;
+                    if(sameHeader)displayResults(Collections.emptyList(),0,true);
                     status.setText("暂时无法获取歌曲，点此重试");
                 });
             }
@@ -523,7 +570,12 @@ final class DiscoverView extends LinearLayout {
             external.setFocusable(false);
             a.add(this,external,48,48,0);
         }
+        void setPending(boolean pending){
+            external.setEnabled(!pending);
+            setAlpha(pending?.6f:1f);
+        }
         void bind(Track song){
+            setPending(changingChart);
             artwork(art,song.artworkUrl,song.title);
             name.setText(song.title);
             name.setTextColor(song.id==highlighted?RED:INK);

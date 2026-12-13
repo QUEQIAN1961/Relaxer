@@ -12,11 +12,20 @@ import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Local SAF document references. All calls, including cover extraction, run off the UI thread. */
 public final class MusicLibrary extends SQLiteOpenHelper {
@@ -115,30 +124,104 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         return tracks;
     }
 
-    public long add(Uri uri) {
-        if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()))
-            throw new IllegalArgumentException("请选择可持续访问的音频文档");
-        synchronized (GRANTS) {
-            SQLiteDatabase db = getWritableDatabase();
-            String key = uri.toString();
-            try (Cursor c = db.rawQuery("SELECT id FROM tracks WHERE uri=?", new String[]{key})) {
-                if (c.moveToFirst()) {
-                    // Re-selecting a document can renew a revoked grant without losing favorites.
-                    resolver.takePersistableUriPermission(uri, READ);
-                    return c.getLong(0);
+    private static final Pattern AUDIO_NAME=Pattern.compile(
+            ".+\\.(mp3|flac|m4a|m4b|aac|ogg|oga|opus|wav|wma|amr|aiff?|alac|ape|mid|midi|mka|ac3|dts|dsf|dff)$",
+            Pattern.CASE_INSENSITIVE);
+    private static final String[] CHILDREN={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_MIME_TYPE,
+            Document.COLUMN_DISPLAY_NAME};
+
+    private static final class ImportResult {
+        int added,duplicates,failed;
+        String summary(){
+            if(added+duplicates+failed==0)return "所选文件夹中没有找到音频";
+            if(added+duplicates==0)return "无法读取音乐，请检查文件格式和访问权限";
+            return "新增 "+added+" 首"+(duplicates>0?" · 已在曲库 "+duplicates+" 首":"")
+                    +(failed>0?" · "+failed+" 项无法读取":"");
+        }
+    }
+    // Document IDs are stable within one provider. A tree URI and a single-file URI
+    // can name the same document even though their grant scopes differ.
+    private static Uri identity(Uri uri){
+        if(!DocumentsContract.isTreeUri(uri))return uri;
+        return DocumentsContract.buildDocumentUri(uri.getAuthority(),DocumentsContract.getDocumentId(uri));
+    }
+    private static Uri grant(Uri uri){
+        if(!DocumentsContract.isTreeUri(uri))return uri;
+        return DocumentsContract.buildTreeDocumentUri(uri.getAuthority(),DocumentsContract.getTreeDocumentId(uri));
+    }
+    private List<Uri> scan(Uri tree,ImportResult result){
+        ArrayList<Uri> files=new ArrayList<>();
+        ArrayDeque<String> folders=new ArrayDeque<>();
+        Set<String> visited=new HashSet<>();
+        String root=DocumentsContract.getTreeDocumentId(tree);
+        folders.add(root);visited.add(root);
+        while(!folders.isEmpty()){
+            Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,folders.removeFirst());
+            try(Cursor c=resolver.query(children,CHILDREN,null,null,null)){
+                if(c==null){result.failed++;continue;}
+                while(c.moveToNext()){
+                    String id=c.getString(0),type=c.getString(1),name=c.getString(2);
+                    if(id==null || !visited.add(id))continue;
+                    if(Document.MIME_TYPE_DIR.equals(type))folders.addLast(id);
+                    else if((type!=null && type.toLowerCase(Locale.ROOT).startsWith("audio/"))
+                            || (name!=null && AUDIO_NAME.matcher(name).matches()))
+                        files.add(DocumentsContract.buildDocumentUriUsingTree(tree,id));
                 }
+            }catch(RuntimeException inaccessible){result.failed++;}
+        }
+        return files;
+    }
+    String importMusic(List<Uri> selected,Uri tree){
+        ImportResult result=new ImportResult();
+        synchronized(GRANTS){
+            SQLiteDatabase db=getWritableDatabase();
+            if(tree!=null){
+                if(!ContentResolver.SCHEME_CONTENT.equals(tree.getScheme()) || !DocumentsContract.isTreeUri(tree))
+                    return "请选择可访问的文件夹";
+                try{resolver.takePersistableUriPermission(tree,READ);}
+                catch(SecurityException denied){return "未获得文件夹读取权限，请重新选择";}
             }
-            // Read with the picker's temporary grant before requesting long-term access.
-            ContentValues track = metadata(uri);
-            track.put("uri", key);
-            resolver.takePersistableUriPermission(uri, READ);
-            try {
-                return db.insertOrThrow("tracks", null, track);
-            } catch (RuntimeException failure) {
-                releaseRead(uri);
-                throw failure;
+            try{
+                List<Uri> files=tree==null?selected:scan(tree,result);
+                Map<Uri,Uri> known=new HashMap<>();
+                try(Cursor c=db.rawQuery("SELECT uri FROM tracks",null)){
+                    while(c.moveToNext()){
+                        Uri uri=Uri.parse(c.getString(0));
+                        known.put(identity(uri),uri);
+                    }
+                }
+                Set<Uri> readable=new HashSet<>();
+                for(android.content.UriPermission p:resolver.getPersistedUriPermissions())
+                    if(p.isReadPermission())readable.add(p.getUri());
+                for(Uri uri:files){
+                    try{
+                        if(!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())){result.failed++;continue;}
+                        Uri key=identity(uri),prior=known.get(key);
+                        if(prior!=null){
+                            // Re-link a revoked document without losing likes, playlists, history or lyrics.
+                            if(!readable.contains(grant(prior))){
+                                if(tree==null)resolver.takePersistableUriPermission(uri,READ);
+                                db.execSQL("UPDATE tracks SET uri=? WHERE uri=?",new Object[]{uri.toString(),prior.toString()});
+                                known.put(key,uri);readable.add(grant(uri));
+                            }
+                            result.duplicates++;continue;
+                        }
+                        ContentValues track=metadata(uri);
+                        track.put("uri",uri.toString());
+                        if(tree==null)resolver.takePersistableUriPermission(uri,READ);
+                        try{db.insertOrThrow("tracks",null,track);}
+                        catch(RuntimeException failure){
+                            if(tree==null)releaseRead(uri);
+                            throw failure;
+                        }
+                        known.put(key,uri);readable.add(grant(uri));result.added++;
+                    }catch(RuntimeException unreadable){result.failed++;}
+                }
+            }finally{
+                if(tree!=null)releaseUnusedTree(db,tree);
             }
         }
+        return result.summary();
     }
 
     private ContentValues metadata(Uri uri) {
@@ -214,6 +297,13 @@ public final class MusicLibrary extends SQLiteOpenHelper {
             // The provider or user already revoked this grant.
         }
     }
+    private void releaseUnusedTree(SQLiteDatabase db,Uri tree){
+        // All descendants share the one persisted read grant returned by the picker.
+        try(Cursor c=db.rawQuery("SELECT 1 FROM tracks WHERE instr(uri,?)=1 LIMIT 1",
+                new String[]{tree.toString()+"/document/"})){
+            if(!c.moveToFirst())releaseRead(tree);
+        }
+    }
 
     public void remove(long id) {
         synchronized (GRANTS) {
@@ -224,7 +314,10 @@ public final class MusicLibrary extends SQLiteOpenHelper {
                 if (!c.moveToFirst()) return;
                 uri = Uri.parse(c.getString(0));
             }
-            if (db.delete("tracks", "id=?", args) == 1) releaseRead(uri);
+            if(db.delete("tracks","id=?",args)==1){
+                if(DocumentsContract.isTreeUri(uri))releaseUnusedTree(db,grant(uri));
+                else releaseRead(uri);
+            }
         }
     }
 

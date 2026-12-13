@@ -249,18 +249,12 @@ public final class PlayerService extends Service {
             });
         });
     }
-    void add(List<Uri> uris) {
+    void add(List<Uri> uris,Uri folder) {
         background(() -> {
-            int count = 0;
-            for (Uri uri : uris) {
-                try { db.add(uri); ++count; }
-                catch (RuntimeException ignored) { /* Continue the multi-selection. */ }
-            }
-            final int ok = count;
+            String result=db.importMusic(uris,folder);
             main.post(() -> {
                 if (destroyed) return;
-                refresh(() -> message(ok == uris.size() ? "已读取 " + ok + " 首，重复歌曲自动合并"
-                        : "已读取 " + ok + " 首，" + (uris.size() - ok) + " 首格式或文件授权不可用"));
+                refresh(() -> message(result));
             });
         });
     }

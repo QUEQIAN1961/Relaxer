@@ -18,7 +18,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
-    private static final int MUSIC = 10, LRC = 11, BANK = 12, MIDI = 13, FILL = -1, WRAP = -2;
+    private static final int MUSIC = 10, LRC = 11, BANK = 12, MIDI = 13, FOLDER = 14, FILL = -1, WRAP = -2;
     static final int BG = 0xff101015, BAR = 0xff15151b, SOFT = 0xff25252f;
     static final int INK = 0xfffaf9fc, MUTED = 0xffaaa9b9, RED = 0xffff6685;
     private static final int HOME = 0, DISCOVER = 1, LIBRARY = 2, PLAYLISTS = 3, SEARCH = 5;
@@ -34,6 +34,7 @@ public final class MainActivity extends Activity {
     private final Set<Long> inFlight = new HashSet<>(), noThumbnail = new HashSet<>();
     private final List<Track> rows = new ArrayList<>();
     private final List<Uri> selected = new ArrayList<>();
+    private Uri selectedFolder;
     private final List<String> groupNames = new ArrayList<>();
     private final Map<String,List<Track>> groups = new LinkedHashMap<>();
     private final TrackAdapter adapter = new TrackAdapter();
@@ -478,7 +479,15 @@ public final class MainActivity extends Activity {
     }
     void keepLyricsAwake(){details.setKeepScreenOn(expanded && showLyrics && preferences.getBoolean("awake",false));}
     void importMidi(){pick(MIDI);}
-    void importMusic(){pick(MUSIC);}
+    void importMusic(){
+        LinearLayout panel=sheetContent("导入本地音乐");
+        option(panel,R.drawable.note,"选择歌曲（长按可多选）",()->pick(MUSIC));
+        option(panel,R.drawable.folder,"导入文件夹（含子文件夹）",()->pick(FOLDER));
+        TextView note=label("只读取所选内容，移出曲库会保留原文件。",13,MUTED,false);
+        note.setSingleLine(false);
+        add(panel,note,FILL,WRAP,0);margin(note,22,6,22,8);
+        presentSheet();
+    }
     private void importSoundFont(Uri selected){
         notice("正在校验音色库…");
         art.execute(()->{
@@ -777,7 +786,7 @@ public final class MainActivity extends Activity {
             margin(categories,0,0,8,0);
         }
         importButton = icon(R.drawable.add,"导入音乐",v -> {
-            if(page==PLAYLISTS)playlists.headerAction();else pick(MUSIC);
+            if(page==PLAYLISTS)playlists.headerAction();else importMusic();
         });
         pad(importButton,9,9);
         homePlatform=platforms.button();
@@ -855,7 +864,7 @@ public final class MainActivity extends Activity {
         TextView action = label("导入音乐",15,Color.WHITE,true);
         action.setGravity(Gravity.CENTER);
         buttonBg(action,0xffcf395b,24);
-        action.setOnClickListener(v -> pick(MUSIC));
+        action.setOnClickListener(v -> importMusic());
         addFirst = action;
         add(empty,action,152,48,0);
         margin(action,0,20,0,0);
@@ -1169,10 +1178,6 @@ public final class MainActivity extends Activity {
         return content;
     }
     void dismissSheet(){if(sheet!=null)sheet.dismiss();}
-    Dialog secureSheet(){
-        sheet.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        return presentSheet();
-    }
     Dialog presentEditor(LinearLayout content){
         Dialog dialog=sheet;
         Window window=dialog.getWindow();
@@ -1487,9 +1492,11 @@ public final class MainActivity extends Activity {
     private void render() {
         if(service==null || !service.ready()) return;
         if(menu.showing())menu.refresh();
-        if(!selected.isEmpty()) {
-            service.add(new ArrayList<>(selected));
-            selected.clear();
+        if(!selected.isEmpty() || selectedFolder!=null) {
+            if(selectedFolder!=null || selected.size()>1)
+                notice(selectedFolder!=null?"正在扫描文件夹和子文件夹…":"正在导入 "+selected.size()+" 首歌曲…");
+            service.add(new ArrayList<>(selected),selectedFolder);
+            selected.clear();selectedFolder=null;
         }
         if(lyricUri!=null){service.importLyrics(lyricTrack,lyricUri);lyricUri=null;}
         Track t=service.current();
@@ -1583,8 +1590,11 @@ public final class MainActivity extends Activity {
         }
     }
     private void pick(int request) {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType(request == MUSIC ? "audio/*" : "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent i = new Intent(request==FOLDER?Intent.ACTION_OPEN_DOCUMENT_TREE:Intent.ACTION_OPEN_DOCUMENT)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if(request==FOLDER){
+            i.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        }else i.addCategory(Intent.CATEGORY_OPENABLE).setType(request==MUSIC?"audio/*":"*/*");
         if (request == MUSIC || request == MIDI) {
             i.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
@@ -1599,10 +1609,16 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (result != RESULT_OK || data == null) return;
         if(request==BANK){if(data.getData()!=null)importSoundFont(data.getData());return;}
-        if (request == MUSIC || request==MIDI) {
-            if (data.getClipData() != null) {
+        if (request == MUSIC || request==MIDI || request==FOLDER) {
+            if(request==FOLDER){
+                selectedFolder=data.getData();
+                if(selectedFolder==null)return;
+            }else if (data.getClipData() != null) {
                 ClipData clip = data.getClipData();
-                for (int i = 0; i < clip.getItemCount(); ++i) selected.add(clip.getItemAt(i).getUri());
+                for (int i = 0; i < clip.getItemCount(); ++i){
+                    Uri uri=clip.getItemAt(i).getUri();
+                    if(uri!=null)selected.add(uri);
+                }
             } else if (data.getData() != null) selected.add(data.getData());
             search.setText("");
             navigate(LIBRARY, TRACKS);
