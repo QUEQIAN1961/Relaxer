@@ -29,7 +29,10 @@ public final class MainActivity extends Activity {
     private static final String[] DESTINATIONS = {"首页", "发现", "我的"};
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService art = Executors.newSingleThreadExecutor();
-    private final LruCache<Long, Bitmap> thumbnails = new LruCache<>(60);
+    private final LruCache<Long, Bitmap> thumbnails = new LruCache<Long, Bitmap>(6*1024*1024) {
+        @Override protected int sizeOf(Long id, Bitmap image){return image.getAllocationByteCount();}
+    };
+    private int thumbnailGeneration;
     private final Set<Long> inFlight = new HashSet<>(), noThumbnail = new HashSet<>();
     private final List<Track> rows = new ArrayList<>();
     private final List<Uri> selected = new ArrayList<>();
@@ -679,16 +682,25 @@ public final class MainActivity extends Activity {
         if (bitmap != null) v.setImageBitmap(bitmap);
         else v.setImageDrawable(new MusicArtwork(MusicArtwork.COVER, t.title.hashCode()));
     }
+    int coverCacheBytes(){return thumbnails.size()+(discover==null?0:discover.coverCacheBytes());}
+    void clearCoverCache(){
+        thumbnailGeneration++;
+        thumbnails.evictAll();
+        inFlight.clear();
+        noThumbnail.clear();
+        if(discover!=null)discover.clearCoverCache();
+    }
     void thumbnail(ImageView v, Track t) {
         if (t.cloudId > 0) { discover.artwork(v, t.artworkUrl, t.title); return; }
         Bitmap cached = thumbnails.get(t.id);
         artwork(v, t, cached);
         if(t.midi)return;
         if (cached != null || noThumbnail.contains(t.id) || art.isShutdown() || !inFlight.add(t.id)) return;
+        final int generation=thumbnailGeneration;
         art.execute(() -> {
             Bitmap b = MusicLibrary.cover(getApplicationContext(), t.uri, 180);
             handler.post(() -> {
-                if (isDestroyed()) return;
+                if (isDestroyed() || generation!=thumbnailGeneration) return;
                 inFlight.remove(t.id);
                 if (b == null) { noThumbnail.add(t.id); return; }
                 thumbnails.put(t.id, b);

@@ -1,6 +1,6 @@
 # Runs against the independently signed preview only on the RelaxerTest emulator.
 param([string]$JavaHome = 'C:\Software\Java17',
-      [switch]$Restart, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
+      [switch]$Restart, [switch]$UiPolish, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
 $ErrorActionPreference = 'Stop'
 $sdk = Join-Path $Workspace 'tooling\sdk'
 $platform = "$sdk\platforms\android-35\android.jar"
@@ -45,6 +45,12 @@ try {
     $report = OnTest shell am instrument -w "$probe/$probe.PlaybackProbe"
     $report
     if (!($report -match 'result=PASS actual PlayerService')) {throw 'Playback integration probe failed.'}
+    if($UiPolish){
+        OnTest shell am force-stop io.github.queqian1961.relaxer
+        $report = OnTest shell am instrument -w -e phase uiPolish "$probe/$probe.PlaybackProbe"
+        $report
+        if(!($report -match 'result=PASS actual PlayerService uiPolish')){throw 'Lyrics/cache integration probe failed.'}
+    }
     if($Restart){
         try {
             foreach($phase in 'mixWrite','mixRestore'){

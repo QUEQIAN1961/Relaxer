@@ -21,7 +21,7 @@ final class SettingsView extends LinearLayout {
     private final LinearLayout header, content;
     private final ScrollView scroll;
     private int page, homeY;
-    private TextView timer, eqSummary, engine, bankSummary;
+    private TextView timer, eqSummary, engine, bankSummary, cacheSummary;
     private Curve curve;
     private final SeekBar[] bands=new SeekBar[10];
     private final List<TextView> presets=new ArrayList<>();
@@ -67,6 +67,10 @@ final class SettingsView extends LinearLayout {
         if(engine!=null)setText(engine,!prefs.getBoolean("eq",false)?"已关闭":p==null?"播放时生效":p.toneStatus());
         if(bankSummary!=null)setText(bankSummary,bank());
         if(eqSummary!=null)setText(eqSummary,prefs.getBoolean("eq",false)?presetName():"已关闭");
+        if(cacheSummary!=null){
+            int bytes=a.coverCacheBytes();
+            setText(cacheSummary,bytes==0?"空":android.text.format.Formatter.formatShortFileSize(a,bytes));
+        }
     }
     private static void setText(TextView v,String text){if(!text.contentEquals(v.getText()))v.setText(text);}
     String bank(){return prefs.getBoolean("custom",false)?prefs.getString("bankName","自定义音色库"):"GeneralUser GS";}
@@ -78,7 +82,7 @@ final class SettingsView extends LinearLayout {
     private void show(int target,int direction){
         page=target;
         header.removeAllViews();content.removeAllViews();presets.clear();
-        eqSummary=bankSummary=engine=timer=null;
+        eqSummary=bankSummary=engine=timer=cacheSummary=null;
         View back=a.icon(R.drawable.back,"返回",v->a.onBackPressed());
         a.add(header,back,48,48,0);a.margin(back,-14,0,0,0);
         a.add(header,a.label(TITLES[page],page==ROOT?26:23,INK,true),0,FILL,1);
@@ -212,6 +216,15 @@ final class SettingsView extends LinearLayout {
         toggle(app,R.drawable.spark,0xffffb76d,"界面动效","motion",true,()->{});
         toggle(app,R.drawable.discover,RED,"首页在线推荐","recommend",true,a::refreshHome);
         toggle(app,R.drawable.lyrics,0xff72d6c0,"歌词常亮","awake",false,a::keepLyricsAwake);
+        heading("缓存");
+        cacheSummary=item(panel(),R.drawable.reset,0xff8eddd0,"封面缓存","",()->{
+            a.confirm("清除封面缓存？","仅清除可重新加载的封面缩略图，不会删除音乐、歌单、下载或登录状态。",
+                    "清除缓存",()->{
+                        a.clearCoverCache();
+                        tick();
+                        if(a.player()!=null)a.player().message("封面缓存已清除");
+                    });
+        });
         heading("更多");
         item(panel(),R.drawable.info,0xffa2aaff,"关于 Relaxer","0.2.7 · 安卓预览",()->open(ABOUT));
     }

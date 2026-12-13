@@ -13,6 +13,7 @@ public final class PlaybackProbe extends Instrumentation {
     private Object service;
     private ClassLoader loader;
     private Context context;
+    private android.app.Activity activity;
     private final CountDownLatch blockStreams = new CountDownLatch(1);
     private ServiceConnection conn;
 
@@ -24,6 +25,7 @@ public final class PlaybackProbe extends Instrumentation {
             if ("mixWrite".equals(phase)) mixWrite();
             else if ("mixRestore".equals(phase)) mixRestore();
             else if ("mixCleanup".equals(phase)) mixCleanup();
+            else if ("uiPolish".equals(phase)) uiPolish();
             else exercise();
             result.putString("result", "PASS actual PlayerService " + (phase.isEmpty()
                     ? "local completion, mixed auto skip, stale callback rejection, manual failure and one refresh" : phase));
@@ -45,7 +47,7 @@ public final class PlaybackProbe extends Instrumentation {
         String pkg = context.getPackageName();
         Intent main = context.getPackageManager().getLaunchIntentForPackage(pkg);
         if (main == null) throw new AssertionError("Launch intent missing");
-        startActivitySync(main);
+        activity=startActivitySync(main);
         CountDownLatch bound = new CountDownLatch(1);
         IBinder[] binder = new IBinder[1];
         conn = new ServiceConnection() {
@@ -108,6 +110,121 @@ public final class PlaybackProbe extends Instrumentation {
         });
     }
 
+    @SuppressWarnings("unchecked")
+    private void uiPolish() throws Exception {
+        bindAndLaunch();
+        String pkg=context.getPackageName();
+        Class<?> tc=loader.loadClass(pkg+".Lyrics");
+        Class<?> lc=loader.loadClass(pkg+".LyricView");
+        String english="A very long line with a steady rhythm that wraps cleanly on narrow displays without becoming a single truncated line";
+        String chinese="这一句歌词由两部分构成，原文和译文应该独立换行，窄屏下也能完整显示，不应该在句子中间省略。";
+        Object lyrics=method(tc,"parse",byte[].class).invoke(null,(Object)("[00:01]One\n[00:02]Two\n[00:03]"+english+"\n[00:07]Four\n[00:09]Five").getBytes("UTF-8"));
+        Object tr=method(tc,"parse",byte[].class).invoke(null,(Object)("[00:03]"+chinese).getBytes("UTF-8"));
+        Object bilingual=method(tc,"translated",tc).invoke(lyrics,tr);
+        android.view.View[] view=new android.view.View[1];
+        android.widget.ListView[] list=new android.widget.ListView[1];
+        int width=ui(()->{
+            Constructor<?> c=lc.getDeclaredConstructor(activity.getClass(),Runnable.class);c.setAccessible(true);
+            view[0]=(android.view.View)c.newInstance(activity,(Runnable)()->{});
+            list[0]=(android.widget.ListView)field(view[0],"list");
+            int w=(Integer)method(activity.getClass(),"dp",int.class).invoke(activity,310);
+            int h=(Integer)method(activity.getClass(),"dp",int.class).invoke(activity,400);
+            activity.addContentView(view[0],new android.widget.FrameLayout.LayoutParams(w,h,android.view.Gravity.CENTER));
+            method(lc,"bind",tc).invoke(view[0],bilingual);
+            method(lc,"position",int.class).invoke(view[0],3300);
+            return w;
+        });
+        try { await(()->{
+            int i=2-list[0].getFirstVisiblePosition();
+            if(i<0 || i>=list[0].getChildCount())return false;
+            android.view.View r=list[0].getChildAt(i);
+            return r.getHeight()>0 && Math.abs((r.getTop()+r.getBottom())/2-list[0].getHeight()/2)<20;
+        },"bilingual row centered by measured height"); }
+        catch(AssertionError e){
+            String details=ui(()->{
+                StringBuilder b=new StringBuilder();
+                b.append(" h=").append(list[0].getHeight()).append(" pad=").append(list[0].getPaddingTop())
+                    .append(" first=").append(list[0].getFirstVisiblePosition()).append(" playing=").append(field(view[0],"playing"));
+                for(int i=0;i<list[0].getChildCount();i++){
+                    android.view.View row=list[0].getChildAt(i);
+                    b.append(" row ").append(i).append(":").append(row.getTop()).append("-").append(row.getBottom());
+                }
+                return b.toString();
+            });
+            throw new AssertionError(e.getMessage()+details);
+        }
+        int baseline=ui(()->{
+            android.widget.BaseAdapter ad=(android.widget.BaseAdapter)field(view[0],"adapter");
+            android.widget.LinearLayout row=(android.widget.LinearLayout)ad.getView(2,null,list[0]);
+            row.measure(android.view.View.MeasureSpec.makeMeasureSpec(width,android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(0,android.view.View.MeasureSpec.UNSPECIFIED));
+            android.widget.TextView first=(android.widget.TextView)row.getChildAt(0),second=(android.widget.TextView)row.getChildAt(1);
+            require(first.getText().toString().equals(english) && second.getText().toString().equals(chinese),"bilingual lines kept intact");
+            require(first.getLineCount()>1 && second.getLineCount()>1 && first.getEllipsize()==null && second.getEllipsize()==null,"both narrow lines wrap without ellipsis");
+            int normal=row.getMeasuredHeight();
+            first.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,first.getTextSize()*1.3f);
+            second.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,second.getTextSize()*1.3f);
+            row.measure(android.view.View.MeasureSpec.makeMeasureSpec(width,android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(0,android.view.View.MeasureSpec.UNSPECIFIED));
+            require(row.getMeasuredHeight()>normal,"larger font grows row rather than clipping");
+            ad.getView(0,row,list[0]);
+            require(second.getVisibility()==android.view.View.GONE,"recycling a monolingual row hides the old translation");
+            return (Integer)method(service.getClass(),"position").invoke(service);
+        });
+        ui(()->{
+            long t=android.os.SystemClock.uptimeMillis();
+            sendTouch(list[0],t,t,android.view.MotionEvent.ACTION_DOWN,280);
+            sendTouch(list[0],t,t+100,android.view.MotionEvent.ACTION_MOVE,228);
+            sendTouch(list[0],t,t+240,android.view.MotionEvent.ACTION_MOVE,140);
+            sendTouch(list[0],t,t+400,android.view.MotionEvent.ACTION_UP,140);
+            return null;
+        });
+        await(()->(Boolean)field(view[0],"browsing"),"scroll opens preview");
+        await(()->!(Boolean)field(view[0],"browsing"),"idle returns to current line");
+        ui(()->{
+            require((Integer)method(service.getClass(),"position").invoke(service)==baseline,"preview does not seek");
+            ((android.view.ViewGroup)view[0].getParent()).removeView(view[0]);
+            android.util.LruCache<Long,android.graphics.Bitmap> local=(android.util.LruCache<Long,android.graphics.Bitmap>)field(activity,"thumbnails");
+            Object discover=field(activity,"discover");
+            android.util.LruCache<String,android.graphics.Bitmap> online=(android.util.LruCache<String,android.graphics.Bitmap>)field(discover,"cache");
+            android.graphics.Bitmap sample=android.graphics.Bitmap.createBitmap(48,48,android.graphics.Bitmap.Config.ARGB_8888);
+            local.put(-919L,sample);
+            online.put("qa sample",sample);
+            require((Integer)method(activity.getClass(),"coverCacheBytes").invoke(activity)>=sample.getByteCount()*2,"counts local and online covers");
+            method(activity.getClass(),"openSettingsPanel",int.class).invoke(activity,0);
+            Object settings=field(activity,"settings");
+            android.widget.TextView cache=(android.widget.TextView)field(settings,"cacheSummary");
+            require(cache!=null && !cache.getText().toString().isEmpty(),"Settings displays cache usage");
+            List<?> before=new ArrayList<>((List<?>)method(service.getClass(),"queueItems").invoke(service));
+            require(((android.view.View)cache.getParent()).performClick(),"cache setting opens confirmation");
+            android.app.Dialog sheet=(android.app.Dialog)field(activity,"sheet");
+            android.view.View cancel=findText(sheet.getWindow().getDecorView(),"取消");
+            require(cancel!=null && cancel.performClick(),"cancelling does not clear");
+            require(local.size()>0 && online.size()>0,"cancel preserved cache");
+            require(((android.view.View)cache.getParent()).performClick(),"reopen cache confirmation");
+            sheet=(android.app.Dialog)field(activity,"sheet");
+            android.view.View clear=findText(sheet.getWindow().getDecorView(),"清除缓存");
+            require(clear!=null && clear.performClick(),"click clear in settings");
+            require(local.size()==0 && online.size()==0 && cache.getText().toString().equals("空"),"targeted clear and Settings updated");
+            require(before.equals(method(service.getClass(),"queueItems").invoke(service)),"clearing covers leaves transport alone");
+            return null;
+        });
+    }
+    private static android.view.View findText(android.view.View v,String text){
+        if(v instanceof android.widget.TextView && text.contentEquals(((android.widget.TextView)v).getText()))return v;
+        if(v instanceof android.view.ViewGroup){
+            android.view.ViewGroup g=(android.view.ViewGroup)v;
+            for(int i=0;i<g.getChildCount();i++){
+                android.view.View match=findText(g.getChildAt(i),text);
+                if(match!=null)return match;
+            }
+        }
+        return null;
+    }
+    private static void sendTouch(android.view.View view,long down,long event,int action,float y){
+        android.view.MotionEvent motion=android.view.MotionEvent.obtain(down,event,action,100f,y,0);
+        view.dispatchTouchEvent(motion);motion.recycle();
+    }
     private static final long MIX_FIRST = 8_999_901_001L, MIX_LAST = 8_999_901_002L;
     private static final long MIX_SONG = 991_888_113_333L;
     private static final String MIX_BACKUP = "relaxer-qa-resume.backup";

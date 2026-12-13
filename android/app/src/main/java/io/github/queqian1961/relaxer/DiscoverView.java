@@ -633,6 +633,11 @@ final class DiscoverView extends LinearLayout {
         });
     }
 
+    int coverCacheBytes(){return cache.size();}
+    void clearCoverCache(){
+        cache.evictAll();
+        waiting.clear();
+    }
     void artwork(ImageView view,String url,String seed){
         String key=url.isEmpty()?seed:url;
         if(!Objects.equals(view.getTag(),key)){
@@ -650,6 +655,8 @@ final class DiscoverView extends LinearLayout {
         images.execute(()->{
             Bitmap loaded=CloudMusic.image(url,256);
             main.post(()->{
+                // Clearing the cache detaches old requests, including same-URL replacements.
+                if(waiting.get(url)!=pending)return;
                 waiting.remove(url);
                 if(closed || loaded==null)return;
                 cache.put(url,loaded);
