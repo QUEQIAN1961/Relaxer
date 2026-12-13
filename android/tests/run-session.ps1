@@ -19,7 +19,7 @@ function Invoke-ProbeDevice { Invoke-SessionTool $adb (@('-P',"$AdbPort",'-s',$S
 if((Invoke-ProbeDevice shell getprop ro.kernel.qemu).Trim() -ne "1"){throw 'Choose an emulator for the session probe.'}
 if((Invoke-ProbeDevice shell pm list packages $probe) -contains "package:$probe"){throw 'Probe package already installed.'}
 $src="$PSScriptRoot\..\app\src\main\java\io\github\queqian1961\relaxer"
-$files='MusicAccount','MusicHttp','MusicPlatform','ScanLogin','QQMusic','CloudMusic','Track','SongQuery','Lyrics' |
+$files='MusicAccount','MusicHttp','MusicPlatform','ScanLogin','NeteaseQr','QQMusic','CloudMusic','Track','SongQuery','Lyrics' |
     ForEach-Object { "$src\$_.java" }
 [void][IO.Directory]::CreateDirectory("$out\classes")
 Invoke-SessionTool "$java\javac.exe" (@('-encoding','UTF-8','-source','8','-target','8','-d',"$out\classes",
@@ -45,7 +45,7 @@ Invoke-SessionTool "$java\java.exe" @('-jar',"$tools\lib\apksigner.jar",'sign','
     '--ks-pass','pass:android','--v4-signing-enabled','false',"$out\aligned.apk")
 Invoke-ProbeDevice install "$out\aligned.apk"
 try {
-    $phases=@('write','read','separation','clear')
+    $phases=@('neteaseFixtures','write','read','separation','clear')
     if($Live){$phases+=@('NETEASE','QQ')}
     foreach($phase in $phases){
         Invoke-ProbeDevice shell am force-stop $probe

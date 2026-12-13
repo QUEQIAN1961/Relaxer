@@ -23,18 +23,19 @@ final class MusicHttp {
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
         URL target=new URL(url);
         String host=target.getHost();
-        boolean net=host.equals("music.163.com") || host.endsWith(".music.126.net");
+        boolean qr=NeteaseQr.endpoint(url);
+        boolean net=qr || host.equals("music.163.com") || host.endsWith(".music.126.net");
         boolean login=host.equals("ssl.ptlogin2.qq.com") || host.equals("ssl.ptlogin2.graph.qq.com") ||
                 host.equals("graph.qq.com");
         if(!"https".equals(target.getProtocol()) || target.getPort()!=-1 || target.getUserInfo()!=null)
             throw new IOException();
-        if(cookie!=null && !(login || host.equals("music.163.com") || CGI.equals(url)))
+        if(cookie!=null && !(login || qr || host.equals("music.163.com") || CGI.equals(url)))
             throw new IOException("Invalid session destination");
         HttpsURLConnection conn=(HttpsURLConnection)target.openConnection();
         conn.setConnectTimeout(6500);conn.setReadTimeout(8500);
         conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
         conn.setRequestProperty("Referer",(login?"https://xui.ptlogin2.qq.com":net?NET:QQ)+"/");
-        conn.setRequestProperty("User-Agent","Relaxer/0.2.7 Android");
+        conn.setRequestProperty("User-Agent",qr?NeteaseQr.AGENT:"Relaxer/0.2.7 Android");
         if(cookie!=null)conn.setRequestProperty("Cookie",cookie);
         try{
             if(body!=null){
@@ -43,6 +44,7 @@ final class MusicHttp {
                 try(OutputStream out=conn.getOutputStream()){out.write(body.getBytes(StandardCharsets.UTF_8));}
             }
             int code=conn.getResponseCode();
+            if(qr && code>=400 && code<500)throw NeteaseQr.rejected(code);
             if(code!=200 && !(login && code>=300 && code<400))throw new IOException("Provider unavailable");
             Reply result=new Reply();
             result.location=conn.getHeaderField("Location");

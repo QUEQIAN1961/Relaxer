@@ -160,7 +160,8 @@ final class PlatformPanel {
         a.add(body,detail,wide?0:FILL,WRAP,wide?1:0);
         TextView status=a.label("正在获取登录二维码…",15,INK,true);
         status.setSingleLine(false);status.setGravity(Gravity.CENTER);a.add(detail,status,FILL,58,0);
-        TextView note=a.label("同一台手机可截图后从扫一扫的相册识别\n请勿分享登录二维码",13,MUTED,false);
+        String notice=p==MusicPlatform.NETEASE?"可能显示电脑端登录，仅确认本人发起的请求\n":"";
+        TextView note=a.label(notice+"同一台手机可截图后从扫一扫的相册识别\n请勿分享登录二维码",13,MUTED,false);
         note.setGravity(Gravity.CENTER);note.setSingleLine(false);
         a.add(detail,note,FILL,WRAP,0);
         TextView retry=a.label("刷新二维码",15,RED,true);retry.setGravity(Gravity.CENTER);a.buttonBg(retry,0xff402938,22);
@@ -169,7 +170,7 @@ final class PlatformPanel {
         Dialog dialog=a.presentSheet();
         Future<?> task=workers.submit(()->{
             try{
-                ScanLogin scan=new ScanLogin(p);
+                ScanLogin scan=new ScanLogin(p,a);
                 Bitmap bitmap=scan.start();
                 ui.post(()->{
                     if(!alive(dialog))return;
@@ -179,7 +180,8 @@ final class PlatformPanel {
                 long expires=SystemClock.elapsedRealtime()+150000;
                 while(SystemClock.elapsedRealtime()<expires){
                     Thread.sleep(1900);
-                    ScanLogin.State result=scan.poll();
+                    if(SystemClock.elapsedRealtime()>=expires)break;
+                    ScanLogin.State result=scan.withRetry(scan::poll,"无法查询扫码状态，请检查网络后刷新");
                     if(result==ScanLogin.State.WAIT)continue;
                     if(result==ScanLogin.State.EXPIRED)break;
                     if(result==ScanLogin.State.CANCELED){end(dialog,image,status,"登录已取消，可刷新重试");return;}
@@ -187,8 +189,10 @@ final class PlatformPanel {
                         ui.post(()->{if(alive(dialog))status.setText("已扫码，请在手机上确认");});continue;
                     }
                     ui.post(()->{if(alive(dialog))status.setText("正在验证音乐账号…");});
-                    MusicAccount account=scan.verify();
-                    String encrypted=account.seal();
+                    MusicAccount account=scan.withRetry(scan::verify,"已确认扫码，但无法读取账号，请检查网络后重试");
+                    String encrypted;
+                    try{encrypted=account.seal();}
+                    catch(Exception error){throw new ScanLogin.Failure("账号已验证，但本机无法安全保存登录信息");}
                     ui.post(()->{
                         if(!alive(dialog))return;
                         MusicAccount.accept(account,encrypted);
@@ -200,7 +204,8 @@ final class PlatformPanel {
                 }
                 end(dialog,image,status,"二维码已过期，请刷新");
             }catch(InterruptedException stopped){Thread.currentThread().interrupt();}
-            catch(Exception | LinkageError unavailable){end(dialog,image,status,"暂时无法完成登录，请刷新重试");}
+            catch(ScanLogin.Failure failure){end(dialog,image,status,failure.getMessage());}
+            catch(Exception | LinkageError unavailable){end(dialog,image,status,"无法获取登录二维码，请检查网络后刷新");}
         });
         dialog.setOnDismissListener(d->{task.cancel(true);image.setImageDrawable(null);});
         retry.setOnClickListener(v->login(p));

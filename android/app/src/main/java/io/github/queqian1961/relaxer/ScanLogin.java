@@ -12,7 +12,10 @@ import static io.github.queqian1961.relaxer.MusicHttp.*;
 /** A short-lived challenge. All operations run sequentially on a worker. */
 final class ScanLogin {
     private static final String QR="https://ssl.ptlogin2.qq.com/";
-    private static final String NET_QR=NET+"/api/login/qrcode/";
+    private final NeteaseQr net;
+    static final class Failure extends IOException {
+        Failure(String hint){super(hint);}
+    }
     private static final String CALLBACK="https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/";
     private static final Pattern ARG=Pattern.compile("'((?:\\\\.|[^'])*)'");
     private static native int[] encode(String link);
@@ -21,12 +24,13 @@ final class ScanLogin {
     private final Map<String,String> qq=new HashMap<>();
     private MusicAccount account;
     enum State {WAIT, SCANNED, EXPIRED, CANCELED, APPROVED}
-    ScanLogin(MusicPlatform p){platform=p;}
+    ScanLogin(MusicPlatform p,android.content.Context context){
+        platform=p;
+        net=p==MusicPlatform.NETEASE?new NeteaseQr(context):null;
+    }
     Bitmap start() throws IOException,JSONException {
         if(platform==MusicPlatform.NETEASE){
-            JSONObject result=fetch(NET_QR+"unikey","type=3",null,MAX_JSON).json();
-            key=result.getString("unikey");
-            if(result.optInt("code")!=200 || !key.matches("[A-Za-z0-9_-]{10,256}"))throw new IOException();
+            key=net.start();
             System.loadLibrary("relaxerqr");
             int[] pixels=encode(NET+"/login?codekey="+key);
             if(pixels==null)throw new IOException();
@@ -42,19 +46,21 @@ final class ScanLogin {
         if(qr==null)throw new IOException();
         return qr;
     }
-    State poll() throws IOException,JSONException {
-        if(platform==MusicPlatform.NETEASE){
-            Reply reply=fetch(NET_QR+"client/login","type=3&key="+Uri.encode(key),null,MAX_JSON);
-            switch(reply.json().optInt("code")){
-                case 800:return State.EXPIRED;
-                case 801:return State.WAIT;
-                case 802:return State.SCANNED;
-                case 803:
-                    account=new MusicAccount(platform,reply.cookies.get("MUSIC_U"),"0","",0);
-                    return State.APPROVED;
-                default:throw new IOException();
-            }
+    State neteaseState(Reply reply) throws IOException,JSONException {
+        int code=reply.json().optInt("code",-1);
+        switch(code){
+            case 800:return State.EXPIRED;
+            case 801:return State.WAIT;
+            case 802:return State.SCANNED;
+            case 803:
+                try{account=new MusicAccount(MusicPlatform.NETEASE,reply.cookies.get("MUSIC_U"),"0","",0);}
+                catch(IOException invalid){throw new Failure("网易云已确认，但未返回有效会话，请重新扫码");}
+                return State.APPROVED;
+            default:throw NeteaseQr.rejected(code);
         }
+    }
+    State poll() throws IOException,JSONException {
+        if(platform==MusicPlatform.NETEASE)return neteaseState(net.poll(key));
         Reply reply=fetch(QR+"ptqrlogin?u1="+Uri.encode("https://graph.qq.com/oauth2.0/login_jump")
                 +"&ptqrtoken="+QQMusic.hash(key,0)+"&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-"
                 +System.currentTimeMillis()+"&js_ver=20102616&js_type=1&pt_uistyle=40&aid=716027609&daid=383"
@@ -74,9 +80,21 @@ final class ScanLogin {
             default:throw new IOException();
         }
     }
+    interface Step<T> { T run() throws IOException,JSONException; }
+    <T> T withRetry(Step<T> request,String hint) throws InterruptedException,Failure {
+        for(int attempt=0;;attempt++){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+            try{return request.run();}
+            catch(Failure rejected){throw rejected;}
+            catch(IOException | JSONException unavailable){
+                if(platform!=MusicPlatform.NETEASE || attempt>=2)throw new Failure(hint);
+                Thread.sleep(1500L*(attempt+1));
+            }
+        }
+    }
     MusicAccount verify() throws IOException,JSONException {
         MusicAccount verified=account.verified();
-        if(verified==null)throw new IOException();
+        if(verified==null)throw new Failure("已确认扫码，但账号验证未通过，请重新扫码");
         return verified;
     }
     private String qqCookies(boolean graph){

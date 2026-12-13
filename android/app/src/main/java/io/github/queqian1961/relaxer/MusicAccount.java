@@ -76,11 +76,7 @@ final class MusicAccount {
     MusicAccount verified() throws IOException,JSONException {
         if(platform==MusicPlatform.NETEASE){
             JSONObject reply=MusicHttp.fetch(MusicHttp.NET+"/api/w/nuser/account/get","",cookies(),MusicHttp.MAX_JSON).json();
-            if(reply.optInt("code")==301)return null;
-            if(reply.optInt("code")!=200)throw new IOException();
-            JSONObject profile=reply.optJSONObject("profile");
-            if(profile==null || profile.optLong("userId")<=0)return null;
-            return new MusicAccount(platform,token,profile.getString("userId"),profile.optString("nickname"),type);
+            return verifiedNetease(reply);
         }
         JSONObject response=QQMusic.call("music.UserInfo.userInfoServer","GetLoginUserInfo",new JSONObject(),this);
         int code=response.optInt("code",-1);
@@ -89,5 +85,15 @@ final class MusicAccount {
         JSONObject info=response.getJSONObject("data").optJSONObject("info");
         if(info==null || info.length()==0)return null;
         return new MusicAccount(platform,token,uid,info.optString("nick",info.optString("nickname",name)),type);
+    }
+    MusicAccount verifiedNetease(JSONObject reply) throws IOException,JSONException {
+        int code=reply.optInt("code",-1);
+        if(code==301)return null;
+        if(code!=200)throw new ScanLogin.Failure("网易云账号验证失败（"+code+"），请稍后重试");
+        JSONObject profile=reply.optJSONObject("profile");
+        if(profile==null || profile.optLong("userId")<=0)return null;
+        String id=profile.getString("userId");
+        if(!uid.equals("0") && !uid.equals(id))return null;
+        return new MusicAccount(MusicPlatform.NETEASE,token,id,profile.optString("nickname"),type);
     }
 }
