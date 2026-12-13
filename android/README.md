@@ -1,6 +1,6 @@
 # Relaxer Android预览版
 
-本地与在线音乐播放器，包名`io.github.queqian1961.relaxer`，版本`0.2.7-android.8`（20708）。最低Android 8.0（API 26），目标Android 15（API 35）。沿用项目GPL-3.0-only许可和Relaxer图标。
+本地与在线音乐播放器，包名`io.github.queqian1961.relaxer`，版本`0.2.7-android.9`（20709）。最低Android 8.0（API 26），目标Android 15（API 35）。沿用项目GPL-3.0-only许可和Relaxer图标。
 
 ## 使用
 
@@ -46,6 +46,8 @@
 
 播放时可以在系统媒体控件中切歌和暂停。进度通常每5秒保存一次，切换和暂停时也会保存。
 
+网易云登录后通过同一套EAPI申请标准音质播放地址。播放前先检查音频服务器能否返回数据，缓存地址失效时重新申请一次。服务器拒绝时显示HTTP状态码。平台未提供完整播放权限的歌曲仍受原有授权限制。
+
 ## 界面实现和学习资料
 
 本版用Android原生View实现。`MainActivity.java`里的`buildDock()`负责四个入口，`SideMenu.java`负责侧栏，`PlatformPanel.java`负责平台选择和登录。`buildMini()`和`buildDetails()`共用同一个播放服务。`MusicArtwork.java`用Canvas绘制首页插画和缺少封面时的默认图。歌曲有内嵌封面时优先使用，播放页背景随封面配色变化。
@@ -60,7 +62,7 @@
 - `Lyrics.java`移植`src/lyrics.cpp`中的时间戳、偏移、多时间戳、普通歌词、双语及纯音乐识别。Java测试对照桌面测试样例。
 - `MusicLibrary.java`管理SQLite和文档授权。数据库独立于桌面版，按文档URI去重。近期播放只按每首歌的最后播放时间排序。
 - `PlayerService.java`用Android MediaPlayer、MediaSession和前台服务处理播放、音频焦点、媒体按键和输出设备断开。支持的本地格式取决于设备解码器。
-- `NeteaseQr.java`沿用电脑版的EAPI扫码流程，每次安装在本机随机生成一个标识。登录状态查询和账号读取遇到临时网络错误时最多再试两次。平台明确拒绝时直接显示错误码。8821表示此次扫码遭到拒绝。只有收到有效会话并验证账号后才会保存登录。网易云登录二维码复用仓库中的Project Nayuki QR Code generator（MIT），许可随APK提供。下载、视频、桌面资料迁移、VST3和AI翻译仍未移植。
+- `NeteaseApi.java`沿用电脑版的EAPI扫码流程，每次安装在本机随机生成一个标识。登录状态查询和账号读取遇到临时网络错误时最多再试两次。平台明确拒绝时直接显示错误码。8821表示此次扫码遭到拒绝。只有收到有效会话并验证账号后才会保存登录。网易云登录二维码复用仓库中的Project Nayuki QR Code generator（MIT），许可随APK提供。下载、视频、桌面资料迁移、VST3和AI翻译仍未移植。
 
 ## 音频设置
 

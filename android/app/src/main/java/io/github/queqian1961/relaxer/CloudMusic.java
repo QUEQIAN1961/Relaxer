@@ -132,23 +132,78 @@ final class CloudMusic {
     }
 
     // Authorize just the visible collection, not arbitrary tracks or downloaded audio.
-    static Map<Long,String> streams(List<Track> tracks) throws IOException, JSONException {
+    static Map<Long,String> streams(android.content.Context context,List<Track> tracks) throws IOException, JSONException {
         if(tracks.isEmpty())return Collections.emptyMap();
         MusicPlatform platform=tracks.get(0).platform;
         for(Track t:tracks)if(t.platform!=platform || t.cloudId<=0)throw new IOException("Mixed providers");
         if(platform==MusicPlatform.QQ)return QQMusic.streams(tracks);
+        MusicAccount account=MusicAccount.current(platform);
         StringJoiner ids=new StringJoiner(",","[","]");
         for(Track t:tracks) if(t.cloudId>0) ids.add(String.valueOf(t.cloudId));
-        JSONArray data=json("song/enhance/player/url/v1","ids="+Uri.encode(ids.toString())+
-                "&level=standard&encodeType=aac").getJSONArray("data");
+        // Legacy player URLs can return HTTP 403 with an EAPI login, even for a successful metadata response.
+        JSONObject response=account!=null?new NeteaseApi(context).playback(ids.toString(),account):
+                MusicHttp.fetch(API+"song/enhance/player/url/v1","ids="+Uri.encode(ids.toString())+
+                        "&level=standard&encodeType=aac",null,MusicHttp.MAX_JSON).json();
+        return neteaseUrls(response);
+    }
+    static Map<Long,String> neteaseUrls(JSONObject response) throws IOException,JSONException {
+        if(response.optInt("code")!=200)throw new IOException();
+        JSONArray data=response.getJSONArray("data");
         Map<Long,String> found=new HashMap<>();
         for(int i=0;i<data.length();i++){
             JSONObject entry=data.getJSONObject(i);
             if(entry.optInt("code")!=200 || !entry.isNull("freeTrialInfo")) continue;
-            String url=cdn(entry.optString("url"));
+            String url=MusicPlatform.NETEASE.media(entry.optString("url"),true);
             if(!url.isEmpty()) found.put(entry.optLong("id"),url);
         }
         return found;
+    }
+
+    static final class StreamError extends IOException {
+        StreamError(String message){super(message);}
+    }
+    static Map<String,String> audioHeaders(){
+        Map<String,String> headers=new HashMap<>();
+        headers.put("Referer",MusicHttp.NET+"/");
+        headers.put("User-Agent","Relaxer/0.2.7 Android");
+        return headers;
+    }
+    // Detect rejected addresses before Android's player retries the same response for 30 seconds.
+    private static int checkAudio(String url) throws IOException {
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+        if(MusicPlatform.NETEASE.media(url,true).isEmpty())throw new IOException("Invalid audio host");
+        javax.net.ssl.HttpsURLConnection c=(javax.net.ssl.HttpsURLConnection)new java.net.URL(url).openConnection();
+        try{
+            c.setConnectTimeout(4500);c.setReadTimeout(4500);
+            c.setUseCaches(false);c.setInstanceFollowRedirects(false);
+            for(Map.Entry<String,String> h:audioHeaders().entrySet())c.setRequestProperty(h.getKey(),h.getValue());
+            c.setRequestProperty("Range","bytes=0-0");
+            int code=c.getResponseCode();
+            if(code==200 || code==206){
+                String mime=c.getContentType();
+                if(mime!=null && (mime.startsWith("text/") || mime.startsWith("application/json")))
+                    throw new StreamError("网易云未返回音频，请稍后重试");
+                try(InputStream in=c.getInputStream()){
+                    if(in.read()==-1)throw new EOFException();
+                }
+            }
+            return code;
+        }finally{c.disconnect();}
+    }
+    static String playableUrl(android.content.Context context,Track song,String cached) throws IOException,JSONException {
+        String url=cached;
+        for(int attempt=0;attempt<2;attempt++){
+            if(url==null)url=streams(context,Collections.singletonList(song)).get(song.cloudId);
+            if(url==null || song.platform!=MusicPlatform.NETEASE)return url;
+            int code=checkAudio(url);
+            if(code==200 || code==206)return url;
+            if(attempt==0 && cached!=null && (code==401 || code==403 || code==404 || code==410)){
+                url=null;
+                continue;
+            }
+            throw new StreamError("网易云音频请求失败（HTTP "+code+"），请稍后重试");
+        }
+        throw new IOException();
     }
 
     static Lyrics lyrics(Track track) {

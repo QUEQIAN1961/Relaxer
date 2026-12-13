@@ -23,7 +23,7 @@ public final class PlayerService extends Service {
     private static final String CHANNEL = "playback";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private final ExecutorService net = Executors.newFixedThreadPool(2);
+    private final ExecutorService net = Executors.newFixedThreadPool(3);
     private final ExecutorService synth = Executors.newSingleThreadExecutor();
     private Future<?> artRequest, lyricsRequest, streamRequest;
     private int direction=1;
@@ -509,16 +509,17 @@ public final class PlayerService extends Service {
             return true;
         });
         if (t.cloudId != 0) {
-            if (SystemClock.elapsedRealtime() - resolvedAt < 300_000 && streams.containsKey(t.id)) {
-                stream(p, streams.get(t.id));
-            } else {
-                streamRequest=net.submit(() -> {
-                    try {
-                        String url = CloudMusic.streams(Collections.singletonList(t)).get(t.cloudId);
-                        main.post(() -> stream(p, url));
-                    } catch (Exception unavailable) { main.post(() -> stream(p, null)); }
-                });
-            }
+            String cached=SystemClock.elapsedRealtime()-resolvedAt<300_000?streams.get(t.id):null;
+            streamRequest=net.submit(()->{
+                try {
+                    String url=CloudMusic.playableUrl(this,t,cached);
+                    main.post(()->stream(p,url));
+                } catch (CloudMusic.StreamError error) {
+                    main.post(()->{if(player==p && !destroyed)failed(error.getMessage());});
+                } catch (Exception unavailable) {
+                    main.post(()->{if(player==p && !destroyed)failed("无法连接在线音源，请检查网络后重试");});
+                }
+            });
             return;
         }
         if (t.midi) { prepareMidi(t,p); return; }
@@ -590,9 +591,10 @@ public final class PlayerService extends Service {
     }
     private void stream(MediaPlayer target, String url) {
         if (destroyed || player != target) return;
-        if (url == null) { failed(); return; }
+        if (url == null) { failed("这首歌暂无可用的完整音源，请检查账号或歌曲权限"); return; }
         try {
-            target.setDataSource(url);
+            if(current().platform==MusicPlatform.NETEASE)target.setDataSource(this,Uri.parse(url),CloudMusic.audioHeaders());
+            else target.setDataSource(url);
             target.prepareAsync();
         } catch (IOException | RuntimeException error) { failed(); }
     }
@@ -639,10 +641,14 @@ public final class PlayerService extends Service {
         publish();
     }
     private void failed() {
+        failed(online.containsKey(queue.current()) ? "音源暂时不可用，可在"+online.get(queue.current()).platform.title+"中打开"
+                : "无法播放，请检查音频格式或重新导入文件");
+    }
+    private void failed(String hint) {
+        streams.remove(queue.current());
         releasePlayer();
         stopPlayback();
-        message(online.containsKey(queue.current()) ? "音源暂时不可用，可在"+online.get(queue.current()).platform.title+"中打开"
-                : "无法播放，请检查音频格式或重新导入文件");
+        message(hint);
     }
     private void releasePlayer() {
         if(streamRequest!=null){streamRequest.cancel(true);streamRequest=null;}

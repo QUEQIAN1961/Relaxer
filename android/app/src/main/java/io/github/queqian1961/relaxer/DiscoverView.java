@@ -509,7 +509,7 @@ final class DiscoverView extends LinearLayout {
         adapter.notifyDataSetChanged();
         selectionRequest=requests.submit(()->{
             try{
-                Map<Long,String> urls=CloudMusic.streams(current);
+                Map<Long,String> urls=CloudMusic.streams(a,current);
                 main.post(()->{
                     if(closed || request!=selection || (!active && !a.homeShowing()) || player==null)return;
                     cancelSelection();

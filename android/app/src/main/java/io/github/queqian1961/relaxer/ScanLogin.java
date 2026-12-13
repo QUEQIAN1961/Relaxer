@@ -12,7 +12,7 @@ import static io.github.queqian1961.relaxer.MusicHttp.*;
 /** A short-lived challenge. All operations run sequentially on a worker. */
 final class ScanLogin {
     private static final String QR="https://ssl.ptlogin2.qq.com/";
-    private final NeteaseQr net;
+    private final NeteaseApi net;
     static final class Failure extends IOException {
         Failure(String hint){super(hint);}
     }
@@ -26,7 +26,7 @@ final class ScanLogin {
     enum State {WAIT, SCANNED, EXPIRED, CANCELED, APPROVED}
     ScanLogin(MusicPlatform p,android.content.Context context){
         platform=p;
-        net=p==MusicPlatform.NETEASE?new NeteaseQr(context):null;
+        net=p==MusicPlatform.NETEASE?new NeteaseApi(context):null;
     }
     Bitmap start() throws IOException,JSONException {
         if(platform==MusicPlatform.NETEASE){
@@ -56,7 +56,7 @@ final class ScanLogin {
                 try{account=new MusicAccount(MusicPlatform.NETEASE,reply.cookies.get("MUSIC_U"),"0","",0);}
                 catch(IOException invalid){throw new Failure("网易云已确认，但未返回有效会话，请重新扫码");}
                 return State.APPROVED;
-            default:throw NeteaseQr.rejected(code);
+            default:throw NeteaseApi.rejected(code);
         }
     }
     State poll() throws IOException,JSONException {

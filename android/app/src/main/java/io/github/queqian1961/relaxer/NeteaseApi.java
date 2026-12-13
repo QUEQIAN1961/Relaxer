@@ -19,17 +19,18 @@ import java.util.concurrent.ThreadLocalRandom;
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 
-/** The same QR protocol as src/ui-bridge/online-music-bridge.cpp. */
-final class NeteaseQr {
+/** NetEase EAPI for QR authentication and account-authorized playback. */
+final class NeteaseApi {
     private static final String HOST="https://interfacepc.music.163.com";
     private static final String QR="/api/login/qrcode/";
     private static final String START=QR+"unikey", CHECK=QR+"client/login";
+    private static final String PLAYER="/api/song/enhance/player/url/v1";
     private static final String VERSION="3.1.29.205117";
     static final String AGENT="Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/"+VERSION;
     private final String device;
     private String nmtid,csrf;
 
-    NeteaseQr(Context context){
+    NeteaseApi(Context context){
         device=installationId(context);
     }
 
@@ -44,9 +45,12 @@ final class NeteaseQr {
         return id;
     }
 
-    private static String url(String path){return HOST+"/e"+path.substring(1);}
+    private static String endpointUrl(String path){return HOST+"/e"+path.substring(1);}
+    static boolean loginEndpoint(String url){
+        return url.equals(endpointUrl(START)) || url.equals(endpointUrl(CHECK));
+    }
     static boolean endpoint(String url){
-        return url.equals(url(START)) || url.equals(url(CHECK));
+        return loginEndpoint(url) || url.equals(endpointUrl(PLAYER));
     }
 
     private static String hex(byte[] bytes){
@@ -69,7 +73,16 @@ final class NeteaseQr {
     }
 
     private MusicHttp.Reply request(String key) throws IOException,JSONException {
-        String path=key==null?START:CHECK;
+        JSONObject body=new JSONObject().put("type",3);
+        if(key!=null)body.put("key",key);
+        return post(key==null?START:CHECK,body,null);
+    }
+    JSONObject playback(String ids,MusicAccount account) throws IOException,JSONException {
+        if(account==null || account.platform!=MusicPlatform.NETEASE)throw new IOException("Missing NetEase session");
+        JSONObject data=new JSONObject().put("ids",ids).put("level","standard").put("encodeType","mp3");
+        return post(PLAYER,data,account).json();
+    }
+    private MusicHttp.Reply post(String path,JSONObject body,MusicAccount account) throws IOException,JSONException {
         long now=System.currentTimeMillis();
         JSONObject header=new JSONObject().put("os","pc").put("appver",VERSION)
                 .put("osver","Microsoft-Windows-10-Professional-build-19045-64bit")
@@ -78,14 +91,14 @@ final class NeteaseQr {
                         String.format(Locale.ROOT,"%d_%04d",now,ThreadLocalRandom.current().nextInt(10000)));
         if(nmtid!=null)header.put("NMTID",nmtid);
         if(csrf!=null)header.put("__csrf",csrf);
+        if(account!=null)header.put("MUSIC_U",account.token);
         StringJoiner cookies=new StringJoiner("; ");
         for(Iterator<String> it=header.keys();it.hasNext();){
             String name=it.next();
             cookies.add(name+"="+Uri.encode(header.getString(name)));
         }
-        JSONObject body=new JSONObject().put("type",3).put("header",header).put("e_r",false);
-        if(key!=null)body.put("key",key);
-        MusicHttp.Reply reply=MusicHttp.fetch(url(path),form(path,body.toString()),cookies.toString(),MusicHttp.MAX_JSON);
+        body.put("header",header).put("e_r",false);
+        MusicHttp.Reply reply=MusicHttp.fetch(endpointUrl(path),form(path,body.toString()),cookies.toString(),MusicHttp.MAX_JSON);
         if(reply.cookies.containsKey("NMTID"))nmtid=reply.cookies.get("NMTID");
         if(reply.cookies.containsKey("__csrf"))csrf=reply.cookies.get("__csrf");
         return reply;

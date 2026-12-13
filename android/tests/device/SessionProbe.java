@@ -21,10 +21,28 @@ public final class SessionProbe extends Instrumentation {
     }
     private void neteaseFixtures() throws Exception {
         String base="https://interfacepc.music.163.com/eapi/login/qrcode/";
-        check(NeteaseQr.endpoint(base+"unikey") && NeteaseQr.endpoint(base+"client/login"));
-        check(!NeteaseQr.endpoint(base+"client/login?redirect=1"));
-        check(!NeteaseQr.endpoint(base.replace("https:","http:")+"unikey"));
-        check(!NeteaseQr.endpoint(base.replace("163.com","163.com.invalid")+"unikey"));
+        check(NeteaseApi.endpoint(base+"unikey") && NeteaseApi.endpoint(base+"client/login"));
+        check(!NeteaseApi.endpoint(base+"client/login?redirect=1"));
+        check(!NeteaseApi.endpoint(base.replace("https:","http:")+"unikey"));
+        check(!NeteaseApi.endpoint(base.replace("163.com","163.com.invalid")+"unikey"));
+        String player="https://interfacepc.music.163.com/eapi/song/enhance/player/url/v1";
+        check(NeteaseApi.endpoint(player) && !NeteaseApi.loginEndpoint(player));
+        check(!NeteaseApi.endpoint(player+"/other") && !NeteaseApi.endpoint(player.replace("163.com","163.com.invalid")));
+        check(!CloudMusic.audioHeaders().containsKey("Cookie"));
+        org.json.JSONArray sources=new org.json.JSONArray();
+        for(int i=0;i<5;i++){
+            JSONObject item=new JSONObject().put("id",100+i).put("code",i==2?403:200)
+                    .put("url",i==3?"https://invalid.test/file":"http://m7.music.126.net/test.mp3");
+            if(i==1)item.put("freeTrialInfo",new JSONObject());
+            if(i==4)item.put("url",JSONObject.NULL);
+            sources.put(item);
+        }
+        java.util.Map<Long,String> accepted=CloudMusic.neteaseUrls(new JSONObject().put("code",200).put("data",sources));
+        check(accepted.size()==1 && "https://m7.music.126.net/test.mp3".equals(accepted.get(100L)));
+        try{
+            new NeteaseApi(getTargetContext()).playback("[1]",new MusicAccount(QQ,"fixture","1","",2));
+            throw new AssertionError();
+        }catch(IOException expected){check("Missing NetEase session".equals(expected.getMessage()));}
         ScanLogin login=new ScanLogin(NETEASE,getTargetContext());
         check(login.neteaseState(fixture(801,null))==ScanLogin.State.WAIT);
         check(login.neteaseState(fixture(802,null))==ScanLogin.State.SCANNED);
