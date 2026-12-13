@@ -45,7 +45,7 @@ Invoke-SessionTool "$java\java.exe" @('-jar',"$tools\lib\apksigner.jar",'sign','
     '--ks-pass','pass:android','--v4-signing-enabled','false',"$out\aligned.apk")
 Invoke-ProbeDevice install "$out\aligned.apk"
 try {
-    $phases=@('mixedWrite','mixedRead','neteaseFixtures','write','read','separation','clear')
+    $phases=@('mixedWrite','mixedRead','neteaseFixtures','qqFixtures','write','read','separation','clear')
     if($Live){$phases+=@('NETEASE','QQ','catalogNet','catalogQQ')}
     foreach($phase in $phases){
         Invoke-ProbeDevice shell am force-stop $probe

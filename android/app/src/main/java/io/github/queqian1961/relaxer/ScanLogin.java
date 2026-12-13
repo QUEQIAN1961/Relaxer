@@ -2,8 +2,10 @@ package io.github.queqian1961.relaxer;
 
 import android.graphics.*;
 import android.net.Uri;
+import android.os.SystemClock;
 import org.json.*;
 import java.io.*;
+import java.net.*;
 import java.util.*;
 import java.util.regex.*;
 
@@ -21,6 +23,7 @@ final class ScanLogin {
     private static native int[] encode(String link);
     final MusicPlatform platform;
     private String key;
+    private Uri approvedCallback;
     private final Map<String,String> qq=new HashMap<>();
     private MusicAccount account;
     enum State {WAIT, SCANNED, EXPIRED, CANCELED, APPROVED}
@@ -65,20 +68,63 @@ final class ScanLogin {
                 +"&ptqrtoken="+QQMusic.hash(key,0)+"&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-"
                 +System.currentTimeMillis()+"&js_ver=20102616&js_type=1&pt_uistyle=40&aid=716027609&daid=383"
                 +"&pt_3rd_aid=100497308&has_onekey=1",null,"qrsig="+key,256*1024);
+        return qqState(reply);
+    }
+    State qqState(Reply reply) throws Failure {
         Matcher args=ARG.matcher(reply.text());
-        if(!args.find())throw new IOException();
+        if(!args.find() || !args.group(1).matches("-?[0-9]{1,8}"))
+            throw new Failure("无法识别QQ扫码响应，请刷新二维码");
         switch(args.group(1)){
             case "65":return State.EXPIRED;
             case "66":return State.WAIT;
             case "67":return State.SCANNED;
             case "68":return State.CANCELED;
             case "0":
-                if(!args.find() || !args.find())throw new IOException();
+                if(!args.find() || !args.find())throw new Failure("QQ已确认，但未返回授权信息，请重新扫码");
+                // This is a quoted JavaScript argument, not necessarily a literal URL.
+                approvedCallback=Uri.parse(args.group(1).replace("\\/","/").replace("\\x26","&")
+                        .replace("\\u0026","&").replace("&amp;","&").replace("\\x3d","=").replace("\\x3D","="));
                 qq.putAll(reply.cookies);
-                account=authorize(Uri.parse(args.group(1)));
                 return State.APPROVED;
-            default:throw new IOException();
+            default:throw new Failure("QQ未完成扫码（"+args.group(1)+"），请刷新二维码重试");
         }
+    }
+    // A missed poll does not invalidate a live QQ challenge. Never poll again after approval.
+    State waitForStatus(long expires,Runnable reconnecting) throws Failure,InterruptedException {
+        if(platform==MusicPlatform.NETEASE)return withRetry(this::poll,"无法查询扫码状态，请检查网络后刷新");
+        return waitForQQ(this::poll,expires,reconnecting);
+    }
+    State waitForQQ(Step<State> query,long expires,Runnable reconnecting) throws Failure,InterruptedException {
+        long backoff=1500;
+        while(SystemClock.elapsedRealtime()<expires){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+            try{return query.run();}
+            catch(Failure rejected){throw rejected;}
+            catch(JSONException invalid){throw new Failure("QQ扫码响应异常，请刷新二维码");}
+            catch(IOException unavailable){
+                if(!retryable(unavailable))throw connectionFailure("QQ扫码查询",unavailable);
+                long left=expires-SystemClock.elapsedRealtime();
+                if(left<=0)break;
+                reconnecting.run();
+                Thread.sleep(Math.min(left,backoff));
+                backoff=Math.min(5500,backoff*2);
+            }
+        }
+        return State.EXPIRED;
+    }
+    private static boolean retryable(IOException error){
+        if(error instanceof HttpError){
+            int status=((HttpError)error).status;
+            return status==408 || status>=500 && status<600;
+        }
+        return !(error instanceof javax.net.ssl.SSLHandshakeException
+                || error instanceof javax.net.ssl.SSLPeerUnverifiedException);
+    }
+    private static Failure connectionFailure(String step,IOException error){
+        if(error instanceof HttpError)return new Failure(step+"失败（HTTP "+((HttpError)error).status+"），请稍后重试");
+        if(error instanceof UnknownHostException)return new Failure(step+"时域名解析失败，请检查网络");
+        if(error instanceof SocketTimeoutException)return new Failure(step+"超时，请稍后重试");
+        return new Failure(step+"连接失败，请检查网络后重试");
     }
     interface Step<T> { T run() throws IOException,JSONException; }
     <T> T withRetry(Step<T> request,String hint) throws InterruptedException,Failure {
@@ -87,12 +133,15 @@ final class ScanLogin {
             try{return request.run();}
             catch(Failure rejected){throw rejected;}
             catch(IOException | JSONException unavailable){
-                if(platform!=MusicPlatform.NETEASE || attempt>=2)throw new Failure(hint);
+                if(platform==MusicPlatform.QQ && unavailable instanceof IOException
+                        && !retryable((IOException)unavailable))throw connectionFailure("QQ音乐", (IOException)unavailable);
+                if(attempt>=2)throw new Failure(hint);
                 Thread.sleep(1500L*(attempt+1));
             }
         }
     }
     MusicAccount verify() throws IOException,JSONException {
+        if(account==null)throw new Failure("未取得音乐账号，请重新扫码");
         MusicAccount verified=account.verified();
         if(verified==null)throw new Failure("已确认扫码，但账号验证未通过，请重新扫码");
         return verified;
@@ -106,40 +155,129 @@ final class ScanLogin {
         }
         return values.toString();
     }
-    private MusicAccount authorize(Uri callback) throws IOException,JSONException {
+    // An authorization code may be single-use. Only retry failures before a connection was made.
+    private <T> T authorizationStep(String stage,Step<T> request) throws Failure,InterruptedException {
+        for(int attempt=0;;attempt++){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+            try{return request.run();}
+            catch(Failure rejected){throw rejected;}
+            catch(UnknownHostException | ConnectException unavailable){
+                if(attempt>=2)throw connectionFailure(stage,unavailable);
+                Thread.sleep(1500L*(attempt+1));
+            }
+            catch(IOException error){throw connectionFailure(stage,error);}
+            catch(JSONException malformed){throw new Failure(stage+"响应不完整，请重新扫码");}
+        }
+    }
+    void finishQQ() throws Failure,InterruptedException {
+        Uri callback=approvedCallback;
+        approvedCallback=null;
+        try{
+            if(callback==null || !callback.isHierarchical())throw new Failure("缺少QQ授权信息，请重新扫码");
+            account=authorize(callback);
+        }finally{
+            key=null;
+            qq.clear();
+        }
+    }
+    static String ticketUrl(Uri callback) throws Failure {
         String id=callback.getQueryParameter("uin"),signature=callback.getQueryParameter("ptsigx");
-        if(id==null || !id.matches("[0-9]+") || signature==null || signature.isEmpty())throw new IOException();
-        String url="https://ssl.ptlogin2.graph.qq.com/check_sig?uin="+id+"&pttype=1&service=ptqrlogin&nodirect=0&ptsigx="
+        if(id==null || !id.matches("[0-9]+") || signature==null || signature.isEmpty())
+            throw new Failure("QQ已确认，但授权信息不完整，请重新扫码");
+        return "https://ssl.ptlogin2.graph.qq.com/check_sig?uin="+id+"&pttype=1&service=ptqrlogin&nodirect=0&ptsigx="
                 +Uri.encode(signature)+"&s_url="+Uri.encode("https://graph.qq.com/oauth2.0/login_jump")
                 +"&ptlang=2052&ptredirect=100&aid=716027609&daid=383&j_later=0&low_login_hour=0&regmaster=0"
                 +"&pt_login_type=3&pt_aid=0&pt_aaid=16&pt_light=0&pt_3rd_aid=100497308";
-        for(int n=0;n<4;n++){
-            Reply next=fetch(url,null,qqCookies(false),MAX_JSON);
-            qq.putAll(next.cookies);
-            if(qq.containsKey("p_skey") || next.location==null)break;
-            Uri location=Uri.parse(next.location);
-            if(!"https".equals(location.getScheme()) || !"graph.qq.com".equals(location.getHost())
-                    || location.getEncodedUserInfo()!=null || location.getPort()!=-1)throw new IOException();
-            url=next.location;
+    }
+    static String ticketRedirect(String current,String target) throws Failure {
+        try{
+            URI next=URI.create(current).resolve(target);
+            if("https".equals(next.getScheme()) && next.getRawUserInfo()==null && next.getPort()==-1
+                    && ("graph.qq.com".equals(next.getHost()) || "ssl.ptlogin2.graph.qq.com".equals(next.getHost())))
+                return next.toString();
+        }catch(IllegalArgumentException invalid){ /* Reject an invalid redirect without logging its contents. */ }
+        throw new Failure("QQ授权跳转异常，请重新扫码");
+    }
+    static String ticket(Map<String,String> cookies){
+        for(String name:new String[]{"p_skey","p-skey","pskey"}){
+            String value=cookies.get(name);
+            if(value!=null && !value.isEmpty())return value;
         }
-        String auth=qq.get("p_skey");
-        if(auth==null)throw new IOException();
-        String state=UUID.randomUUID().toString();
+        return null;
+    }
+    private MusicAccount authorize(Uri callback) throws Failure,InterruptedException {
+        String url=ticketUrl(callback);
+        for(int n=0;n<=4;n++){
+            String current=url;
+            Reply next=authorizationStep("QQ授权确认",()->fetch(current,null,qqCookies(false),MAX_JSON));
+            qq.putAll(next.cookies);
+            if(ticket(qq)!=null || next.location==null)break;
+            url=ticketRedirect(current,next.location);
+        }
+        String auth=ticket(qq);
+        if(auth==null)throw new Failure("QQ未返回授权票据，请重新扫码");
+        qq.put("p_skey",auth);
+        // QQ Connect uses an alphanumeric state. Keep the full random UUID without separators.
+        String state=UUID.randomUUID().toString().replace("-","");
         String form="response_type=code&client_id=100497308&redirect_uri="+Uri.encode(CALLBACK)
                 +"&scope=get_user_info&state="+state+"&switch=&from_ptlogin=1&src=1&update_auth=1"
-                +"&g_tk="+QQMusic.hash(auth,5381)+"&auth_time="+System.currentTimeMillis()+"&ui="+UUID.randomUUID();
-        Reply grant=fetch("https://graph.qq.com/oauth2.0/authorize",form,qqCookies(true),MAX_JSON);
-        qq.clear();
-        if(grant.location==null)throw new IOException();
-        Uri target=Uri.parse(grant.location);
+                +"&openapi=1010&g_tk="+QQMusic.hash(auth,5381)+"&auth_time="+System.currentTimeMillis()+"&ui="+UUID.randomUUID();
+        Reply grant=authorizationStep("QQ音乐授权",()->fetch("https://graph.qq.com/oauth2.0/authorize",form,qqCookies(true),MAX_JSON));
+        String code=grantCode(grant.location,state);
+        return exchange(code,false);
+    }
+    private static final String WX_APP="wx48db31d50e334801";
+    static String authorizationUrl(boolean wechat,String state){
+        String callback=wechat?CALLBACK.replace("login_type=1","login_type=2"):CALLBACK;
+        String endpoint=wechat?"https://open.weixin.qq.com/connect/qrconnect?appid="+WX_APP+"&scope=snsapi_login":
+                "https://graph.qq.com/oauth2.0/authorize?client_id=100497308&scope=get_user_info&display=pc";
+        return endpoint+"&response_type=code&redirect_uri="+Uri.encode(callback)+"&state="+state;
+    }
+    void finishWeb(String code,boolean wechat)throws Failure,InterruptedException{
+        account=exchange(code,wechat);
+    }
+    private MusicAccount exchange(String code,boolean wechat)throws Failure,InterruptedException{
+        JSONObject response=authorizationStep("QQ音乐登录",()->{
+            JSONObject params=new JSONObject().put("code",code);
+            if(wechat)return QQMusic.call("music.login.LoginServer","Login",params.put("strAppid",WX_APP),null);
+            return QQMusic.call("QQConnectLogin.LoginServer","QQLogin",params,null);
+        });
+        return qqAccount(response,wechat?1:2);
+    }
+    static String grantCode(String location,String state) throws Failure {
+        if(location==null)throw new Failure("QQ音乐授权未完成，请重新扫码");
+        Uri target=Uri.parse(location.trim().replace("&amp;","&"));
+        if(!target.isHierarchical() || !"https".equalsIgnoreCase(target.getScheme()))
+            throw new Failure("QQ音乐授权回调协议校验失败（Q1）");
+        if("graph.qq.com".equalsIgnoreCase(target.getHost()))
+            throw new Failure("还需网页授权，请点「返回官方登录」继续（Q2）");
+        if(!"y.qq.com".equalsIgnoreCase(target.getHost()) || target.getEncodedUserInfo()!=null
+                || (target.getPort()!=-1 && target.getPort()!=443))
+            throw new Failure("QQ音乐授权回调域名校验失败（Q3）");
+        if(!"/portal/wx_redirect.html".equals(target.getEncodedPath()))
+            throw new Failure("QQ音乐授权回调路径校验失败（Q4）");
+        if(target.getQueryParameter("error")!=null)
+            throw new Failure("QQ音乐授权被拒绝，请重新扫码（Q5）");
+        String returned=target.getQueryParameter("state");
+        if(returned==null || returned.isEmpty())
+            throw new Failure(target.getQueryParameter("code")==null?"QQ音乐授权缺少结果（Q6）":"QQ音乐授权缺少会话标识（Q7）");
+        if(!state.equals(returned) || target.getQueryParameters("state").size()!=1)
+            throw new Failure("QQ音乐授权会话校验失败（Q8），请重新扫码");
         String code=target.getQueryParameter("code");
-        if(!"https".equals(target.getScheme()) || !"y.qq.com".equals(target.getHost())
-                || !"/portal/wx_redirect.html".equals(target.getPath())
-                || !state.equals(target.getQueryParameter("state")) || code==null || code.isEmpty())throw new IOException();
-        JSONObject response=QQMusic.call("QQConnectLogin.LoginServer","QQLogin",new JSONObject().put("code",code),null);
-        if(response.optInt("code",-1)!=0)throw new IOException();
-        JSONObject data=response.getJSONObject("data");
-        return new MusicAccount(platform,data.getString("musickey"),data.getString("musicid"),data.optString("nick"),
-                data.optInt("loginType",2));
+        if(code==null || code.isEmpty() || target.getQueryParameters("code").size()!=1)
+            throw new Failure("QQ音乐未授予登录权限（Q9），请重新扫码");
+        return code;
+    }
+    static MusicAccount qqAccount(JSONObject response,int loginType) throws Failure {
+        int code=response.optInt("code",-1);
+        if(code!=0)throw new Failure("QQ音乐登录未完成（"+code+"），请重新扫码");
+        try{
+            JSONObject data=response.getJSONObject("data");
+            if(data.isNull("musickey") || data.optLong("musicid")<=0)throw new IOException();
+            return new MusicAccount(MusicPlatform.QQ,data.getString("musickey"),data.getString("musicid"),
+                    data.optString("nick"),data.optInt("loginType",loginType));
+        }catch(IOException | JSONException invalid){
+            throw new Failure("QQ音乐未返回完整账号信息，请重新扫码");
+        }
     }
 }

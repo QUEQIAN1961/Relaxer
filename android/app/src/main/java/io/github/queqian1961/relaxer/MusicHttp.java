@@ -12,10 +12,22 @@ final class MusicHttp {
     static final int MAX_JSON=4*1024*1024;
     static final String NET="https://music.163.com", QQ="https://y.qq.com";
     static final String CGI="https://u.y.qq.com/cgi-bin/musicu.fcg";
+    static final class HttpError extends IOException {
+        final int status;
+        HttpError(int status){super("HTTP "+status);this.status=status;}
+    }
     static class Reply {
         byte[] bytes;
         String location;
         final Map<String,String> cookies=new HashMap<>();
+        void collectCookies(String header){
+            // A proxy may fold Set-Cookie headers. A date in Expires also contains a comma.
+            for(String part:header.split(",(?=\\s*[^\\s;,=]+\\s*=)")){
+                String pair=part.split(";",2)[0];int idx=pair.indexOf('=');
+                if(idx>0 && idx<pair.length()-1)
+                    cookies.put(pair.substring(0,idx).trim(),pair.substring(idx+1).trim());
+            }
+        }
         String text(){return new String(bytes,StandardCharsets.UTF_8);}
         JSONObject json() throws JSONException {return new JSONObject(text());}
     }
@@ -45,15 +57,12 @@ final class MusicHttp {
             }
             int code=conn.getResponseCode();
             if(NeteaseApi.loginEndpoint(url) && code>=400 && code<500)throw NeteaseApi.rejected(code);
-            if(code!=200 && !(login && code>=300 && code<400))throw new IOException("Provider unavailable");
+            if(code!=200 && !(login && code>=300 && code<400))throw new HttpError(code);
             Reply result=new Reply();
             result.location=conn.getHeaderField("Location");
             for(Map.Entry<String,List<String>> header:conn.getHeaderFields().entrySet()){
                 if(!"Set-Cookie".equalsIgnoreCase(header.getKey()))continue;
-                for(String item:header.getValue()){
-                    String pair=item.split(";",2)[0];int idx=pair.indexOf('=');
-                    if(idx>0 && idx<pair.length()-1)result.cookies.put(pair.substring(0,idx).trim(),pair.substring(idx+1));
-                }
+                for(String item:header.getValue())result.collectCookies(item);
             }
             if(code!=200){result.bytes=new byte[0];return result;}
             if(conn.getContentLengthLong()>max)throw new IOException("Response too large");

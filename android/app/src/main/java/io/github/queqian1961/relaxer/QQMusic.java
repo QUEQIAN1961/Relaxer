@@ -23,12 +23,17 @@ final class QQMusic {
                 .put("g_tk_new_20200303",token).put("inCharset","utf-8").put("outCharset","utf-8")
                 .put("notice",0).put("need_new_code",1);
         if(account!=null)comm.put("authst",account.token).put("tmeLoginType",account.type);
-        if(method.equals("QQLogin"))comm.put("tmeLoginType",2);
+        boolean qqLogin=method.equals("QQLogin");
+        boolean wxLogin=module.equals("music.login.LoginServer") && method.equals("Login");
+        if(qqLogin || wxLogin)comm.put("tmeLoginType",wxLogin?1:2);
         JSONObject body=new JSONObject().put("comm",comm).put("req_0",new JSONObject()
                 .put("module",module).put("method",method).put("param",params));
         JSONObject root=MusicHttp.fetch(MusicHttp.CGI,body.toString(),account==null?null:account.cookies(),
                 MusicHttp.MAX_JSON).json();
-        if(root.optInt("code",-1)!=0)throw new IOException();
+        if(root.optInt("code",-1)!=0){
+            if(qqLogin || wxLogin)throw new ScanLogin.Failure("QQ音乐登录未完成（"+root.optInt("code",-1)+"），请稍后重试");
+            throw new IOException();
+        }
         return root.getJSONObject("req_0");
     }
     static JSONObject data(String module,String method,JSONObject params,MusicAccount account)

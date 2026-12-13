@@ -149,6 +149,14 @@ final class PlatformPanel {
         dialog.setOnDismissListener(d->task.cancel(true));
     }
     private void login(MusicPlatform p){
+        if(p==MusicPlatform.QQ){webLogin(false);return;}
+        qrLogin(p);
+    }
+    private void webLogin(boolean wechat){
+        new MusicAuthorization(a,workers,wechat).show(()->webLogin(!wechat),()->webLogin(wechat),
+                ()->qrLogin(MusicPlatform.QQ));
+    }
+    private void qrLogin(MusicPlatform p){
         LinearLayout panel=a.sheetContent("登录"+p.title);
         boolean wide=a.landscape();
         int size=Math.max(124,Math.min(wide?178:212,a.availableDp()-(wide?120:245)));
@@ -165,28 +173,48 @@ final class PlatformPanel {
         note.setGravity(Gravity.CENTER);note.setSingleLine(false);
         a.add(detail,note,FILL,WRAP,0);
         TextView retry=a.label("刷新二维码",15,RED,true);retry.setGravity(Gravity.CENTER);a.buttonBg(retry,0xff402938,22);
-        a.add(detail,retry,130,44,0);a.margin(retry,0,10,0,0);
+        if(p==MusicPlatform.QQ){
+            LinearLayout actions=a.row();
+            a.add(detail,actions,FILL,44,0);a.margin(actions,0,10,0,0);
+            a.add(actions,retry,0,44,1);
+            TextView official=a.label("返回官方登录",14,INK,true);
+            official.setGravity(Gravity.CENTER);a.buttonBg(official,0xff403e4b,22);
+            official.setOnClickListener(v->webLogin(false));
+            a.add(actions,official,0,44,1);a.margin(official,8,0,0,0);
+        }else{
+            a.add(detail,retry,130,44,0);a.margin(retry,0,10,0,0);
+        }
         // Allow a single phone to use the provider's album scanner. Never save an image automatically.
         Dialog dialog=a.presentSheet();
         Future<?> task=workers.submit(()->{
             try{
                 ScanLogin scan=new ScanLogin(p,a);
-                Bitmap bitmap=scan.start();
+                Bitmap bitmap=p==MusicPlatform.QQ?scan.withRetry(scan::start,"无法获取QQ二维码，请检查网络后刷新"):scan.start();
+                String waiting="请用"+(p==MusicPlatform.QQ?"手机QQ":"网易云音乐App")+"扫码并确认";
                 ui.post(()->{
                     if(!alive(dialog))return;
                     image.setImageBitmap(bitmap);image.setVisibility(View.VISIBLE);
-                    status.setText("请用"+(p==MusicPlatform.QQ?"手机QQ":"网易云音乐App")+"扫码并确认");
+                    status.setText(waiting);
                 });
                 long expires=SystemClock.elapsedRealtime()+150000;
+                boolean scanned=false;
                 while(SystemClock.elapsedRealtime()<expires){
                     Thread.sleep(1900);
                     if(SystemClock.elapsedRealtime()>=expires)break;
-                    ScanLogin.State result=scan.withRetry(scan::poll,"无法查询扫码状态，请检查网络后刷新");
-                    if(result==ScanLogin.State.WAIT)continue;
+                    ScanLogin.State result=scan.waitForStatus(expires,()->ui.post(()->{
+                        if(alive(dialog))status.setText("网络暂时中断，正在重连，请勿刷新");
+                    }));
                     if(result==ScanLogin.State.EXPIRED)break;
                     if(result==ScanLogin.State.CANCELED){end(dialog,image,status,"登录已取消，可刷新重试");return;}
-                    if(result==ScanLogin.State.SCANNED){
-                        ui.post(()->{if(alive(dialog))status.setText("已扫码，请在手机上确认");});continue;
+                    if(result==ScanLogin.State.SCANNED || result==ScanLogin.State.WAIT){
+                        scanned|=result==ScanLogin.State.SCANNED;
+                        String text=scanned?"已扫码，请在手机上确认":waiting;
+                        ui.post(()->{if(alive(dialog) && !text.contentEquals(status.getText()))status.setText(text);});
+                        continue;
+                    }
+                    if(p==MusicPlatform.QQ){
+                        ui.post(()->{if(alive(dialog))status.setText("已确认，正在登录QQ音乐…");});
+                        scan.finishQQ();
                     }
                     ui.post(()->{if(alive(dialog))status.setText("正在验证音乐账号…");});
                     MusicAccount account=scan.withRetry(scan::verify,"已确认扫码，但无法读取账号，请检查网络后重试");
@@ -208,7 +236,7 @@ final class PlatformPanel {
             catch(Exception | LinkageError unavailable){end(dialog,image,status,"无法获取登录二维码，请检查网络后刷新");}
         });
         dialog.setOnDismissListener(d->{task.cancel(true);image.setImageDrawable(null);});
-        retry.setOnClickListener(v->login(p));
+        retry.setOnClickListener(v->qrLogin(p));
     }
     private void end(Dialog dialog,ImageView image,TextView status,String text){
         ui.post(()->{
