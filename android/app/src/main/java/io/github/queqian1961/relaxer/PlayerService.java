@@ -49,6 +49,7 @@ public final class PlayerService extends Service {
     private final Map<Long, Track> online = new HashMap<>();
     private final Map<Long, String> streams = new HashMap<>();
     private long resolvedAt;
+    private boolean durableMix, transientQueue, initialSeek;
     private final PlayQueue queue = new PlayQueue();
     private MusicLibrary db;
     private SharedPreferences prefs;
@@ -116,17 +117,38 @@ public final class PlayerService extends Service {
             @Override public void onStop() { stopPlayback(); }
         });
         refresh(() -> {
-            restoreLocal(savedIds("queue"));
+            if (!restoreMixed()) restoreLocal(savedIds("queue"));
             ready = true;
             readDetails();
         });
     }
-    private void restoreLocal(List<Long> ids){
-        long id=prefs.getLong("current",0);
-        queue.setMode(prefs.getInt("mode",PlayQueue.LIST_LOOP));
-        queue.set(ids,id);
-        queue.restorePriority(savedIds("priority"));
-        pendingMs=queue.current()==id && sound().getBoolean("remember",true)?prefs.getInt("position",0):0;
+    private void restoreLocal(List<Long> ids) {
+        durableMix = transientQueue = false;
+        restoreQueue(ids, "");
+    }
+    private boolean restoreMixed() {
+        if (!prefs.getBoolean("resume_mixed", false)) return false;
+        List<Long> ids = savedIds("mix_queue", true);
+        if (ids.isEmpty()) {
+            prefs.edit().remove("resume_mixed").apply();
+            return false;
+        }
+        durableMix = true;
+        transientQueue = false;
+        for (long id : ids) {
+            Track track = savedCloud.get(id);
+            if (track != null) online.put(id, track);
+        }
+        restoreQueue(ids, "mix_");
+        return true;
+    }
+    private void restoreQueue(List<Long> ids, String prefix) {
+        long id = prefs.getLong(prefix+"current", 0);
+        queue.setMode(prefs.getInt(prefix+"mode", PlayQueue.LIST_LOOP));
+        queue.set(ids, id);
+        queue.restorePriority(savedIds(prefix+"priority", durableMix));
+        pendingMs = id != 0 && queue.current() == id && sound().getBoolean("remember", true)
+                ? Math.max(0, prefs.getInt(prefix+"position", 0)) : 0;
     }
     boolean canReturnLocal(){return !online.isEmpty() && !savedIds("queue").isEmpty();}
     void signedOut(MusicPlatform platform){
@@ -135,21 +157,26 @@ public final class PlayerService extends Service {
         stopPlayback();releasePlayer();
         online.clear();streams.clear();
         restoreLocal(savedIds("queue"));
+        recovery.begin(false);
+        save(true);
         readDetails();publish();
     }
     void returnLocal(){
         if(online.isEmpty())return;
         List<Long> ids=savedIds("queue");
         if(ids.isEmpty()){message("原来的本地歌曲已移除");return;}
+        save(true);
         releasePlayer();
         online.clear();streams.clear();
         restoreLocal(ids);
+        recovery.begin(false);
+        save(true);
         direction=-1;
         readDetails();
         resume();
     }
     void updateRemember(){
-        if(!sound().getBoolean("remember",true))prefs.edit().remove("position").apply();
+        if(!sound().getBoolean("remember",true))prefs.edit().remove("position").remove("mix_position").apply();
         else save(false);
     }
     int trackDirection(){return direction;}
@@ -235,7 +262,7 @@ public final class PlayerService extends Service {
     Lyrics lyrics() { return lyrics; }
     boolean active() { return wantsPlay; }
     int mode() { return queue.mode(); }
-    int position() { return prepared ? Math.max(0, player.getCurrentPosition()) : pendingMs; }
+    int position() { return prepared && !initialSeek ? Math.max(0, player.getCurrentPosition()) : pendingMs; }
     int duration() {
         if (prepared) return Math.max(0, player.getDuration());
         return current() == null ? 0 : (int) Math.min(current().duration, Integer.MAX_VALUE);
@@ -381,6 +408,8 @@ public final class PlayerService extends Service {
         save(true);
         online.clear();
         streams.clear();
+        durableMix = false;
+        transientQueue = true;
         List<Long> ids = new ArrayList<>();
         for (Track t : songs) {
             String url = urls.get(t.cloudId);
@@ -405,6 +434,8 @@ public final class PlayerService extends Service {
             valid.add(key);
             if(item.cloudId>0)online.put(key,item);
         }
+        durableMix = !online.isEmpty();
+        transientQueue = false;
         queue.set(valid, id);
         loadCurrent();
     }
@@ -425,7 +456,9 @@ public final class PlayerService extends Service {
     }
     void enqueue(long id, boolean next) {
         if(!online.containsKey(id) && savedCloud.containsKey(id)){
-            save(true);online.put(id,savedCloud.get(id));
+            save(true);
+            online.put(id,savedCloud.get(id));
+            if (!transientQueue) durableMix = true;
         }
         if (lookup(id)==null) return;
         boolean empty = current() == null;
@@ -498,7 +531,7 @@ public final class PlayerService extends Service {
                 message("暂时无法取得音频焦点");
                 return;
             }
-            if (prepared) { startPrepared(); return; }
+            if (prepared) { if (!initialSeek) startPrepared(); return; }
             if (player == null) prepare(t);
             publish();
         } catch (RuntimeException ex) { failed(); }
@@ -514,8 +547,12 @@ public final class PlayerService extends Service {
             clearStreamDeadline();
             prepared = true;
             applyTone();
-            if (pendingMs > 0) seek(pendingMs);
-            if (wantsPlay) startPrepared(); else publish();
+            if (pendingMs > 0) {
+                initialSeek = true;
+                seek(pendingMs);
+                publish();
+            } else if (wantsPlay) startPrepared();
+            else publish();
         });
         p.setOnCompletionListener(mp -> {
             if (player == mp && wantsPlay) {
@@ -527,8 +564,10 @@ public final class PlayerService extends Service {
         p.setOnSeekCompleteListener(mp -> {
             if (mp == player && prepared) {
                 pendingMs = mp.getCurrentPosition();
+                boolean startAfterSeek = initialSeek && wantsPlay;
+                initialSeek = false;
                 save(false);
-                publish();
+                if (startAfterSeek) startPrepared(); else publish();
             }
         });
         p.setOnErrorListener((mp, what, extra) -> {
@@ -720,7 +759,8 @@ public final class PlayerService extends Service {
         if (current() == null) return;
         pendingMs = Math.max(0, Math.min(ms, Math.max(0, duration() - 1)));
         if (prepared) player.seekTo(pendingMs, MediaPlayer.SEEK_CLOSEST);
-        if (online.isEmpty() && sound().getBoolean("remember",true)) prefs.edit().putInt("position", pendingMs).apply();
+        if (!transientQueue && sound().getBoolean("remember", true))
+            prefs.edit().putInt(durableMix ? "mix_position" : "position", pendingMs).apply();
         publish();
     }
     private void failed() {
@@ -740,7 +780,7 @@ public final class PlayerService extends Service {
         tone.release();
         MediaPlayer old = player;
         player = null;
-        prepared = playing = wantsPlay = false;
+        prepared = playing = wantsPlay = initialSeek = false;
         main.removeCallbacks(checkpoint);
         if (old != null) old.release();
     }
@@ -762,13 +802,14 @@ public final class PlayerService extends Service {
             if (playing && !checkDeadline()) { save(false); main.postDelayed(this, 5000); }
         }
     };
-    private List<Long> savedIds(String key) {
+    private List<Long> savedIds(String key) { return savedIds(key, false); }
+    private List<Long> savedIds(String key, boolean allowSavedOnline) {
         List<Long> ids = new ArrayList<>();
         for (String part : prefs.getString(key, "").split(",")) {
             if (part.isEmpty()) continue;
             try {
                 long id = Long.parseLong(part);
-                if (tracks.containsKey(id)) ids.add(id);
+                if (tracks.containsKey(id) || (allowSavedOnline && savedCloud.containsKey(id))) ids.add(id);
             } catch (NumberFormatException ignored) {}
         }
         return ids;
@@ -779,15 +820,18 @@ public final class PlayerService extends Service {
         return ids.toString();
     }
     void save(boolean structure) {
-        // Online queues are session-only. Leave the last local queue and position intact.
-        if (!ready || !online.isEmpty()) return;
-        SharedPreferences.Editor editor = prefs.edit().putLong("current", queue.current())
-                .putInt("mode", queue.mode());
-        if(sound().getBoolean("remember",true))editor.putInt("position",position());
-        else editor.remove("position");
+        // Discovery/search tracks and their URLs are temporary; saved online tracks
+        // contain only durable library metadata, and keep a separate local fallback.
+        if (!ready || transientQueue) return;
+        final String prefix = durableMix ? "mix_" : "";
+        SharedPreferences.Editor editor = prefs.edit().putBoolean("resume_mixed", durableMix)
+                .putLong(prefix+"current", queue.current()).putInt(prefix+"mode", queue.mode());
+        if (sound().getBoolean("remember", true))
+            editor.putInt(prefix+"position", initialSeek ? pendingMs : position());
+        else editor.remove(prefix+"position");
         if (structure) {
-            editor.putString("queue", serialize(queue.items()));
-            editor.putString("priority", serialize(queue.pendingPriority()));
+            editor.putString(prefix+"queue", serialize(queue.items()));
+            editor.putString(prefix+"priority", serialize(queue.pendingPriority()));
         }
         editor.apply();
     }

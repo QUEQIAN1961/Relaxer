@@ -1,6 +1,6 @@
 # Runs against the independently signed preview only on the RelaxerTest emulator.
 param([string]$JavaHome = 'C:\Software\Java17',
-      [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
+      [switch]$Restart, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
 $ErrorActionPreference = 'Stop'
 $sdk = Join-Path $Workspace 'tooling\sdk'
 $platform = "$sdk\platforms\android-35\android.jar"
@@ -37,9 +37,29 @@ Run "$bt\zipalign.exe" @('4',"$out\probe.apk","$out\aligned.apk")
 Run "$JavaHome\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'sign','--ks',"$Workspace\tooling\relaxer-preview.p12",'--ks-pass','pass:android','--v4-signing-enabled','false',"$out\aligned.apk")
 OnTest install "$out\aligned.apk"
 try {
+    if($Restart){
+        $previous = OnTest shell am instrument -w -e phase mixCleanup "$probe/$probe.PlaybackProbe"
+        if(!($previous -match 'result=PASS actual PlayerService mixCleanup')){throw 'Earlier QA fixtures could not be cleared.'}
+        OnTest shell am force-stop io.github.queqian1961.relaxer
+    }
     $report = OnTest shell am instrument -w "$probe/$probe.PlaybackProbe"
     $report
     if (!($report -match 'result=PASS actual PlayerService')) {throw 'Playback integration probe failed.'}
+    if($Restart){
+        try {
+            foreach($phase in 'mixWrite','mixRestore'){
+                OnTest shell am force-stop io.github.queqian1961.relaxer
+                $report = OnTest shell am instrument -w -e phase $phase "$probe/$probe.PlaybackProbe"
+                $report
+                if(!($report -match "result=PASS actual PlayerService $phase")){throw "Restart probe failed: $phase"}
+            }
+        } finally {
+            OnTest shell am force-stop io.github.queqian1961.relaxer
+            $cleanup = OnTest shell am instrument -w -e phase mixCleanup "$probe/$probe.PlaybackProbe"
+            $cleanup
+            if(!($cleanup -match 'result=PASS actual PlayerService mixCleanup')){throw 'Restart probe cleanup failed.'}
+        }
+    }
 } finally {
     OnTest uninstall $probe
 }

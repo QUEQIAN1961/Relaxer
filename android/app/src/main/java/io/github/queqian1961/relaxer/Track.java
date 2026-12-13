@@ -42,15 +42,15 @@ public final class Track {
         this.midi = false;
         this.platform=platform;
         this.id=platform.trackId(cloudId);
-        this.mid=mid;
-        this.mediaMid=mediaMid;
+        this.mid=mid == null ? "" : mid;
+        this.mediaMid=mediaMid == null ? "" : mediaMid;
         this.songType=songType;
         this.cloudId = cloudId;
         this.title = title;
         this.artist = artist;
         this.album = album;
         this.duration = duration;
-        this.artworkUrl = artworkUrl;
+        this.artworkUrl = artworkUrl == null ? "" : artworkUrl;
         this.uri = null;
         this.favorite = false;
         this.lastPlayed = 0;

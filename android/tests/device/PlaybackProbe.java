@@ -16,12 +16,17 @@ public final class PlaybackProbe extends Instrumentation {
     private final CountDownLatch blockStreams = new CountDownLatch(1);
     private ServiceConnection conn;
 
-    @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
+    @Override public void onCreate(Bundle args) { super.onCreate(args); arguments=args; start(); }
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
-            exercise();
-            result.putString("result", "PASS actual PlayerService: local completion, mixed auto skip, stale callback rejection, manual failure and one refresh");
+            String phase = arguments == null ? "" : arguments.getString("phase", "");
+            if ("mixWrite".equals(phase)) mixWrite();
+            else if ("mixRestore".equals(phase)) mixRestore();
+            else if ("mixCleanup".equals(phase)) mixCleanup();
+            else exercise();
+            result.putString("result", "PASS actual PlayerService " + (phase.isEmpty()
+                    ? "local completion, mixed auto skip, stale callback rejection, manual failure and one refresh" : phase));
             finish(-1, result);
         } catch (Throwable e) {
             Throwable root = e.getCause() == null ? e : e.getCause();
@@ -34,7 +39,7 @@ public final class PlaybackProbe extends Instrumentation {
         }
     }
 
-    private void exercise() throws Exception {
+    private void bindAndLaunch() throws Exception {
         context = getTargetContext();
         loader = context.getClassLoader();
         String pkg = context.getPackageName();
@@ -52,7 +57,11 @@ public final class PlaybackProbe extends Instrumentation {
         require(bound.await(10, TimeUnit.SECONDS), "service bound");
         service = method(binder[0].getClass(), "service").invoke(binder[0]);
         await(() -> (Boolean) field(service,"ready"), "service ready");
-        Class<?> track = loader.loadClass(pkg + ".Track");
+    }
+
+    private void exercise() throws Exception {
+        bindAndLaunch();
+        Class<?> track = loader.loadClass(context.getPackageName() + ".Track");
         long firstId = 8_999_900_001L, lastId = 8_999_900_002L;
         Object first = fixture(track, firstId, "QA short local", 920);
         Object last = fixture(track, lastId, "QA next local", 8400);
@@ -99,6 +108,176 @@ public final class PlaybackProbe extends Instrumentation {
         });
     }
 
+    private static final long MIX_FIRST = 8_999_901_001L, MIX_LAST = 8_999_901_002L;
+    private static final long MIX_SONG = 991_888_113_333L;
+    private static final String MIX_BACKUP = "relaxer-qa-resume.backup";
+    private Bundle arguments;
+    private void mixWrite() throws Exception {
+        bindAndLaunch();
+        SharedPreferences transport = context.getSharedPreferences("transport",0);
+        SharedPreferences sound = context.getSharedPreferences("sound",0);
+        File backup = new File(context.getCacheDir(), MIX_BACKUP);
+        require(backup.createNewFile(),"no existing QA backup");
+        try (ObjectOutputStream o=new ObjectOutputStream(new FileOutputStream(backup))) {
+            o.writeObject(new HashMap<>(transport.getAll()));
+            o.writeObject(sound.getAll().get("remember"));
+        }
+        require(sound.edit().putBoolean("remember",true).commit(),"enable position in isolated QA");
+        Class<?> track = loader.loadClass(context.getPackageName()+".Track");
+        Object first=fixture(track,MIX_FIRST,"QA restart first",16000);
+        Object last=fixture(track,MIX_LAST,"QA restart last",16000);
+        Object cloud=savedFixture(track,MIX_SONG);
+        long cloudId=(Long)field(cloud,"id");
+        android.database.sqlite.SQLiteDatabase db=qaDb();
+        db.beginTransaction();
+        try {
+            for (Object t : Arrays.asList(first,last)) {
+                db.execSQL("INSERT INTO tracks(id,uri,title,artist,album,duration) VALUES(?, ?, ?, 'QA', '', 16000)",
+                        new Object[]{field(t,"id"), field(t,"uri").toString(), field(t,"title")});
+            }
+            db.execSQL("INSERT INTO cloud_tracks(id,platform,song,title,duration) VALUES(?,'NETEASE',?,'QA online saved',10000)",
+                    new Object[]{cloudId,MIX_SONG});
+            db.execSQL("INSERT INTO playlists(id,name) VALUES(?, 'QA restart fixture')",new Object[]{MIX_FIRST});
+            db.execSQL("INSERT INTO members(playlist,cloud) VALUES(?, ?)",new Object[]{MIX_FIRST,cloudId});
+            db.setTransactionSuccessful();
+        } finally {db.endTransaction();}
+        CountDownLatch ready=new CountDownLatch(1);
+        ui(() -> { method(service.getClass(),"refresh",Runnable.class).invoke(service,(Runnable)ready::countDown); return null; });
+        require(ready.await(8,TimeUnit.SECONDS),"fixture library reload");
+        ui(() -> {
+            Object queue=field(service,"queue");
+            method(queue.getClass(),"setMode",int.class).invoke(queue,1);
+            method(service.getClass(),"play",List.class,long.class).invoke(service, Arrays.asList(MIX_LAST,MIX_FIRST),MIX_LAST);
+            return null;
+        });
+        await(() -> currentId()==MIX_LAST && (Boolean)field(service,"playing"),"baseline local queue");
+        ui(() -> {
+            method(service.getClass(),"play",List.class,long.class).invoke(service, Arrays.asList(MIX_FIRST,cloudId,MIX_LAST),MIX_FIRST);
+            method(service.getClass(),"enqueue",long.class,boolean.class).invoke(service,cloudId,true);
+            return null;
+        });
+        await(() -> currentId()==MIX_FIRST && (Boolean)field(service,"playing"),"mixed queue local song plays");
+        ui(() -> { method(service.getClass(),"seek",int.class).invoke(service,3600); return null; });
+        await(() -> (Integer)method(service.getClass(),"position").invoke(service)>=3400,"media seek before save");
+        ui(() -> {
+            method(service.getClass(),"toggle").invoke(service);
+            method(service.getClass(),"save",boolean.class).invoke(service,true);
+            return null;
+        });
+        require(transport.getBoolean("resume_mixed",false),"selected mix recorded");
+        require(transport.getString("queue","").startsWith(MIX_LAST+","),"previous local snapshot intact");
+        require(transport.getString("mix_queue","").equals(MIX_FIRST+","+cloudId+","+MIX_LAST+","),"mix order persisted");
+        require(transport.getString("mix_priority","").equals(cloudId+","),"next-song priority persisted");
+        int resume=transport.getInt("mix_position",-1);
+        require(resume>=3300 && resume<=7000,"mix position persisted");
+        // Open a transient discovery selection without letting it make a network request.
+        ExecutorService streamPool=(ExecutorService)field(service,"playbackNet");
+        CountDownLatch held=new CountDownLatch(2);
+        for(int i=0;i<2;i++) streamPool.submit(()->{
+            held.countDown();
+            try{blockStreams.await();}catch(InterruptedException e){Thread.currentThread().interrupt();}
+        });
+        require(held.await(4,TimeUnit.SECONDS),"blocked trial network");
+        Object transientSong=savedFixture(track,MIX_SONG+1);
+        ui(()->{
+            method(service.getClass(),"playOnline",List.class,Map.class,track,List.class)
+                .invoke(service,Collections.singletonList(transientSong),Collections.singletonMap(MIX_SONG+1,"https://127.0.0.1:1/qa"),
+                        transientSong,Collections.singletonList(transientSong));
+            method(service.getClass(),"save",boolean.class).invoke(service,true);
+            require((Boolean)field(service,"transientQueue"),"public selection marked temporary");
+            method(service.getClass(),"stopPlayback").invoke(service);
+            return null;
+        });
+        require(transport.getInt("mix_position",-1)==resume,"temporary selection did not overwrite mix");
+        try (DataOutputStream out=new DataOutputStream(new FileOutputStream(new File(context.getCacheDir(),MIX_BACKUP+".state")))) {
+            out.writeInt(android.os.Process.myPid());out.writeInt(resume);
+        }
+    }
+    private void mixRestore() throws Exception {
+        bindAndLaunch();
+        int oldPid,resume;
+        try (DataInputStream in=new DataInputStream(new FileInputStream(new File(context.getCacheDir(),MIX_BACKUP+".state")))) {
+            oldPid=in.readInt();resume=in.readInt();
+        }
+        require(oldPid!=android.os.Process.myPid(),"actual process replaced");
+        Class<?> track=loader.loadClass(context.getPackageName()+".Track");
+        long cloudId=(Long)field(savedFixture(track,MIX_SONG),"id");
+        ui(() -> {
+            require(currentId()==MIX_FIRST,"same current track after restart");
+            require(Arrays.asList(MIX_FIRST,cloudId,MIX_LAST).equals(method(service.getClass(),"queueItems").invoke(service)),"same mixed order after restart");
+            Object queue=field(service,"queue");
+            require(Collections.singletonList(cloudId).equals(method(queue.getClass(),"pendingPriority").invoke(queue)),"same queued next song");
+            require((Integer)method(service.getClass(),"mode").invoke(service)==1,"playback mode restored");
+            require(!(Boolean)field(service,"wantsPlay"),"no autoplay");
+            require((Integer)method(service.getClass(),"position").invoke(service)==resume,"exact saved position before playback");
+            method(service.getClass(),"toggle").invoke(service);
+            return null;
+        });
+        await(() -> (Boolean)field(service,"playing") && (Integer)method(service.getClass(),"position").invoke(service)>=resume-100,"play resumes from saved position");
+        ui(() -> {
+            method(service.getClass(),"toggle").invoke(service);
+            method(service.getClass(),"returnLocal").invoke(service);
+            require(currentId()==MIX_LAST && !(Boolean)field(service,"durableMix"),"original local fallback remains playable");
+            return null;
+        });
+        SharedPreferences t=context.getSharedPreferences("transport",0);
+        require(!t.getBoolean("resume_mixed",true),"return-local changes restart target");
+        context.getSharedPreferences("sound",0).edit().putBoolean("remember",false).commit();
+        ui(() -> {method(service.getClass(),"updateRemember").invoke(service);return null;});
+        require(!t.contains("mix_position") && !t.contains("position"),"remember-off removes both positions");
+    }
+
+    @SuppressWarnings("unchecked")
+    private void mixCleanup() throws Exception {
+        bindAndLaunch();
+        File backup=new File(context.getCacheDir(),MIX_BACKUP);
+        if(!backup.isFile()) return;
+        Map<String,?> values;
+        Object remember;
+        try(ObjectInputStream in=new ObjectInputStream(new FileInputStream(backup))) {
+            values=(Map<String,?>)in.readObject(); remember=in.readObject();
+        }
+        ui(() -> {
+            method(service.getClass(),"stopPlayback").invoke(service);
+            Field f=service.getClass().getDeclaredField("ready");f.setAccessible(true);f.set(service,false);
+            return null;
+        });
+        SharedPreferences.Editor t=context.getSharedPreferences("transport",0).edit().clear();
+        for(Map.Entry<String,?> e:values.entrySet()){
+            Object v=e.getValue();
+            if(v instanceof String)t.putString(e.getKey(),(String)v);
+            else if(v instanceof Long)t.putLong(e.getKey(),(Long)v);
+            else if(v instanceof Integer)t.putInt(e.getKey(),(Integer)v);
+            else if(v instanceof Boolean)t.putBoolean(e.getKey(),(Boolean)v);
+        }
+        require(t.commit(),"preferences restored");
+        SharedPreferences.Editor sound=context.getSharedPreferences("sound",0).edit();
+        if(remember instanceof Boolean)sound.putBoolean("remember",(Boolean)remember);
+        else sound.remove("remember");
+        require(sound.commit(),"sound preference restored");
+        android.database.sqlite.SQLiteDatabase db=qaDb();
+        try(android.database.Cursor cursor=db.rawQuery("SELECT uri FROM tracks WHERE id IN (?,?)",
+                new String[]{Long.toString(MIX_FIRST),Long.toString(MIX_LAST)})) {
+            File dir=context.getCacheDir().getCanonicalFile();
+            while(cursor.moveToNext()){
+                File f=new File(Uri.parse(cursor.getString(0)).getPath()).getCanonicalFile();
+                if(dir.equals(f.getParentFile()) && f.getName().startsWith("relaxer-qa-"))f.delete();
+            }
+        }
+        db.delete("tracks","id IN (?,?)",new String[]{Long.toString(MIX_FIRST),Long.toString(MIX_LAST)});
+        db.delete("playlists","id=? AND name='QA restart fixture'",new String[]{Long.toString(MIX_FIRST)});
+        db.delete("cloud_tracks","song=? AND title='QA online saved'",new String[]{Long.toString(MIX_SONG)});
+        backup.delete();
+        new File(context.getCacheDir(),MIX_BACKUP+".state").delete();
+    }
+    private android.database.sqlite.SQLiteDatabase qaDb() throws Exception {
+        Object db=field(service,"db");
+        return (android.database.sqlite.SQLiteDatabase)db.getClass().getMethod("getWritableDatabase").invoke(db);
+    }
+    private Object savedFixture(Class<?> track,long song) throws Exception {
+        Constructor<?> c=track.getDeclaredConstructor(long.class,String.class,String.class,String.class,long.class,String.class);
+        c.setAccessible(true);return c.newInstance(song,"QA online saved","QA","",10000L,"");
+    }
     @SuppressWarnings("unchecked")
     private static void put(Object map,long id,Object item) { ((Map<Long,Object>) map).put(id,item); }
     private Object fixture(Class<?> track,long id,String title,int ms) throws Exception {
