@@ -9,6 +9,9 @@ public final class Track {
     public final Uri uri;
     public final boolean favorite;
     final long cloudId;
+    final MusicPlatform platform;
+    final String mid,mediaMid;
+    final int songType;
     final String artworkUrl;
     final boolean midi;
 
@@ -24,13 +27,24 @@ public final class Track {
         this.favorite = favorite;
         this.lastPlayed = lastPlayed;
         this.cloudId = 0;
+        this.platform = null;
+        this.mid = this.mediaMid = "";
+        this.songType = 0;
         this.artworkUrl = "";
     }
 
     // Keep online IDs separate from SQLite row IDs and never store playback URLs here.
     Track(long cloudId, String title, String artist, String album, long duration, String artworkUrl) {
+        this(MusicPlatform.NETEASE,cloudId,title,artist,album,duration,artworkUrl,"","",0);
+    }
+    Track(MusicPlatform platform,long cloudId,String title,String artist,String album,long duration,
+          String artworkUrl,String mid,String mediaMid,int songType) {
         this.midi = false;
-        this.id = 1_000_000_000_000L + cloudId;
+        this.platform=platform;
+        this.id=platform.trackId(cloudId);
+        this.mid=mid;
+        this.mediaMid=mediaMid;
+        this.songType=songType;
         this.cloudId = cloudId;
         this.title = title;
         this.artist = artist;

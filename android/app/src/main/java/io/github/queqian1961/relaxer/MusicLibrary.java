@@ -28,21 +28,79 @@ public final class MusicLibrary extends SQLiteOpenHelper {
     private final ContentResolver resolver;
 
     public MusicLibrary(Context context) {
-        super(context.getApplicationContext(), "relaxer.db", null, 2);
+        super(context.getApplicationContext(), "relaxer.db", null, 3);
         this.context = context.getApplicationContext();
         this.resolver = this.context.getContentResolver();
     }
 
+    @Override public void onConfigure(SQLiteDatabase db){db.setForeignKeyConstraintsEnabled(true);}
     @Override public void onCreate(SQLiteDatabase db) {
         // Never reuse IDs retained by the player after the last song was removed.
         db.execSQL("CREATE TABLE tracks (id INTEGER PRIMARY KEY AUTOINCREMENT,"
                 + "uri TEXT NOT NULL UNIQUE, title TEXT NOT NULL, artist TEXT NOT NULL,"
                 + "album TEXT NOT NULL, duration INTEGER NOT NULL, favorite INTEGER NOT NULL DEFAULT 0,"
                 + "last_played INTEGER NOT NULL DEFAULT 0, lyrics BLOB, midi INTEGER NOT NULL DEFAULT 0)");
+        createPlaylists(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
         if (from < 2) db.execSQL("ALTER TABLE tracks ADD COLUMN midi INTEGER NOT NULL DEFAULT 0");
+        if (from < 3) createPlaylists(db);
+    }
+
+    private static void createPlaylists(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE playlists (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE)");
+        db.execSQL("CREATE TABLE members (seq INTEGER PRIMARY KEY AUTOINCREMENT,"
+                +" playlist INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,"
+                +" track INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, UNIQUE(playlist,track))");
+        db.execSQL("CREATE INDEX member_track ON members(track)");
+    }
+    List<Playlist> playlists(){
+        List<Playlist> result=new ArrayList<>();
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT p.id,p.name,m.track FROM playlists p "
+                +"LEFT JOIN members m ON p.id=m.playlist ORDER BY p.id DESC,m.seq",null)){
+            List<Long> ids=null;
+            long current=0;
+            while(c.moveToNext()){
+                if(current!=c.getLong(0)){
+                    current=c.getLong(0);
+                    ids=new ArrayList<>();
+                    result.add(new Playlist(current,c.getString(1),ids));
+                }
+                if(!c.isNull(2))ids.add(c.getLong(2));
+            }
+        }
+        return result;
+    }
+    long writePlaylist(long id,String name,List<Long> songs,boolean replace){
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransaction();
+        try{
+            if(name!=null){
+                ContentValues fields=new ContentValues();
+                fields.put("name",Playlist.clean(name));
+                try{
+                    if(id==Playlist.NONE)id=db.insertOrThrow("playlists",null,fields);
+                    else db.update("playlists",fields,"id=?",new String[]{Long.toString(id)});
+                }catch(android.database.sqlite.SQLiteConstraintException duplicate){
+                    throw new IllegalArgumentException("已有同名歌单，请换个名字");
+                }
+            }
+            if(id<=0)throw new IllegalArgumentException("请选择自建歌单");
+            if(replace)db.delete("members","playlist=?",new String[]{Long.toString(id)});
+            if(songs!=null){
+                try(android.database.sqlite.SQLiteStatement add=db.compileStatement(
+                        "INSERT OR IGNORE INTO members(playlist,track) SELECT ?,id FROM tracks WHERE id=?")){
+                    add.bindLong(1,id);
+                    for(long track:songs){add.bindLong(2,track);add.executeInsert();}
+                }
+            }
+            db.setTransactionSuccessful();
+            return id;
+        }finally{db.endTransaction();}
+    }
+    void deletePlaylist(long id){
+        if(id>0)getWritableDatabase().delete("playlists","id=?",new String[]{Long.toString(id)});
     }
 
     public List<Track> all() {

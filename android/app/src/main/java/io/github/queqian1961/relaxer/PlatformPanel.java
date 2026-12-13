@@ -1,0 +1,215 @@
+package io.github.queqian1961.relaxer;
+
+import android.app.Dialog;
+import android.graphics.*;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+import static io.github.queqian1961.relaxer.MainActivity.*;
+
+/** Common platform controls for the home bar, discovery, search and the drawer. */
+final class PlatformPanel {
+    private static final int FILL=-1,WRAP=-2;
+    private final MainActivity a;
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private final ExecutorService workers=Executors.newFixedThreadPool(2);
+    private final List<ImageButton> icons=new ArrayList<>();
+    private MusicPlatform selected;
+    private boolean closed;
+
+    PlatformPanel(MainActivity a){
+        this.a=a;
+        MusicAccount.init(a);
+        selected=MusicPlatform.read(a.getSharedPreferences("catalog",0).getString("source",""));
+    }
+    MusicPlatform current(){return selected;}
+    private int icon(MusicPlatform p){return p==MusicPlatform.QQ?R.drawable.qq:R.drawable.netease;}
+    private void update(ImageButton v){
+        v.setImageResource(icon(selected));
+        v.setContentDescription("音乐平台，当前"+selected.title+"，长按切换到"+selected.other().title);
+        v.setTooltipText("长按切换到"+selected.other().title);
+    }
+    ImageButton button(){
+        ImageButton v=a.icon(icon(selected),"音乐平台",view->show());
+        v.clearColorFilter();a.pad(v,11,11);update(v);
+        v.setOnLongClickListener(view->{select(selected.other());return true;});
+        icons.add(v);return v;
+    }
+    void select(MusicPlatform p){
+        if(selected==p)return;
+        selected=p;
+        a.getSharedPreferences("catalog",0).edit().putString("source",p.name()).apply();
+        for(ImageButton button:icons){update(button);if(button.isShown())a.bounce(button);}
+        a.platformChanged(true);
+        a.notice("已切换到"+p.title);
+    }
+    private boolean alive(Dialog dialog){return !closed && dialog.isShowing() && !a.isFinishing();}
+    void show(){
+        a.catalog().cancelSelection();
+        LinearLayout panel=a.sheetContent("音乐平台");
+        LinearLayout rows=a.column();
+        ScrollView scroll=new ScrollView(a);scroll.addView(rows);
+        boolean compact=a.availableDp()<318;
+        a.add(panel,scroll,FILL,Math.min(compact?160:202,Math.max(96,a.availableDp()-116)),0);
+        for(MusicPlatform p:MusicPlatform.values()){
+            boolean on=p==selected;
+            LinearLayout row=a.row();a.buttonBg(row,on?0xff3b2735:0xff2c2a35,18);
+            row.setSelected(on);a.pad(row,12,0);a.add(rows,row,FILL,72,0);a.margin(row,14,4,14,4);
+            ImageView icon=new ImageView(a);icon.setImageResource(icon(p));a.add(row,icon,34,34,0);
+            LinearLayout info=a.column();
+            a.add(info,a.label(p.title,16,INK,true),FILL,26,0);
+            TextView status=a.label(on?"当前使用":"点击切换",13,on?RED:MUTED,false);
+            a.add(info,status,FILL,21,0);a.add(row,info,0,WRAP,1);a.margin(info,11,0,5,0);
+            boolean saved=MusicAccount.saved(p);
+            TextView login=a.label(saved?"账号":"登录",14,on?0xffffa7ba:INK,true);
+            login.setGravity(Gravity.CENTER);a.buttonBg(login,on?0xff573245:0xff403e4b,22);
+            login.setContentDescription((saved?"管理":"登录")+p.title+(saved?"账号":""));
+            a.add(row,login,64,44,0);
+            row.setOnClickListener(v->{a.dismissSheet();select(p);});
+            login.setOnClickListener(v->{if(saved)manage(p);else login(p);});
+            if(saved){
+                workers.execute(()->{
+                    MusicAccount account=MusicAccount.current(p);
+                    ui.post(()->{
+                        if(!closed && status.isAttachedToWindow() && account!=null)
+                            status.setText((on?"当前 · ":"")+(account.name.isEmpty()?"已保存账号":account.name));
+                    });
+                });
+            }
+        }
+        TextView hint=a.label("长按顶部平台图标，可直接切换音源",13,MUTED,false);
+        hint.setGravity(Gravity.CENTER);
+        if(!compact)a.add(rows,hint,FILL,42,0);
+        a.presentSheet();
+    }
+    void unavailable(Track track){
+        MusicPlatform p=track.platform;
+        LinearLayout panel=a.sheetContent(track.title);
+        TextView note=a.label(p.title+"暂未提供这首歌的完整音源",14,MUTED,false);
+        note.setSingleLine(false);note.setMaxLines(2);
+        a.add(panel,note,FILL,44,0);a.margin(note,22,0,18,0);
+        boolean saved=MusicAccount.saved(p);
+        a.option(panel,icon(p),saved?"查看"+p.title+"账号":"登录"+p.title,()->{
+            if(saved)manage(p);else login(p);
+        });
+        a.option(panel,R.drawable.external,"在"+p.title+"中打开",()->a.catalog().openSong(track));
+        a.presentSheet();
+    }
+    private void manage(MusicPlatform p){
+        LinearLayout panel=a.sheetContent(p.title+"账号");
+        TextView state=a.label("正在验证登录状态…",14,MUTED,false);
+        a.add(panel,state,FILL,40,0);a.margin(state,22,0,16,0);
+        a.option(panel,R.drawable.playlists,"我的云端歌单",()->mine(p));
+        a.option(panel,R.drawable.refresh,"重新登录",()->login(p));
+        a.option(panel,R.drawable.close,"退出登录",()->a.confirm("退出"+p.title+"？",
+                "清除此设备上的登录信息和该平台的在线播放队列。其他平台账号和本地歌单会保留。","退出登录",()->{
+                    MusicAccount.forget(p);
+                    if(a.player()!=null)a.player().signedOut(p);
+                    if(selected==p)a.platformChanged(false);
+                    a.notice("已退出"+p.title);
+                }));
+        Dialog dialog=a.presentSheet();
+        Future<?> check=workers.submit(()->{
+            try{
+                MusicAccount account=MusicAccount.current(p);
+                MusicAccount valid=account==null?null:account.verified();
+                ui.post(()->{
+                    if(!alive(dialog))return;
+                    state.setText(valid==null?"会话已失效，请重新登录":valid.name.isEmpty()?"已登录":"已登录 · "+valid.name);
+                });
+            }catch(Exception error){ui.post(()->{if(alive(dialog))state.setText("暂时无法验证，请检查网络");});}
+        });
+        dialog.setOnDismissListener(d->check.cancel(true));
+    }
+    private void mine(MusicPlatform p){
+        LinearLayout panel=a.sheetContent(p.title+" · 我的歌单");
+        ScrollView scroll=new ScrollView(a);LinearLayout items=a.column();scroll.addView(items);
+        a.add(panel,scroll,FILL,Math.min(410,Math.max(110,a.availableDp()-132)),0);
+        TextView hint=a.label("正在读取歌单…",15,MUTED,false);
+        hint.setGravity(Gravity.CENTER);a.add(items,hint,FILL,80,0);
+        Dialog dialog=a.presentSheet();
+        Future<?> task=workers.submit(()->{
+            try{
+                MusicAccount account=MusicAccount.current(p);
+                if(account==null)throw new IllegalStateException();
+                List<CloudMusic.Playlist> lists=CloudMusic.mine(account);
+                ui.post(()->{
+                    if(!alive(dialog))return;
+                    if(lists.isEmpty()){hint.setText("账号下暂时没有可用的歌单");return;}
+                    items.removeAllViews();
+                    for(CloudMusic.Playlist list:lists)a.option(items,R.drawable.playlists,list.name,()->a.openCollection(list));
+                });
+            }catch(Exception error){ui.post(()->{
+                if(alive(dialog)){hint.setText("读取失败，点此检查账号或重新登录");hint.setOnClickListener(v->manage(p));}
+            });}
+        });
+        dialog.setOnDismissListener(d->task.cancel(true));
+    }
+    private void login(MusicPlatform p){
+        LinearLayout panel=a.sheetContent("登录"+p.title);
+        boolean wide=a.landscape();
+        int size=Math.max(124,Math.min(wide?178:212,a.availableDp()-(wide?120:245)));
+        LinearLayout body=wide?a.row():a.column();body.setGravity(Gravity.CENTER);
+        a.add(panel,body,FILL,WRAP,0);a.margin(body,12,6,12,4);
+        ImageView image=new ImageView(a);image.setBackground(a.rounded(Color.WHITE,18));a.pad(image,10,10);
+        image.setContentDescription(p.title+"登录二维码");a.add(body,image,size,size,0);image.setVisibility(View.INVISIBLE);
+        LinearLayout detail=a.column();detail.setGravity(Gravity.CENTER);
+        a.add(body,detail,wide?0:FILL,WRAP,wide?1:0);
+        TextView status=a.label("正在获取登录二维码…",15,INK,true);
+        status.setSingleLine(false);status.setGravity(Gravity.CENTER);a.add(detail,status,FILL,58,0);
+        TextView note=a.label("登录信息仅加密保存在本机",13,MUTED,false);note.setGravity(Gravity.CENTER);
+        a.add(detail,note,FILL,26,0);
+        TextView retry=a.label("刷新二维码",15,RED,true);retry.setGravity(Gravity.CENTER);a.buttonBg(retry,0xff402938,22);
+        a.add(detail,retry,130,44,0);a.margin(retry,0,10,0,0);
+        Dialog dialog=a.secureSheet();
+        Future<?> task=workers.submit(()->{
+            try{
+                ScanLogin scan=new ScanLogin(p);
+                Bitmap bitmap=scan.start();
+                ui.post(()->{
+                    if(!alive(dialog))return;
+                    image.setImageBitmap(bitmap);image.setVisibility(View.VISIBLE);
+                    status.setText("请用"+(p==MusicPlatform.QQ?"手机QQ":"网易云音乐App")+"扫码并确认");
+                });
+                long expires=SystemClock.elapsedRealtime()+150000;
+                while(SystemClock.elapsedRealtime()<expires){
+                    Thread.sleep(1900);
+                    ScanLogin.State result=scan.poll();
+                    if(result==ScanLogin.State.WAIT)continue;
+                    if(result==ScanLogin.State.EXPIRED)break;
+                    if(result==ScanLogin.State.CANCELED){end(dialog,image,status,"登录已取消，可刷新重试");return;}
+                    if(result==ScanLogin.State.SCANNED){
+                        ui.post(()->{if(alive(dialog))status.setText("已扫码，请在手机上确认");});continue;
+                    }
+                    ui.post(()->{if(alive(dialog))status.setText("正在验证音乐账号…");});
+                    MusicAccount account=scan.verify();
+                    String encrypted=account.seal();
+                    ui.post(()->{
+                        if(!alive(dialog))return;
+                        MusicAccount.accept(account,encrypted);
+                        dialog.dismiss();
+                        if(p==selected)a.platformChanged(false);else select(p);
+                        a.notice(p.title+"登录成功"+(account.name.isEmpty()?"":" · "+account.name));
+                    });
+                    return;
+                }
+                end(dialog,image,status,"二维码已过期，请刷新");
+            }catch(InterruptedException stopped){Thread.currentThread().interrupt();}
+            catch(Exception | LinkageError unavailable){end(dialog,image,status,"暂时无法完成登录，请刷新重试");}
+        });
+        dialog.setOnDismissListener(d->{task.cancel(true);image.setImageDrawable(null);});
+        retry.setOnClickListener(v->login(p));
+    }
+    private void end(Dialog dialog,ImageView image,TextView status,String text){
+        ui.post(()->{
+            if(!alive(dialog))return;
+            image.setImageDrawable(null);image.setBackground(a.rounded(SOFT,18));
+            image.setVisibility(View.VISIBLE);image.setImageResource(R.drawable.refresh);image.setColorFilter(MUTED);
+            a.pad(image,48,48);status.setText(text);
+        });
+    }
+    void close(){closed=true;workers.shutdownNow();ui.removeCallbacksAndMessages(null);}
+}

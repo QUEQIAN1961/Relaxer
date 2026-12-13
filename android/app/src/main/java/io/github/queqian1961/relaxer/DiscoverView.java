@@ -18,7 +18,7 @@ import static io.github.queqian1961.relaxer.MainActivity.*;
 /** Lazily loads the public catalog while the local player stays available. */
 final class DiscoverView extends LinearLayout {
     private static final int FILL=-1, WRAP=-2;
-    private static final long[] FEEDS={0,CloudMusic.HOT,CloudMusic.RISING};
+    private static final String[] QQ_NAMES={"新歌榜","热歌榜","流行指数"};
     private static final String[] NAMES={"新歌速递","热歌榜","飙升榜"};
     private final MainActivity a;
     private final ExecutorService requests=Executors.newFixedThreadPool(3);
@@ -27,6 +27,8 @@ final class DiscoverView extends LinearLayout {
     private final LruCache<String,List<Track>> pages=new LruCache<>(5);
     private final LruCache<String,int[]> anchors=new LruCache<>(6);
     private String pageKey;
+    private int homeRevision;
+    private Future<?> homeSongs,homeLists;
     private int slide;
     private final HorizontalScrollView rail;
     private final LruCache<String,Bitmap> cache=new LruCache<String,Bitmap>(10*1024*1024) {
@@ -34,9 +36,9 @@ final class DiscoverView extends LinearLayout {
     };
     private final Map<String,Set<ImageView>> waiting=new HashMap<>();
     private final Handler main=new Handler(Looper.getMainLooper());
-    private final LinearLayout header, search, cards, featured, tabs;
+    private final LinearLayout header, search, cards, featured, tabs, sectionBar;
     private final TextView caption, status, section;
-    private final ImageButton back, clear;
+    private final ImageButton back, clear, menu, saveList, playList;
     private final EditText input;
     private final ListView list;
     private final SongAdapter adapter=new SongAdapter();
@@ -48,7 +50,7 @@ final class DiscoverView extends LinearLayout {
     private long previousCollection;
     private String previousName="";
     private long collection, highlighted, loading;
-    private String query="", collectionName="";
+    private String query="", collectionName="", collectionCover="";
 
     DiscoverView(MainActivity context, Bundle state){
         super(context);
@@ -59,6 +61,7 @@ final class DiscoverView extends LinearLayout {
             query=state.getString("cloudQuery","");
             collection=state.getLong("cloudList");
             collectionName=state.getString("cloudName","");
+            collectionCover=state.getString("cloudCover","");
             previousCollection=state.getLong("previousCollection");
             previousName=state.getString("previousName","");
             searching=state.getBoolean("cloudSearching");
@@ -66,20 +69,17 @@ final class DiscoverView extends LinearLayout {
         }
         header=a.row();
         header.setPadding(a.dp(18),0,a.dp(6),0);
+        menu=a.menuIcon();
+        a.add(header,menu,48,48,0);
+        a.margin(menu,-12,0,4,0);
         back=a.icon(R.drawable.back,"返回发现",v->back());
         a.add(header,back,48,48,0);
         a.margin(back,-14,0,0,0);
-        caption=a.label("发现音乐",25,INK,true);
+        caption=a.label("发现音乐",getResources().getConfiguration().screenWidthDp<360?21:25,INK,true);
         boolean wide=a.landscape();
         shortPage=getResources().getConfiguration().screenHeightDp<(wide?360:600);
         a.add(header,caption,0,FILL,1);
-        ImageView source=new ImageView(a);
-        source.setImageResource(R.drawable.netease);
-        source.setContentDescription("当前音源：网易云音乐");
-        source.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        source.setOnClickListener(v->a.notice("音源为网易云音乐 · 使用公开曲目"));
-        source.setPadding(a.dp(10),a.dp(10),a.dp(10),a.dp(10));
-        a.add(header,source,46,46,0);
+        a.add(header,a.platforms().button(),48,48,0);
         a.add(header,a.icon(R.drawable.search,"在线搜索",v->showSearch(true)),48,48,0);
         a.add(header,a.icon(R.drawable.refresh,"刷新发现",v->{
             if(a.motion())v.animate().rotationBy(360).setDuration(400).start();
@@ -90,13 +90,14 @@ final class DiscoverView extends LinearLayout {
         search=a.row();
         search.setBackground(a.rounded(SOFT,15));
         a.add(search,a.icon(R.drawable.back,"收起在线搜索",v->back()),48,48,0);
+        a.add(search,a.platforms().button(),46,48,0);
         input=new EditText(a);
         input.setBackground(null);
         input.setSingleLine();
         input.setTextSize(15);
         input.setTextColor(INK);
         input.setHintTextColor(MUTED);
-        input.setHint("搜索网易云音乐");
+        input.setHint("搜索"+a.platform().title);
         input.setText(state==null?query:state.getString("draft",query));
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(80)});
         input.setImeOptions(EditorInfo.IME_ACTION_SEARCH|EditorInfo.IME_FLAG_NO_EXTRACT_UI);
@@ -115,7 +116,7 @@ final class DiscoverView extends LinearLayout {
             }
         });
         a.add(search,clear,44,48,0);
-        a.add(search,a.icon(R.drawable.search,"搜索网易云音乐",v->submit()),48,48,0);
+        a.add(search,a.icon(R.drawable.search,"提交在线搜索",v->submit()),48,48,0);
         a.add(this,search,FILL,48,0);
         a.margin(search,15,wide?4:7,15,wide?4:7);
         showSearch(false);
@@ -156,9 +157,19 @@ final class DiscoverView extends LinearLayout {
         }
         a.add(top,tabs,FILL,46,0);
         a.margin(tabs,16,shortPage?4:10,16,8);
+        sectionBar=a.row();
         section=a.label("",17,INK,true);
-        a.add(top,section,FILL,48,0);
-        a.margin(section,18,0,18,0);
+        section.setSingleLine(false);section.setMaxLines(2);
+        a.add(sectionBar,section,0,FILL,1);
+        saveList=a.icon(R.drawable.outline,"收藏在线歌单",v->{
+            if(collection<=0)return;
+            a.bookmark(new CloudMusic.Playlist(a.platform(),collection,collectionName,collectionCover));
+            updateHeart();a.bounce(v);
+        });
+        playList=a.icon(R.drawable.play,"播放歌单中的可用歌曲",v->playFirstAvailable(songs));
+        a.add(sectionBar,saveList,48,48,0);
+        a.add(sectionBar,playList,48,48,0);
+        a.add(top,sectionBar,FILL,56,0);a.margin(sectionBar,18,0,6,0);
         status=a.label("",14,MUTED,false);
         status.setGravity(Gravity.CENTER);
         status.setOnClickListener(v->{if(failed)reload(true);});
@@ -176,6 +187,28 @@ final class DiscoverView extends LinearLayout {
         featured.setVisibility(GONE);
     }
 
+    void platformChanged(boolean switching){
+        cancelSelection();
+        if(feedRequest!=null)feedRequest.cancel(true);
+        if(playlistRequest!=null)playlistRequest.cancel(true);
+        if(homeSongs!=null)homeSongs.cancel(true);
+        if(homeLists!=null)homeLists.cancel(true);
+        revision++;featuredRevision++;homeRevision++;
+        playlistRequest=null;
+        pageKey=null;cards.removeAllViews();rail.scrollTo(0,0);
+        pages.evictAll();anchors.evictAll();
+        if(switching){
+            previousCollection=collection=0;collectionName=collectionCover=previousName="";
+            // Only a search that is visible and already submitted follows the quick switch.
+            if(!active){
+                searching=false;showSearch(false);input.setText("");query="";
+            }
+        }
+        input.setHint("搜索"+a.platform().title);
+        slide=a.platform()==MusicPlatform.QQ?24:-24;
+        started=active;
+        if(active)reload(true);
+    }
     void save(Bundle state){
         remember();
         int[] anchor=anchors.get(key());
@@ -185,6 +218,7 @@ final class DiscoverView extends LinearLayout {
         state.putString("cloudQuery",query);
         state.putLong("cloudList",collection);
         state.putString("cloudName",collectionName);
+        state.putString("cloudCover",collectionCover);
         state.putString("draft",input.getText().toString());
         state.putBoolean("cloudSearching",searching);
         state.putLong("previousCollection",previousCollection);
@@ -203,7 +237,7 @@ final class DiscoverView extends LinearLayout {
         active=show;
         player=service;
         setVisibility(show?VISIBLE:GONE);
-        if(!show){cancelSelection();return;}
+        if(!show){if(!a.homeShowing())cancelSelection();return;}
         if(!started){started=true; reload(false);}
         long current=service==null || service.current()==null ? 0 : service.current().id;
         if(highlighted!=current){highlighted=current;adapter.notifyDataSetChanged();}
@@ -216,6 +250,13 @@ final class DiscoverView extends LinearLayout {
         collection=0;
         slide=28;
         reload(false);
+    }
+    boolean atRoot(){return !searching && query.isEmpty() && collection==0;}
+    void resetCollection(){
+        remember();++revision;
+        if(feedRequest!=null)feedRequest.cancel(true);
+        searching=false;showSearch(false);input.setText("");
+        started=false;pageKey=null;query="";collection=0;
     }
     boolean back(){
         if(searching){
@@ -232,9 +273,16 @@ final class DiscoverView extends LinearLayout {
             return true;
         }
         if(query.isEmpty() && collection==0) return false;
+        remember();
         input.setText("");
         query="";
         collection=0;
+        if(a.leaveCollection()){
+            started=false;pageKey=null;
+            ++revision;
+            if(feedRequest!=null)feedRequest.cancel(true);
+            return true;
+        }
         slide=-28;reload(false);
         return true;
     }
@@ -245,6 +293,8 @@ final class DiscoverView extends LinearLayout {
     }
     private void displayResults(List<Track> result,int direction){
         songs=result;
+        playList.setEnabled(!result.isEmpty());
+        playList.setAlpha(result.isEmpty()?.45f:1);
         if(!query.isEmpty())section.setText("搜索结果  ·  "+result.size()+"首");
         status.setText("没有找到歌曲，试试其他关键词");
         status.setVisibility(songs.isEmpty()?VISIBLE:GONE);
@@ -264,12 +314,18 @@ final class DiscoverView extends LinearLayout {
         int generation=++revision;
         boolean landing=collection==0 && query.isEmpty();
         back.setVisibility(landing?GONE:VISIBLE);
+        menu.setVisibility(landing?VISIBLE:GONE);
         caption.setText(landing?"发现音乐":collection>0?"歌单":"在线搜索");
         section.setText(collection>0?collectionName:query);
-        section.setVisibility(landing?GONE:VISIBLE);
+        sectionBar.setVisibility(landing?GONE:VISIBLE);
+        saveList.setVisibility(collection>0?VISIBLE:GONE);
+        playList.setVisibility(collection>0?VISIBLE:GONE);
+        playList.setEnabled(false);playList.setAlpha(.45f);
+        if(collection>0)updateHeart();
         tabs.setVisibility(landing?VISIBLE:GONE);
         for(int i=0;i<tabs.getChildCount();i++){
             TextView t=(TextView)tabs.getChildAt(i);
+            t.setText((a.platform()==MusicPlatform.QQ?QQ_NAMES:NAMES)[i]);
             t.setTextColor(i==feed?RED:MUTED);
             t.setSelected(i==feed);
             a.buttonBg(t,i==feed?0xff39232f:0,14);
@@ -285,10 +341,12 @@ final class DiscoverView extends LinearLayout {
         status.setText("正在加载音乐…");
         status.setVisibility(VISIBLE);
         final String text=query;
-        final long id=landing?FEEDS[feed]:collection;
+        final long id=collection;
+        final int chart=feed;
+        MusicPlatform platform=a.platform();
         feedRequest=requests.submit(()->{
             try {
-                List<Track> result=CloudMusic.songs(id,text);
+                List<Track> result=CloudMusic.songs(platform,chart,id,text);
                 main.post(()->{
                     if(closed || generation!=revision)return;
                     if(!result.isEmpty())pages.put(pageKey,result);
@@ -305,10 +363,11 @@ final class DiscoverView extends LinearLayout {
     }
     private void loadPlaylists(){
         int generation=++featuredRevision;
+        MusicPlatform platform=a.platform();
         if(playlistRequest!=null)playlistRequest.cancel(true);
         playlistRequest=requests.submit(()->{
             try {
-                List<CloudMusic.Playlist> result=CloudMusic.featured();
+                List<CloudMusic.Playlist> result=CloudMusic.featured(platform);
                 main.post(()->{
                     if(closed || generation!=featuredRevision)return;
                     cards.removeAllViews();
@@ -324,15 +383,7 @@ final class DiscoverView extends LinearLayout {
                         name.setGravity(Gravity.TOP);
                         a.add(card,name,width,a.landscape()?21:40,0);
                         a.margin(name,0,shortPage?4:7,0,0);
-                        card.setOnClickListener(v->{
-                            searching=false;showSearch(false);
-                            input.setText("");
-                            query="";
-                            collection=p.id;
-                            collectionName=p.name;
-                            slide=32;
-                            reload(false);
-                        });
+                        card.setOnClickListener(v->openCollection(p));
                         a.add(cards,card,width,WRAP,0);
                         a.margin(card,0,0,12,0);
                     }
@@ -367,23 +418,61 @@ final class DiscoverView extends LinearLayout {
             });
         });
     }
-    private void play(Track song){
+    private void updateHeart(){
+        boolean on=a.isBookmarked(collection);
+        saveList.setImageResource(on?R.drawable.heart:R.drawable.outline);
+        saveList.setColorFilter(on?RED:INK);
+        saveList.setContentDescription(on?"取消收藏在线歌单":"收藏在线歌单");
+    }
+    void openCollection(CloudMusic.Playlist p){
+        searching=false;showSearch(false);input.setText("");
+        query="";collection=p.id;collectionName=p.name;collectionCover=p.cover;slide=32;
+        if(started)reload(false);
+    }
+    void requestHome(boolean needSongs,boolean needLists,DailyHome home){
+        int generation=homeRevision;
+        MusicPlatform platform=a.platform();
+        if(needSongs)homeSongs=requests.submit(()->{
+            try{
+                List<Track> result=CloudMusic.songs(platform,0,0,"");
+                main.post(()->{if(!closed && generation==homeRevision)home.onlineSongs(result);});
+            }catch(Exception error){main.post(()->{if(!closed && generation==homeRevision)home.onlineSongs(Collections.emptyList());});}
+        });
+        if(needLists)homeLists=requests.submit(()->{
+            try{
+                List<CloudMusic.Playlist> result=CloudMusic.featured(platform);
+                main.post(()->{if(!closed && generation==homeRevision)home.onlineLists(result);});
+            }catch(Exception error){main.post(()->{if(!closed && generation==homeRevision)home.onlineLists(Collections.emptyList());});}
+        });
+    }
+    private void play(Track song){play(song,songs);}
+    void playFirstAvailable(List<Track> mix){
+        if(!mix.isEmpty())play(mix.get(0),mix,true);
+    }
+    void play(Track song,List<Track> current){
+        play(song,current,false);
+    }
+    private void play(Track song,List<Track> current,boolean any){
         if(player==null || !player.ready() || loading==song.id)return;
         a.dismissKeyboard();
         cancelSelection();
         int request=++selection;
         loading=song.id;
+        if(!active)a.notice("正在连接"+song.platform.title+"…");
         adapter.notifyDataSetChanged();
-        List<Track> current=songs;
         selectionRequest=requests.submit(()->{
             try{
                 Map<Long,String> urls=CloudMusic.streams(current);
                 main.post(()->{
-                    if(closed || request!=selection || !active || player==null)return;
+                    if(closed || request!=selection || (!active && !a.homeShowing()) || player==null)return;
                     cancelSelection();
-                    if(urls.containsKey(song.cloudId)) player.playOnline(current,urls,song);
-                    else a.confirm(song.title,"网易云音乐暂未提供这首歌的公开完整音源。可前往平台查看。",
-                            "打开网易云音乐",()->openSong(song));
+                    if(any){
+                        for(Track item:current)if(urls.containsKey(item.cloudId)){
+                            player.playOnline(current,urls,item);return;
+                        }
+                        a.notice("这组歌曲暂时没有可用音源，试试换一批");
+                    }else if(urls.containsKey(song.cloudId)) player.playOnline(current,urls,song);
+                    else a.platforms().unavailable(song);
                 });
             }catch(Exception unavailable){
                 main.post(()->{
@@ -404,7 +493,7 @@ final class DiscoverView extends LinearLayout {
     void openSong(Track song){
         try {
             a.startActivity(new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://music.163.com/song?id="+song.cloudId)));
+                    Uri.parse(song.platform.link(song.cloudId,song.mid))));
         }catch(ActivityNotFoundException e){
             a.notice("未找到可以打开链接的应用");
         }
@@ -419,7 +508,7 @@ final class DiscoverView extends LinearLayout {
     private final class SongRow extends LinearLayout {
         final ImageView art=a.image(9);
         final TextView name=a.label("",16,INK,true), by=a.label("",13,MUTED,false);
-        final ImageButton external=a.icon(R.drawable.external,"在网易云音乐中打开",v->openSong((Track)v.getTag()));
+        final ImageButton external=a.icon(R.drawable.external,"在平台中打开",v->openSong((Track)v.getTag()));
         SongRow(){
             super(a);
             setGravity(Gravity.CENTER_VERTICAL);
@@ -439,6 +528,7 @@ final class DiscoverView extends LinearLayout {
             name.setText(song.title);
             name.setTextColor(song.id==highlighted?RED:INK);
             by.setText(song.id==loading?"正在连接音源…":song.artist+(song.album.isEmpty()?"":" · "+song.album));
+            external.setContentDescription("在"+song.platform.title+"中打开");
             external.setTag(song);
         }
     }

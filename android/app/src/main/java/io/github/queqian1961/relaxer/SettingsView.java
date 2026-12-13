@@ -69,7 +69,8 @@ final class SettingsView extends LinearLayout {
         if(eqSummary!=null)setText(eqSummary,prefs.getBoolean("eq",false)?presetName():"已关闭");
     }
     private static void setText(TextView v,String text){if(!text.contentEquals(v.getText()))v.setText(text);}
-    private String bank(){return prefs.getBoolean("custom",false)?prefs.getString("bankName","自定义音色库"):"GeneralUser GS";}
+    String bank(){return prefs.getBoolean("custom",false)?prefs.getString("bankName","自定义音色库"):"GeneralUser GS";}
+    String eqName(){return prefs.getBoolean("eq",false)?presetName():"已关闭";}
     private String presetName(){
         int preset=prefs.getInt("preset",0);
         return preset<0 || preset>=ToneCurve.NAMES.length?"自定义":ToneCurve.NAMES[preset];
@@ -78,10 +79,8 @@ final class SettingsView extends LinearLayout {
         page=target;
         header.removeAllViews();content.removeAllViews();presets.clear();
         eqSummary=bankSummary=engine=timer=null;
-        if(target!=ROOT){
-            View back=a.icon(R.drawable.back,"返回",v->a.onBackPressed());
-            a.add(header,back,48,48,0);a.margin(back,-14,0,0,0);
-        }
+        View back=a.icon(R.drawable.back,"返回",v->a.onBackPressed());
+        a.add(header,back,48,48,0);a.margin(back,-14,0,0,0);
         a.add(header,a.label(TITLES[page],page==ROOT?26:23,INK,true),0,FILL,1);
         if(page==EQ || page==MIDI)
             a.add(header,a.icon(R.drawable.reset,"恢复默认",v->reset()),48,48,0);
@@ -211,6 +210,7 @@ final class SettingsView extends LinearLayout {
             if(a.player()!=null)a.player().updateRemember();
         });
         toggle(app,R.drawable.spark,0xffffb76d,"界面动效","motion",true,()->{});
+        toggle(app,R.drawable.discover,RED,"首页在线推荐","recommend",true,a::refreshHome);
         toggle(app,R.drawable.lyrics,0xff72d6c0,"歌词常亮","awake",false,a::keepLyricsAwake);
         heading("更多");
         item(panel(),R.drawable.info,0xffa2aaff,"关于 Relaxer","0.2.7 · 安卓预览",()->open(ABOUT));
@@ -334,8 +334,8 @@ final class SettingsView extends LinearLayout {
         replay.setOnClickListener(v->{if(a.player()!=null)a.player().replayMidi();});
     }
     private void about(){
-        heading("Relaxer  ·  0.2.7-android.4");
-        note(content,"本地音乐使用系统文件授权。发现页使用网易云音乐公开内容，搜索词在提交时发送。在线播放队列只保存在当前会话中。");
+        heading("Relaxer  ·  0.2.7-android.5");
+        note(content,"本地歌曲和自建歌单保存在设备上。首页可用当前平台补充推荐，可在设置中关闭。在线搜索词在提交或切换搜索平台时发送。扫码登录信息经加密后仅保存在本机。在线播放队列只保存在当前会话中。");
         heading("音频组件");
         note(content,"FluidSynth 2.6.3 · GeneralUser GS 2.0.3\nAndroid DynamicsProcessing / Equalizer");
         heading("开源许可与署名");

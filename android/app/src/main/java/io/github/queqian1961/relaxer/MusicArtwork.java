@@ -85,7 +85,7 @@ final class MusicArtwork extends Drawable {
 
     private void landscape(Canvas c, float width) {
         boolean wide = type == PANORAMA;
-        int[] colors = PALETTES[wide ? 0 : Math.floorMod(seed, PALETTES.length)];
+        int[] colors = PALETTES[Math.floorMod(seed, PALETTES.length)];
         float x = width * (wide ? .75f : .42f + Math.floorMod(seed, 22) / 100f);
         float y = wide ? 40 : 38;
         float r = wide ? 17 : 14;

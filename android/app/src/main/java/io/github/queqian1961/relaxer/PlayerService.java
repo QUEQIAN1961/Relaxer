@@ -42,6 +42,7 @@ public final class PlayerService extends Service {
     };
     long libraryVersion;
     private final Map<Long, Track> tracks = new LinkedHashMap<>();
+    private List<Playlist> lists=Collections.emptyList();
     private final Map<Long, Track> online = new HashMap<>();
     private final Map<Long, String> streams = new HashMap<>();
     private long resolvedAt;
@@ -84,6 +85,7 @@ public final class PlayerService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        MusicAccount.init(this);
         db = new MusicLibrary(this);
         prefs = getSharedPreferences("transport", MODE_PRIVATE);
         audio = getSystemService(AudioManager.class);
@@ -124,6 +126,14 @@ public final class PlayerService extends Service {
         pendingMs=queue.current()==id && sound().getBoolean("remember",true)?prefs.getInt("position",0):0;
     }
     boolean canReturnLocal(){return !online.isEmpty() && !savedIds("queue").isEmpty();}
+    void signedOut(MusicPlatform platform){
+        Track track=current();
+        if(track==null || track.platform!=platform)return;
+        stopPlayback();releasePlayer();
+        online.clear();streams.clear();
+        restoreLocal(savedIds("queue"));
+        readDetails();publish();
+    }
     void returnLocal(){
         if(online.isEmpty())return;
         List<Long> ids=savedIds("queue");
@@ -175,6 +185,32 @@ public final class PlayerService extends Service {
     }
     boolean ready() { return ready; }
     Collection<Track> library() { return Collections.unmodifiableCollection(tracks.values()); }
+    Track local(long id){return tracks.get(id);}
+    List<Playlist> playlists(){return lists;}
+    Playlist playlist(long id){
+        if(id==Playlist.FAVORITES){
+            List<Long> ids=new ArrayList<>();
+            for(Track t:tracks.values())if(t.favorite)ids.add(t.id);
+            return new Playlist(id,Playlist.LIKED,ids);
+        }
+        for(Playlist list:lists)if(list.id==id)return list;
+        return null;
+    }
+    void changeList(long id,String name,List<Long> songs,boolean replace,String success){
+        List<Long> snapshot=songs==null?null:new ArrayList<>(songs);
+        background(()->{
+            try{
+                if(name==null && snapshot==null)db.deletePlaylist(id);
+                else db.writePlaylist(id,name,snapshot,replace);
+                List<Playlist> result=db.playlists();
+                main.post(()->{
+                    if(destroyed)return;
+                    lists=result;libraryVersion++;
+                    changed();message(success);
+                });
+            }catch(IllegalArgumentException invalid){main.post(()->message(invalid.getMessage()));}
+        });
+    }
     private Track lookup(long id) { return online.containsKey(id) ? online.get(id) : tracks.get(id); }
     Track current() { return lookup(queue.current()); }
     Bitmap cover() { return cover; }
@@ -201,10 +237,12 @@ public final class PlayerService extends Service {
     private void refresh(Runnable callback) {
         background(() -> {
             List<Track> snapshot = db.all();
+            List<Playlist> savedLists=db.playlists();
             main.post(() -> {
                 if (destroyed) return;
                 tracks.clear();
                 for (Track t : snapshot) tracks.put(t.id, t);
+                lists=savedLists;
                 libraryVersion++;
                 if (callback != null) callback.run();
                 changed();
@@ -242,9 +280,11 @@ public final class PlayerService extends Service {
     void remove(long id) {
         background(() -> {
             db.remove(id);
+            List<Playlist> savedLists=db.playlists();
             main.post(() -> {
                 if (destroyed) return;
                 tracks.remove(id);
+                lists=savedLists;
                 libraryVersion++;
                 if (queue.items().contains(id)) {
                     long old = queue.current();
@@ -303,7 +343,7 @@ public final class PlayerService extends Service {
                 });
             });
             lyricsRequest=net.submit(() -> {
-                Lyrics parsed = CloudMusic.lyrics(t.cloudId);
+                Lyrics parsed = CloudMusic.lyrics(t);
                 main.post(() -> {
                     if (!destroyed && current() == t) { lyrics = parsed; changed(); }
                 });
@@ -594,7 +634,7 @@ public final class PlayerService extends Service {
     private void failed() {
         releasePlayer();
         stopPlayback();
-        message(online.containsKey(queue.current()) ? "在线音源暂时不可用，可在网易云音乐中打开"
+        message(online.containsKey(queue.current()) ? "音源暂时不可用，可在"+online.get(queue.current()).platform.title+"中打开"
                 : "无法播放，请检查音频格式或重新导入文件");
     }
     private void releasePlayer() {

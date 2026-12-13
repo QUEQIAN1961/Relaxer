@@ -8,12 +8,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.*;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import javax.net.ssl.HttpsURLConnection;
 
-/** Public NetEase catalog. No user cookies, persistent media URLs or local library data. */
+/** Platform-aware catalog. No credentials or playback URLs in track or playlist metadata. */
 final class CloudMusic {
     private static final String API = "https://music.163.com/api/";
     private static final int LIMIT = 40;
@@ -22,63 +20,24 @@ final class CloudMusic {
     static final class Playlist {
         final long id;
         final String name, cover;
-        Playlist(JSONObject p) {
-            id = p.optLong("id");
-            name = p.optString("name");
-            cover = cdn(p.optString("picUrl"));
+        final MusicPlatform platform;
+        Playlist(MusicPlatform platform,long id,String name,String cover){
+            this.platform=platform;this.id=id;this.name=name;this.cover=platform.media(cover,false);
+        }
+        Playlist(JSONObject p){
+            this(MusicPlatform.read(p.optString("platform")),p.optLong("id"),p.optString("name"),p.optString("picUrl"));
         }
     }
-
-    // Only accept the provider's HTTPS media hosts, even for legacy HTTP artwork fields.
-    private static String cdn(String value) {
-        if (value.startsWith("http://")) value = "https://" + value.substring(7);
-        try {
-            URL url = new URL(value);
-            if ("https".equals(url.getProtocol()) && url.getPort() == -1 && url.getUserInfo() == null
-                    && url.getHost().matches("[A-Za-z0-9-]+\\.music\\.126\\.net")
-                    && value.indexOf('\\') == -1) return value;
-        } catch (IOException ignored) {}
-        return "";
-    }
-
-    private static byte[] request(String url, String form, int max) throws IOException {
-        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-        HttpsURLConnection conn = (HttpsURLConnection)new URL(url).openConnection();
-        conn.setConnectTimeout(6500);
-        conn.setReadTimeout(8500);
-        conn.setUseCaches(false);
-        conn.setInstanceFollowRedirects(false);
-        conn.setRequestProperty("Referer", "https://music.163.com/");
-        conn.setRequestProperty("User-Agent", "Relaxer/0.2.7 Android");
-        try {
-            if (form != null) {
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type","application/x-www-form-urlencoded");
-                try (OutputStream out = conn.getOutputStream()) {
-                    out.write(form.getBytes(StandardCharsets.UTF_8));
-                }
-            }
-            if (conn.getResponseCode() != 200 || conn.getContentLengthLong() > max)
-                throw new IOException("Provider unavailable");
-            try (InputStream in = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n=in.read(buf)) != -1) {
-                    if (Thread.currentThread().isInterrupted() || out.size()+n>max)
-                        throw new IOException("Request stopped");
-                    out.write(buf,0,n);
-                }
-                return out.toByteArray();
-            }
-        } finally { conn.disconnect(); }
-    }
+    private static String cdn(String value){return MusicPlatform.NETEASE.media(value,false);}
     private static JSONObject json(String endpoint, String form) throws IOException, JSONException {
-        JSONObject data = new JSONObject(new String(request(API+endpoint,form,4*1024*1024),StandardCharsets.UTF_8));
+        MusicAccount account=MusicAccount.current(MusicPlatform.NETEASE);
+        JSONObject data=MusicHttp.fetch(API+endpoint,form,account==null?null:account.cookies(),MusicHttp.MAX_JSON).json();
         if (data.optInt("code") != 200) throw new IOException("Catalog unavailable");
         return data;
     }
 
-    static List<Playlist> featured() throws IOException, JSONException {
+    static List<Playlist> featured(MusicPlatform platform) throws IOException, JSONException {
+        if(platform==MusicPlatform.QQ)return QQMusic.featured();
         JSONArray result=json("personalized/playlist?limit=10",null).getJSONArray("result");
         List<Playlist> albums=new ArrayList<>();
         for (int i=0;i<Math.min(10,result.length());i++) {
@@ -88,7 +47,20 @@ final class CloudMusic {
         return albums;
     }
 
-    static List<Track> songs(long playlist, String query) throws IOException, JSONException {
+    static List<Playlist> mine(MusicAccount account)throws IOException,JSONException {
+        if(account.platform==MusicPlatform.QQ)return QQMusic.mine(account);
+        JSONArray result=MusicHttp.fetch(API+"user/playlist?uid="+account.uid+"&limit=100&offset=0",null,
+                account.cookies(),MusicHttp.MAX_JSON).json().getJSONArray("playlist");
+        List<Playlist> lists=new ArrayList<>();
+        for(int i=0;i<result.length();i++){
+            JSONObject p=result.getJSONObject(i);
+            if(p.optLong("id")>0)lists.add(new Playlist(account.platform,p.getLong("id"),p.optString("name"),p.optString("coverImgUrl")));
+        }
+        return lists;
+    }
+    static List<Track> songs(MusicPlatform platform,int feed,long collection,String query) throws IOException, JSONException {
+        if(platform==MusicPlatform.QQ)return QQMusic.songs(feed,collection,query);
+        long playlist=collection!=0?collection:feed==1?HOT:feed==2?RISING:0;
         if (query.isEmpty()) return fetch(playlist, query, null);
         try {
             List<Track> results=fetch(playlist,query,"cloudsearch/pc");
@@ -161,6 +133,10 @@ final class CloudMusic {
 
     // Authorize just the visible collection, not arbitrary tracks or downloaded audio.
     static Map<Long,String> streams(List<Track> tracks) throws IOException, JSONException {
+        if(tracks.isEmpty())return Collections.emptyMap();
+        MusicPlatform platform=tracks.get(0).platform;
+        for(Track t:tracks)if(t.platform!=platform || t.cloudId<=0)throw new IOException("Mixed providers");
+        if(platform==MusicPlatform.QQ)return QQMusic.streams(tracks);
         StringJoiner ids=new StringJoiner(",","[","]");
         for(Track t:tracks) if(t.cloudId>0) ids.add(String.valueOf(t.cloudId));
         JSONArray data=json("song/enhance/player/url/v1","ids="+Uri.encode(ids.toString())+
@@ -175,8 +151,10 @@ final class CloudMusic {
         return found;
     }
 
-    static Lyrics lyrics(long id) {
+    static Lyrics lyrics(Track track) {
+        long id=track.cloudId;
         try {
+            if(track.platform==MusicPlatform.QQ)return QQMusic.lyrics(track);
             JSONObject lrc=json("song/lyric?id="+id+"&lv=-1&tv=-1",null).optJSONObject("lrc");
             if(lrc!=null) return Lyrics.parse(lrc.optString("lyric").getBytes(StandardCharsets.UTF_8));
         } catch (IOException | JSONException | RuntimeException ignored) {}
@@ -184,9 +162,11 @@ final class CloudMusic {
     }
 
     static Bitmap image(String path,int size) {
-        if(cdn(path).isEmpty()) return null;
+        boolean qq=!MusicPlatform.QQ.media(path,false).isEmpty();
+        if(!qq && cdn(path).isEmpty())return null;
         try {
-            byte[] bytes=request(path+(path.contains("?")?"&":"?")+"param="+size+"y"+size,null,2*1024*1024);
+            byte[] bytes=MusicHttp.fetch(qq?path:path+(path.contains("?")?"&":"?")+"param="+size+"y"+size,
+                    null,null,2*1024*1024).bytes;
             BitmapFactory.Options opt=new BitmapFactory.Options();
             opt.inJustDecodeBounds=true;
             BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt);

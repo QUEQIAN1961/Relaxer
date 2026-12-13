@@ -1,0 +1,69 @@
+package io.github.queqian1961.relaxer;
+
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import javax.net.ssl.HttpsURLConnection;
+import org.json.*;
+
+/** No global cookie jar, redirects, disk cache or auth on artwork requests. */
+final class MusicHttp {
+    static final int MAX_JSON=4*1024*1024;
+    static final String NET="https://music.163.com", QQ="https://y.qq.com";
+    static final String CGI="https://u.y.qq.com/cgi-bin/musicu.fcg";
+    static class Reply {
+        byte[] bytes;
+        String location;
+        final Map<String,String> cookies=new HashMap<>();
+        String text(){return new String(bytes,StandardCharsets.UTF_8);}
+        JSONObject json() throws JSONException {return new JSONObject(text());}
+    }
+    static Reply fetch(String url,String body,String cookie,int max) throws IOException {
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+        URL target=new URL(url);
+        String host=target.getHost();
+        boolean net=host.equals("music.163.com") || host.endsWith(".music.126.net");
+        boolean login=host.equals("ssl.ptlogin2.qq.com") || host.equals("ssl.ptlogin2.graph.qq.com") ||
+                host.equals("graph.qq.com");
+        if(!"https".equals(target.getProtocol()) || target.getPort()!=-1 || target.getUserInfo()!=null)
+            throw new IOException();
+        if(cookie!=null && !(login || host.equals("music.163.com") || CGI.equals(url)))
+            throw new IOException("Invalid session destination");
+        HttpsURLConnection conn=(HttpsURLConnection)target.openConnection();
+        conn.setConnectTimeout(6500);conn.setReadTimeout(8500);
+        conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
+        conn.setRequestProperty("Referer",(login?"https://xui.ptlogin2.qq.com":net?NET:QQ)+"/");
+        conn.setRequestProperty("User-Agent","Relaxer/0.2.7 Android");
+        if(cookie!=null)conn.setRequestProperty("Cookie",cookie);
+        try{
+            if(body!=null){
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type",CGI.equals(url)?"application/json":"application/x-www-form-urlencoded");
+                try(OutputStream out=conn.getOutputStream()){out.write(body.getBytes(StandardCharsets.UTF_8));}
+            }
+            int code=conn.getResponseCode();
+            if(code!=200 && !(login && code>=300 && code<400))throw new IOException("Provider unavailable");
+            Reply result=new Reply();
+            result.location=conn.getHeaderField("Location");
+            for(Map.Entry<String,List<String>> header:conn.getHeaderFields().entrySet()){
+                if(!"Set-Cookie".equalsIgnoreCase(header.getKey()))continue;
+                for(String item:header.getValue()){
+                    String pair=item.split(";",2)[0];int idx=pair.indexOf('=');
+                    if(idx>0 && idx<pair.length()-1)result.cookies.put(pair.substring(0,idx).trim(),pair.substring(idx+1));
+                }
+            }
+            if(code!=200){result.bytes=new byte[0];return result;}
+            if(conn.getContentLengthLong()>max)throw new IOException("Response too large");
+            try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                byte[] buf=new byte[8192];int n;
+                while((n=in.read(buf))!=-1){
+                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+                    if(out.size()+n>max)throw new IOException("Response too large");
+                    out.write(buf,0,n);
+                }
+                result.bytes=out.toByteArray();return result;
+            }
+        }finally{conn.disconnect();}
+    }
+}

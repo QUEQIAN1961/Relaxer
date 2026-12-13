@@ -1,0 +1,38 @@
+package io.github.queqian1961.relaxer;
+
+import java.net.URI;
+import java.util.Locale;
+
+/** Stable names are persisted with bookmarks. Never interpret a QQ id as a NetEase id. */
+enum MusicPlatform {
+    NETEASE("网易云音乐",1_000_000_000_000L), QQ("QQ音乐",2_000_000_000_000L);
+    final String title;
+    final long base;
+    MusicPlatform(String title,long base){this.title=title;this.base=base;}
+    static MusicPlatform read(String key){return "QQ".equals(key)?QQ:NETEASE;}
+    MusicPlatform other(){return this==QQ?NETEASE:QQ;}
+    long trackId(long id){
+        if(id<=0 || id>=1_000_000_000_000L)throw new IllegalArgumentException();
+        return base+id;
+    }
+    String link(long id,String mid){
+        return this==QQ?"https://y.qq.com/n/ryqq/songDetail/"+mid:"https://music.163.com/song?id="+id;
+    }
+    String media(String raw,boolean audio){
+        if(raw==null || raw.isEmpty())return "";
+        if(raw.startsWith("http://"))raw="https://"+raw.substring(7);
+        if(raw.startsWith("//"))raw="https:"+raw;
+        try{
+            URI url=URI.create(raw);
+            if(!"https".equals(url.getScheme()) || url.getPort()!=-1 || url.getUserInfo()!=null
+                    || url.getHost()==null || url.getFragment()!=null)return "";
+            String host=url.getHost().toLowerCase(Locale.ROOT);
+            boolean ok=this==NETEASE?host.matches("[a-z0-9-]+\\.music\\.126\\.net"):
+                    audio?(host.equals("aqqmusic.tc.qq.com") || host.endsWith(".stream.qqmusic.qq.com")
+                            || host.endsWith(".stream.qqmusic.tc.qq.com")):
+                    (host.equals("y.gtimg.cn") || host.equals("music-file.y.qq.com")
+                            || host.equals("qpic.y.qq.com") || host.endsWith(".qpic.cn"));
+            return ok?raw:"";
+        }catch(IllegalArgumentException invalid){return "";}
+    }
+}

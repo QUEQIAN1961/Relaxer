@@ -28,6 +28,9 @@ foreach ($abi in $targets.Keys) {
     Copy-Item -LiteralPath "$tools\sysroot\usr\lib\$triple\libc++_shared.so" -Destination $lib -Force
     & "$tools\bin\clang.exe" "--target=$($compilerTarget)26" -O2 -fPIC -shared -Wall -Werror '-Wl,-z,max-page-size=16384' '-Wl,--no-undefined' "-I$fluid\include" "$PSScriptRoot\app\src\main\cpp\midi-render.c" "-L$lib" -lfluidsynth -o "$lib\librelaxermidi.so"
     if($LASTEXITCODE){throw "JNI build failed for $abi"}
+    $qr="$PSScriptRoot\..\third_party\qrcodegen"
+    & "$tools\bin\clang++.exe" "--target=$($compilerTarget)26" -std=c++17 -O2 -fPIC -shared -Wall -Werror '-Wl,-z,max-page-size=16384' '-Wl,--no-undefined' "-I$qr" "$PSScriptRoot\app\src\main\cpp\login-qr.cpp" "$qr\qrcodegen.cpp" -o "$lib\librelaxerqr.so"
+    if($LASTEXITCODE){throw "Login QR build failed for $abi"}
     & "$tools\bin\llvm-strip.exe" --strip-unneeded (Get-ChildItem -Path $lib -Filter '*.so').FullName
     if($LASTEXITCODE){throw "Native library strip failed for $abi"}
 }
