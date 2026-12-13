@@ -1,6 +1,6 @@
 # Runs against the independently signed preview only on the RelaxerTest emulator.
 param([string]$JavaHome = 'C:\Software\Java17',
-      [switch]$Restart, [switch]$UiPolish, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
+      [switch]$Restart, [switch]$UiPolish, [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
 $ErrorActionPreference = 'Stop'
 $sdk = Join-Path $Workspace 'tooling\sdk'
 $platform = "$sdk\platforms\android-35\android.jar"
@@ -53,7 +53,9 @@ try {
     }
     if($Restart){
         try {
-            foreach($phase in 'mixWrite','mixRestore'){
+            $phases=@('mixWrite','mixRestore')
+            if($OnlineResume){$phases+=@('onlineWrite','onlineRestore')}
+            foreach($phase in $phases){
                 OnTest shell am force-stop io.github.queqian1961.relaxer
                 $report = OnTest shell am instrument -w -e phase $phase "$probe/$probe.PlaybackProbe"
                 $report

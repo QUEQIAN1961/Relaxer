@@ -25,6 +25,8 @@ public final class PlaybackProbe extends Instrumentation {
             if ("mixWrite".equals(phase)) mixWrite();
             else if ("mixRestore".equals(phase)) mixRestore();
             else if ("mixCleanup".equals(phase)) mixCleanup();
+            else if ("onlineWrite".equals(phase)) onlineWrite();
+            else if ("onlineRestore".equals(phase)) onlineRestore();
             else if ("uiPolish".equals(phase)) uiPolish();
             else exercise();
             result.putString("result", "PASS actual PlayerService " + (phase.isEmpty()
@@ -225,6 +227,76 @@ public final class PlaybackProbe extends Instrumentation {
         android.view.MotionEvent motion=android.view.MotionEvent.obtain(down,event,action,100f,y,0);
         view.dispatchTouchEvent(motion);motion.recycle();
     }
+    private void onlineWrite() throws Exception {
+        bindAndLaunch();
+        SharedPreferences prefs = context.getSharedPreferences("transport",0);
+        require(context.getSharedPreferences("sound",0).edit().putBoolean("remember",true).commit(),"enable remember on test only");
+        String localBefore=prefs.getString("queue","");
+        require(!localBefore.isEmpty(),"previous local fallback exists");
+        Class<?> track = loader.loadClass(context.getPackageName()+".Track");
+        Class<?> provider = loader.loadClass(context.getPackageName()+".MusicPlatform");
+        Object qq=null;
+        for(Object candidate:provider.getEnumConstants())if(((Enum<?>)candidate).name().equals("QQ"))qq=candidate;
+        require(qq!=null,"QQ platform");
+        Constructor<?> ctor=track.getDeclaredConstructor(provider,long.class,String.class,String.class,String.class,long.class,String.class,String.class,String.class,int.class);
+        ctor.setAccessible(true);
+        Object song=ctor.newInstance(qq,991_888_113_339L,"QA transient song","QA","",24000L,
+                "", "fixtureSong", "fixtureMedia", 1);
+        long id=(Long)field(song,"id");
+        ExecutorService streamPool = (ExecutorService)field(service,"playbackNet");
+        CountDownLatch held = new CountDownLatch(2);
+        for(int i=0;i<2;i++)streamPool.submit(()->{held.countDown();try{blockStreams.await();}catch(InterruptedException e){Thread.currentThread().interrupt();}});
+        require(held.await(5,TimeUnit.SECONDS),"no live source request");
+        ui(()->{
+            method(service.getClass(),"playOnline",List.class,Map.class,track,List.class)
+                .invoke(service,Collections.singletonList(song),Collections.singletonMap(991_888_113_339L,"https://127.0.0.1:1/unused"),
+                        song,Collections.singletonList(song));
+            require(!prefs.contains("online_resume"),"unplayed online selection does not displace prior queue");
+            // Inject the same confirmed-track marker set when native playback starts.
+            setField(service,"confirmedOnlineId",id);
+            setField(service,"pendingMs",9300);
+            method(service.getClass(),"onTaskRemoved",Intent.class).invoke(service,new Intent());
+            method(service.getClass(),"stopPlayback").invoke(service);
+            return null;
+        });
+        String snap=prefs.getString("online_resume","");
+        require(!snap.isEmpty() && !snap.contains("https:") && !snap.contains("unused"),"only public identity saved, not the playback URL");
+        require(prefs.getString("queue","").equals(localBefore),"fallback local queue unchanged");
+        try(DataOutputStream o=new DataOutputStream(new FileOutputStream(new File(context.getCacheDir(),MIX_BACKUP+".online")))){
+            o.writeInt(android.os.Process.myPid());o.writeLong(id);
+        }
+    }
+
+    private void onlineRestore() throws Exception {
+        bindAndLaunch();
+        int oldPid;long id;
+        try(DataInputStream i=new DataInputStream(new FileInputStream(new File(context.getCacheDir(),MIX_BACKUP+".online")))){
+            oldPid=i.readInt();id=i.readLong();
+        }
+        require(oldPid!=android.os.Process.myPid(),"online checkpoint restored in new process");
+        ui(()->{
+            SharedPreferences s=context.getSharedPreferences("transport",0);
+            require(currentId()==id,"last transient song identity restored; current="+currentId()
+                    +", intended="+id+", snapshot="+s.contains("online_resume")
+                    +", remember="+context.getSharedPreferences("sound",0).getBoolean("remember",true));
+            require(Collections.singletonList(id).equals(method(service.getClass(),"queueItems").invoke(service)),"only the current discovery song is restored");
+            require((Integer)method(service.getClass(),"position").invoke(service)==9300,"9300ms initial position restored");
+            require(!(Boolean)field(service,"wantsPlay"),"launch remains paused");
+            require(((Map<?,?>)field(service,"streams")).isEmpty(),"no carried-over URL");
+            Object current=method(service.getClass(),"current").invoke(service);
+            require("fixtureMedia".equals(field(current,"mediaMid")),"provider media identifier preserved");
+            return null;
+        });
+        context.getSharedPreferences("sound",0).edit().putBoolean("remember",false).commit();
+        ui(()->{method(service.getClass(),"updateRemember").invoke(service);return null;});
+        require(!context.getSharedPreferences("transport",0).contains("online_resume"),"remember off clears online checkpoint");
+        new File(context.getCacheDir(),MIX_BACKUP+".online").delete();
+    }
+
+    private static void setField(Object obj,String name,Object value) throws Exception {
+        Field f=obj.getClass().getDeclaredField(name);f.setAccessible(true);f.set(obj,value);
+    }
+
     private static final long MIX_FIRST = 8_999_901_001L, MIX_LAST = 8_999_901_002L;
     private static final long MIX_SONG = 991_888_113_333L;
     private static final String MIX_BACKUP = "relaxer-qa-resume.backup";
@@ -386,6 +458,7 @@ public final class PlaybackProbe extends Instrumentation {
         db.delete("cloud_tracks","song=? AND title='QA online saved'",new String[]{Long.toString(MIX_SONG)});
         backup.delete();
         new File(context.getCacheDir(),MIX_BACKUP+".state").delete();
+        new File(context.getCacheDir(),MIX_BACKUP+".online").delete();
     }
     private android.database.sqlite.SQLiteDatabase qaDb() throws Exception {
         Object db=field(service,"db");

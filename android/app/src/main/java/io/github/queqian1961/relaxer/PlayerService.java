@@ -9,6 +9,8 @@ import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.*;
 import android.widget.Toast;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.*;
 import java.util.*;
@@ -50,6 +52,7 @@ public final class PlayerService extends Service {
     private final Map<Long, String> streams = new HashMap<>();
     private long resolvedAt;
     private boolean durableMix, transientQueue, initialSeek;
+    private long confirmedOnlineId;
     private final PlayQueue queue = new PlayQueue();
     private MusicLibrary db;
     private SharedPreferences prefs;
@@ -117,7 +120,7 @@ public final class PlayerService extends Service {
             @Override public void onStop() { stopPlayback(); }
         });
         refresh(() -> {
-            if (!restoreMixed()) restoreLocal(savedIds("queue"));
+            if (!restoreOnline() && !restoreMixed()) restoreLocal(savedIds("queue"));
             ready = true;
             readDetails();
         });
@@ -125,6 +128,31 @@ public final class PlayerService extends Service {
     private void restoreLocal(List<Long> ids) {
         durableMix = transientQueue = false;
         restoreQueue(ids, "");
+    }
+    private boolean restoreOnline() {
+        if (!sound().getBoolean("remember",true)) return false;
+        String snapshot = prefs.getString("online_resume", "");
+        if (snapshot.isEmpty()) return false;
+        try {
+            JSONObject info = new JSONObject(snapshot);
+            MusicPlatform platform = MusicPlatform.valueOf(info.getString("platform"));
+            long song = info.getLong("song");
+            if (song <= 0) throw new JSONException("Invalid track identifier");
+            Track item = new Track(platform, song, info.getString("title"), info.optString("artist"),
+                    info.optString("album"), Math.max(0,info.optLong("duration")), "",
+                    info.optString("mid"), info.optString("media"), info.optInt("kind"));
+            online.put(item.id, item);
+            queue.setMode(info.optInt("mode", PlayQueue.LIST_LOOP));
+            queue.set(Collections.singletonList(item.id), item.id);
+            durableMix = false;
+            transientQueue = true;
+            confirmedOnlineId = item.id;
+            pendingMs = Math.max(0, info.optInt("position"));
+            return true;
+        } catch (JSONException | IllegalArgumentException invalid) {
+            prefs.edit().remove("online_resume").apply();
+            return false;
+        }
     }
     private boolean restoreMixed() {
         if (!prefs.getBoolean("resume_mixed", false)) return false;
@@ -152,8 +180,14 @@ public final class PlayerService extends Service {
     }
     boolean canReturnLocal(){return !online.isEmpty() && !savedIds("queue").isEmpty();}
     void signedOut(MusicPlatform platform){
+        try {
+            String snapshot = prefs.getString("online_resume", "");
+            if(!snapshot.isEmpty() && platform.name().equals(new JSONObject(snapshot).optString("platform")))
+                prefs.edit().remove("online_resume").apply();
+        } catch (JSONException invalid) {prefs.edit().remove("online_resume").apply();}
         Track track=current();
         if(track==null || track.platform!=platform)return;
+        confirmedOnlineId = 0;
         stopPlayback();releasePlayer();
         online.clear();streams.clear();
         restoreLocal(savedIds("queue"));
@@ -176,7 +210,7 @@ public final class PlayerService extends Service {
         resume();
     }
     void updateRemember(){
-        if(!sound().getBoolean("remember",true))prefs.edit().remove("position").remove("mix_position").apply();
+        if(!sound().getBoolean("remember",true))prefs.edit().remove("position").remove("mix_position").remove("online_resume").apply();
         else save(false);
     }
     int trackDirection(){return direction;}
@@ -410,6 +444,7 @@ public final class PlayerService extends Service {
         streams.clear();
         durableMix = false;
         transientQueue = true;
+        confirmedOnlineId = 0;
         List<Long> ids = new ArrayList<>();
         for (Track t : songs) {
             String url = urls.get(t.cloudId);
@@ -557,6 +592,7 @@ public final class PlayerService extends Service {
         p.setOnCompletionListener(mp -> {
             if (player == mp && wantsPlay) {
                 playing = false;
+                save(false);
                 if(stopAfterSong){sleep.run();seek(0);}
                 else advance(false);
             }
@@ -725,6 +761,9 @@ public final class PlayerService extends Service {
             player.start();
             playing = true;
             final long id = queue.current();
+            if (transientQueue && current() != null && current().cloudId > 0)
+                confirmedOnlineId = id;
+            save(false);
             if (!online.containsKey(id)) {
                 final int length=duration();
                 background(() -> {
@@ -759,8 +798,10 @@ public final class PlayerService extends Service {
         if (current() == null) return;
         pendingMs = Math.max(0, Math.min(ms, Math.max(0, duration() - 1)));
         if (prepared) player.seekTo(pendingMs, MediaPlayer.SEEK_CLOSEST);
-        if (!transientQueue && sound().getBoolean("remember", true))
-            prefs.edit().putInt(durableMix ? "mix_position" : "position", pendingMs).apply();
+        if (sound().getBoolean("remember", true)) {
+            if (transientQueue) saveOnline(pendingMs);
+            else prefs.edit().putInt(durableMix ? "mix_position" : "position", pendingMs).apply();
+        }
         publish();
     }
     private void failed() {
@@ -768,6 +809,9 @@ public final class PlayerService extends Service {
                 : "无法播放，请检查音频格式或重新导入文件");
     }
     private void failed(String hint) {
+        if (prepared) {
+            try { pendingMs = position(); } catch (IllegalStateException ignored) {}
+        }
         streams.remove(queue.current());
         releasePlayer();
         stopPlayback();
@@ -819,12 +863,34 @@ public final class PlayerService extends Service {
         for (long id : items) ids.append(id).append(',');
         return ids.toString();
     }
-    void save(boolean structure) {
-        // Discovery/search tracks and their URLs are temporary; saved online tracks
-        // contain only durable library metadata, and keep a separate local fallback.
-        if (!ready || transientQueue) return;
+    private void saveOnline(int ms) { saveOnline(ms, false); }
+    private void saveOnline(int ms, boolean flush) {
+        Track track = current();
+        if (!sound().getBoolean("remember",true) || track == null || track.cloudId <= 0
+                || track.id != confirmedOnlineId) return;
+        try {
+            // A single last-played track, no stream URLs, cookies, or temporary queue.
+            JSONObject info = new JSONObject().put("platform", track.platform.name()).put("song", track.cloudId)
+                    .put("title", track.title).put("artist", track.artist).put("album", track.album)
+                    .put("duration", track.duration).put("mid", track.mid).put("media", track.mediaMid)
+                    .put("kind", track.songType).put("mode", queue.mode()).put("position", Math.max(0, ms));
+            writeCheckpoint(prefs.edit().putString("online_resume", info.toString()), flush);
+        } catch (JSONException ignored) { /* Keep the previous valid checkpoint. */ }
+    }
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        saveOnExit();
+        super.onTaskRemoved(rootIntent);
+    }
+    void saveOnExit() { save(false, true); }
+    void save(boolean structure) { save(structure, false); }
+    private void save(boolean structure, boolean flush) {
+        if (!ready) return;
+        if (transientQueue) {
+            if (current() != null && current().id == confirmedOnlineId) saveOnline(position(), flush);
+            return;
+        }
         final String prefix = durableMix ? "mix_" : "";
-        SharedPreferences.Editor editor = prefs.edit().putBoolean("resume_mixed", durableMix)
+        SharedPreferences.Editor editor = prefs.edit().remove("online_resume").putBoolean("resume_mixed", durableMix)
                 .putLong(prefix+"current", queue.current()).putInt(prefix+"mode", queue.mode());
         if (sound().getBoolean("remember", true))
             editor.putInt(prefix+"position", initialSeek ? pendingMs : position());
@@ -833,7 +899,11 @@ public final class PlayerService extends Service {
             editor.putString(prefix+"queue", serialize(queue.items()));
             editor.putString(prefix+"priority", serialize(queue.pendingPriority()));
         }
-        editor.apply();
+        writeCheckpoint(editor, flush);
+    }
+    private static void writeCheckpoint(SharedPreferences.Editor editor, boolean flush) {
+        if (flush) editor.commit();
+        else editor.apply();
     }
 
     private PendingIntent openApp() {
@@ -879,7 +949,7 @@ public final class PlayerService extends Service {
     }
     @Override public void onDestroy() {
         destroyed = true;
-        save(false);
+        saveOnExit();
         listener = null;
         tips=null;
         cancelDeadline();

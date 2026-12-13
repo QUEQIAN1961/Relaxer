@@ -214,7 +214,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() {
         discover.cancelSelection();
         handler.removeCallbacks(tick);
-        if (service != null) { service.feedback(null); service.listen(null); service.save(false); }
+        if (service != null) { service.feedback(null); service.listen(null); service.saveOnExit(); }
         if (bound) unbindService(connection);
         bound = false;
         service = null;
