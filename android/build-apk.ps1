@@ -2,7 +2,8 @@
 param(
     [string] $JavaHome = 'C:\Software\Java17',
     [string] $Workspace = (Join-Path $PSScriptRoot '..\..'),
-    [string] $SdkRoot = (Join-Path $Workspace 'tooling\sdk')
+    [string] $SdkRoot = (Join-Path $Workspace 'tooling\sdk'),
+    [string] $OutputApk = (Join-Path $Workspace 'Relaxer-Android-preview.apk')
 )
 $ErrorActionPreference = 'Stop'
 & "$PSScriptRoot\prepare-midi.ps1" -Workspace $Workspace
@@ -27,7 +28,7 @@ $java = "$JavaHome\bin\java.exe"
 $main = "$PSScriptRoot\app\src\main"
 $tooling = [IO.Directory]::CreateDirectory("$Workspace\tooling").FullName
 $key = "$tooling\relaxer-preview.p12"
-$output = "$Workspace\Relaxer-Android-preview.apk"
+$output = $OutputApk
 $scratch = Join-Path $tooling ("apk-" + [guid]::NewGuid().ToString('N'))
 $work = (New-Item -ItemType Directory -Path $scratch).FullName
 try {

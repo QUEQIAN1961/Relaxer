@@ -1,0 +1,45 @@
+# Runs against the independently signed preview only on the RelaxerTest emulator.
+param([string]$JavaHome = 'C:\Software\Java17',
+      [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
+$ErrorActionPreference = 'Stop'
+$sdk = Join-Path $Workspace 'tooling\sdk'
+$platform = "$sdk\platforms\android-35\android.jar"
+$bt = "$sdk\build-tools\35.0.0"
+$adb = "$sdk\platform-tools\adb.exe"
+$probe = 'io.github.queqian1961.relaxer.qaprobe'
+function Run([string]$tool,[string[]]$params) {
+    & $tool @params
+    if($LASTEXITCODE){throw "$tool failed with $LASTEXITCODE"}
+}
+function OnTest { Run $adb (@('-P','5041','-s','emulator-5576') + $args) }
+if ((OnTest shell getprop ro.boot.qemu.avd_name).Trim() -ne 'RelaxerTest') {
+    throw 'The playback probe is only for RelaxerTest.'
+}
+if ((OnTest shell pm list packages $probe) -contains "package:$probe") {
+    throw 'The playback probe package is already installed. No package was changed.'
+}
+$out = [IO.Directory]::CreateDirectory("$PSScriptRoot\..\build\playback-probe-$([guid]::NewGuid().ToString('N'))").FullName
+$classes = [IO.Directory]::CreateDirectory("$out\classes").FullName
+@"
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$probe">
+  <application android:allowBackup="false"/>
+  <instrumentation android:name="$probe.PlaybackProbe" android:targetPackage="io.github.queqian1961.relaxer"/>
+</manifest>
+"@ | Set-Content "$out\AndroidManifest.xml" -Encoding UTF8
+Run "$JavaHome\bin\javac.exe" @('-encoding','UTF-8','-source','8','-target','8','-bootclasspath',"$platform;$bt\core-lambda-stubs.jar",'-d',$classes,"$PSScriptRoot\device\PlaybackProbe.java")
+Run "$JavaHome\bin\jar.exe" @('--create','--file',"$out\probe.jar",'-C',$classes,'.')
+Run "$JavaHome\bin\java.exe" @('-cp',"$bt\lib\d8.jar",'com.android.tools.r8.D8','--min-api','26','--lib',$platform,'--output',$out,"$out\probe.jar")
+Run "$bt\aapt2.exe" @('link','-o',"$out\probe.apk",'-I',$platform,'--manifest',"$out\AndroidManifest.xml",'--min-sdk-version','26','--target-sdk-version','35')
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [IO.Compression.ZipFile]::Open("$out\probe.apk",[IO.Compression.ZipArchiveMode]::Update)
+try { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$out\classes.dex",'classes.dex') } finally { $zip.Dispose() }
+Run "$bt\zipalign.exe" @('4',"$out\probe.apk","$out\aligned.apk")
+Run "$JavaHome\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'sign','--ks',"$Workspace\tooling\relaxer-preview.p12",'--ks-pass','pass:android','--v4-signing-enabled','false',"$out\aligned.apk")
+OnTest install "$out\aligned.apk"
+try {
+    $report = OnTest shell am instrument -w "$probe/$probe.PlaybackProbe"
+    $report
+    if (!($report -match 'result=PASS actual PlayerService')) {throw 'Playback integration probe failed.'}
+} finally {
+    OnTest uninstall $probe
+}

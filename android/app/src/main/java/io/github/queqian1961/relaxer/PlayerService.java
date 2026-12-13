@@ -23,7 +23,10 @@ public final class PlayerService extends Service {
     private static final String CHANNEL = "playback";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private final ExecutorService net = Executors.newFixedThreadPool(3);
+    private final ExecutorService details = Executors.newFixedThreadPool(2);
+    private final ExecutorService playbackNet = Executors.newFixedThreadPool(2);
+    private final PlaybackRecovery recovery = new PlaybackRecovery();
+    private Runnable streamDeadline;
     private final ExecutorService synth = Executors.newSingleThreadExecutor();
     private Future<?> artRequest, lyricsRequest, streamRequest;
     private int direction=1;
@@ -347,13 +350,13 @@ public final class PlayerService extends Service {
         cover = null;
         if (t == null) return;
         if (t.cloudId != 0) {
-            artRequest=net.submit(() -> {
+            artRequest=details.submit(() -> {
                 Bitmap image = CloudMusic.image(t.artworkUrl, 640);
                 main.post(() -> {
                     if (!destroyed && current() == t) { cover = image; publish(); }
                 });
             });
-            lyricsRequest=net.submit(() -> {
+            lyricsRequest=details.submit(() -> {
                 Lyrics parsed = CloudMusic.lyrics(t);
                 main.post(() -> {
                     if (!destroyed && current() == t) { lyrics = parsed; changed(); }
@@ -455,7 +458,7 @@ public final class PlayerService extends Service {
         else message("队列有变化，请重新选择");
     }
     void advance(boolean manual) {
-        if (queue.next(manual) != 0) loadCurrent();
+        if (queue.next(manual) != 0) { recovery.begin(!manual); openCurrent(1); }
         else {
             pause(false);
             seek(0);
@@ -465,6 +468,10 @@ public final class PlayerService extends Service {
     void previous() { if (queue.previous() != 0) loadCurrent(-1); }
     private void loadCurrent(){loadCurrent(1);}
     private void loadCurrent(int step) {
+        recovery.begin(false);
+        openCurrent(step);
+    }
+    private void openCurrent(int step) {
         direction=step;
         releasePlayer();
         pendingMs = 0;
@@ -496,13 +503,15 @@ public final class PlayerService extends Service {
             publish();
         } catch (RuntimeException ex) { failed(); }
     }
-    private void prepare(Track t) {
+    private void prepare(Track t) { prepare(t, false); }
+    private void prepare(Track t, boolean fresh) {
         MediaPlayer p = new MediaPlayer();
         player = p;
         p.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
         p.setAudioAttributes(attrs);
         p.setOnPreparedListener(mp -> {
             if (player != mp) return;
+            clearStreamDeadline();
             prepared = true;
             applyTone();
             if (pendingMs > 0) seek(pendingMs);
@@ -523,19 +532,29 @@ public final class PlayerService extends Service {
             }
         });
         p.setOnErrorListener((mp, what, extra) -> {
-            if (player == mp) failed();
+            if (player == mp) {
+                if (t.cloudId != 0 && (!prepared || extra == MediaPlayer.MEDIA_ERROR_IO
+                        || extra == MediaPlayer.MEDIA_ERROR_TIMED_OUT)) {
+                    recoverStream(t, "在线播放中断，请检查网络后重试");
+                } else if (t.cloudId != 0) {
+                    onlineFailed("在线音频无法解码，请换一首或稍后重试");
+                } else {
+                    failed();
+                }
+            }
             return true;
         });
         if (t.cloudId != 0) {
-            String cached=SystemClock.elapsedRealtime()-resolvedAt<300_000?streams.get(t.id):null;
-            streamRequest=net.submit(()->{
+            String cached=!fresh && SystemClock.elapsedRealtime()-resolvedAt<300_000?streams.get(t.id):null;
+            armStreamDeadline(p, () -> onlineFailed("获取音源超时，请检查网络后重试"), 18000);
+            streamRequest=playbackNet.submit(()->{
                 try {
                     String url=CloudMusic.playableUrl(this,t,cached);
-                    main.post(()->stream(p,url));
+                    main.post(()->stream(p,t,url));
                 } catch (CloudMusic.StreamError error) {
-                    main.post(()->{if(player==p && !destroyed)failed(error.getMessage());});
+                    main.post(()->{if(player==p && !destroyed)onlineFailed(error.getMessage());});
                 } catch (Exception unavailable) {
-                    main.post(()->{if(player==p && !destroyed)failed("无法连接在线音源，请检查网络后重试");});
+                    main.post(()->{if(player==p && !destroyed)onlineFailed("无法连接在线音源，请检查网络后重试");});
                 }
             });
             return;
@@ -607,14 +626,60 @@ public final class PlayerService extends Service {
         if(current()!=null && current().midi) loadCurrent();
         else message("选一首MIDI歌曲，就能听到新的音色");
     }
-    private void stream(MediaPlayer target, String url) {
+    private void clearStreamDeadline() {
+        if (streamDeadline != null) {
+            main.removeCallbacks(streamDeadline);
+            streamDeadline = null;
+        }
+    }
+    private void armStreamDeadline(MediaPlayer target, Runnable action, long ms) {
+        clearStreamDeadline();
+        streamDeadline = () -> {
+            streamDeadline = null;
+            if (!destroyed && player == target) action.run();
+        };
+        main.postDelayed(streamDeadline, ms);
+    }
+    private void stream(MediaPlayer target, Track track, String url) {
         if (destroyed || player != target) return;
-        if (url == null) { failed("这首歌暂无可用的完整音源，请检查账号或歌曲权限"); return; }
+        streamRequest = null;
+        if (url == null) { onlineFailed("平台未提供可播放音源，请检查登录状态或歌曲权限"); return; }
+        armStreamDeadline(target, () -> recoverStream(track, "连接音源超时，请检查网络后重试"), 12000);
         try {
-            if(current().platform==MusicPlatform.NETEASE)target.setDataSource(this,Uri.parse(url),CloudMusic.audioHeaders());
+            if (track.platform == MusicPlatform.NETEASE)
+                target.setDataSource(this, Uri.parse(url), CloudMusic.audioHeaders());
             else target.setDataSource(url);
             target.prepareAsync();
-        } catch (IOException | RuntimeException error) { failed(); }
+        } catch (IOException | RuntimeException error) {
+            recoverStream(track, "无法打开在线播放地址，请稍后重试");
+        }
+    }
+    private void recoverStream(Track track, String hint) {
+        if (wantsPlay && recovery.allowRefresh()) {
+            int resumeMs = pendingMs;
+            if (prepared) {
+                try { resumeMs = position(); } catch (IllegalStateException ignored) {}
+            }
+            streams.remove(track.id);
+            releasePlayer();
+            wantsPlay = true;
+            pendingMs = resumeMs;
+            try { prepare(track, true); publish(); }
+            catch (RuntimeException error) { onlineFailed(hint); }
+        } else {
+            onlineFailed(hint);
+        }
+    }
+    private void onlineFailed(String hint) {
+        long id = queue.current();
+        streams.remove(id);
+        if (wantsPlay && recovery.nextAfterFailure(queue, id) != 0) {
+            message("已跳过暂时无法播放的在线歌曲");
+            openCurrent(1);
+            return;
+        }
+        recovery.begin(false);
+        failed(hint);
     }
     private void startPrepared() {
         try {
@@ -669,6 +734,7 @@ public final class PlayerService extends Service {
         message(hint);
     }
     private void releasePlayer() {
+        clearStreamDeadline();
         if(streamRequest!=null){streamRequest.cancel(true);streamRequest=null;}
         if(rendering!=null){rendering.cancelled=true;rendering=null;}
         tone.release();
@@ -778,7 +844,8 @@ public final class PlayerService extends Service {
         unregisterReceiver(noisy);
         audio.abandonAudioFocusRequest(focus);
         session.release();
-        net.shutdownNow();
+        details.shutdownNow();
+        playbackNet.shutdownNow();
         releasePlayer();
         io.execute(db::close);
         io.shutdown();
