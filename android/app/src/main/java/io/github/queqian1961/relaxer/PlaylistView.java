@@ -18,6 +18,7 @@ import static io.github.queqian1961.relaxer.MainActivity.*;
 final class PlaylistView extends ListView {
     private static final int FILL=-1, WRAP=-2;
     private final MainActivity a;
+    final ProfileCard profileEntry;
     private final TextView likedCount,heading,libraryCount;
     private final List<Playlist> items=new ArrayList<>();
     private final List<CloudMusic.Playlist> bookmarks=new ArrayList<>();
@@ -43,6 +44,8 @@ final class PlaylistView extends ListView {
         }
         setDivider(null);setVerticalScrollBarEnabled(false);
         LinearLayout top=a.column();
+        profileEntry=new ProfileCard(a,false);
+        a.add(top,profileEntry,FILL,WRAP,0);a.margin(profileEntry,16,5,16,8);
         LinearLayout shortcuts=a.row();
         a.pad(shortcuts,16,0);
         libraryCount=a.label("本地曲库",16,INK,true);

@@ -130,7 +130,7 @@ public final class MainActivity extends Activity {
         playlists=new PlaylistView(this,state);
         add(library,playlists,FILL,0,1);
         pages.addView(library,new FrameLayout.LayoutParams(FILL,FILL));
-        discover = new DiscoverView(this, state);
+        discover = new DiscoverView(this, state,playlists.profileEntry);
         add(library, discover, FILL, 0, 1);
         settings=new SettingsView(this,state);
         settings.setBackground(browseBackground.getConstantState().newDrawable());
@@ -287,6 +287,12 @@ public final class MainActivity extends Activity {
         dismissKeyboard();
     }
     void openLibrary(){navigate(LIBRARY,TRACKS);}
+    void openProfile(){
+        if(!MusicAccount.saved(platform())){platforms.show();return;}
+        collectionOrigin=PLAYLISTS;
+        discover.openProfile();
+        page=DISCOVER;filter();enter(library,32,0);
+    }
     void openDiscover(){discover.resetCollection();navigate(DISCOVER,TRACKS);}
     SettingsView soundSettings(){return settings;}
     DiscoverView catalog(){return discover;}
@@ -295,8 +301,15 @@ public final class MainActivity extends Activity {
     PlatformPanel platforms(){return platforms;}
     MusicPlatform platform(){return platforms.current();}
     void platformChanged(boolean switching){
+        boolean exitProfile=page==DISCOVER && discover.inProfile() && (switching || !MusicAccount.saved(platform()));
+        if(exitProfile){
+            discover.resetCollection();
+            discover.display(false,service);
+        }
         if(switching)collectionOrigin=DISCOVER;
         discover.platformChanged(switching);
+        if(exitProfile)openPlaylists();
+        else if(page==PLAYLISTS && playlists.current==null)discover.loadProfile(false);
         home.resetOnline();
         if(homeShowing())home.bind();
     }
@@ -935,10 +948,11 @@ public final class MainActivity extends Activity {
         if(listPage)playlists.bind(service);
         Playlist selectedList=listPage?playlists.current:null;
         boolean index=listPage && selectedList==null;
+        if(index)discover.loadProfile(false);
         boolean liked=selectedList!=null && selectedList.id==Playlist.FAVORITES;
         visible(playlists,index);
         visible(home,landing);
-        visible(homePlatform,landing);
+        visible(homePlatform,landing || index);
         visible(logo,landing && getResources().getConfiguration().screenWidthDp>=376);
         heading.setTextSize(landing && getResources().getConfiguration().screenWidthDp<360?22:26);
         visible(goBack,browsing || history || group != null || selectedList!=null);
@@ -953,8 +967,9 @@ public final class MainActivity extends Activity {
         updateChrome();
         heading.setText(landing ? "Relaxer" : history ? "最近播放" : group != null ? group :
                 selectedList!=null ? selectedList.name : page==SEARCH?"搜索":listPage?"我的":browsing?"本地曲库":DESTINATIONS[page]);
+        int origin=history?PLAYLISTS:page==SEARCH?searchOrigin:page;
+        if(page==DISCOVER && collectionOrigin==PLAYLISTS)origin=PLAYLISTS;
         for(int i=0;i<destinations.length;i++) {
-            int origin=history?PLAYLISTS:page==SEARCH?searchOrigin:page;
             boolean on = (origin==PLAYLISTS?2:origin)==i;
             int tint = on ? RED : MUTED;
             destinations[i].setSelected(on);

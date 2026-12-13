@@ -42,13 +42,14 @@ final class DiscoverView extends LinearLayout {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final LinearLayout header, search, top, cards, featured, tabs, sectionBar;
     private final ProgressBar chartProgress;
-    private final LinearLayout accountCard,identity,filters;
-    private final TextView accountName,accountSign,identityName,description;
-    private final ImageView avatar,identityArt;
+    private final ProfileCard profileEntry,profileHeader;
+    private final LinearLayout identity,filters;
+    private final TextView identityName,description;
+    private final ImageView identityArt;
     private final ImageButton copyList;
     private MusicPlatform accountLoaded;
     private int searchType,accountRevision;
-    private boolean profile,fromProfile;
+    private boolean profile,fromProfile,searchFromProfile;
     private String returnQuery="";
     private CatalogItem detail;
     private List<CatalogItem> matches=Collections.emptyList();
@@ -67,13 +68,15 @@ final class DiscoverView extends LinearLayout {
     private long collection, highlighted, loading;
     private String query="", collectionName="", collectionCover="";
 
-    DiscoverView(MainActivity context, Bundle state){
+    DiscoverView(MainActivity context, Bundle state,ProfileCard entry){
         super(context);
         a=context;
+        profileEntry=entry;
         setOrientation(VERTICAL);
         if(state!=null){
             feed=state.getInt("feed");
             profile=state.getBoolean("profile") && MusicAccount.saved(a.platform());
+            searchFromProfile=state.getBoolean("searchFromProfile") && MusicAccount.saved(a.platform());
             fromProfile=state.getBoolean("fromProfile");searchType=state.getInt("searchType");
             returnQuery=state.getString("returnQuery","");
             detail=CatalogItem.restore(state.getBundle("detail"));
@@ -91,7 +94,7 @@ final class DiscoverView extends LinearLayout {
         menu=a.menuIcon();
         a.add(header,menu,48,48,0);
         a.margin(menu,-12,0,4,0);
-        back=a.icon(R.drawable.back,"返回发现",v->back());
+        back=a.icon(R.drawable.back,"返回",v->back());
         a.add(header,back,48,48,0);
         a.margin(back,-14,0,0,0);
         caption=a.label("发现音乐",getResources().getConfiguration().screenWidthDp<360?21:25,INK,true);
@@ -156,21 +159,8 @@ final class DiscoverView extends LinearLayout {
         list.setDivider(null);
         list.setVerticalScrollBarEnabled(false);
         top=a.column();
-        accountCard=a.row();a.buttonBg(accountCard,0x20ef9aaa,22);
-        a.pad(accountCard,14,12);
-        avatar=a.image(32);a.add(accountCard,avatar,58,58,0);
-        LinearLayout accountInfo=a.column();
-        accountName=a.label("",18,INK,true);accountSign=a.label("",13,0xffd0c1ce,false);
-        a.add(accountInfo,accountName,FILL,28,0);a.add(accountInfo,accountSign,FILL,WRAP,0);
-        a.add(accountCard,accountInfo,0,WRAP,1);a.margin(accountInfo,13,0,6,0);
-        ImageView arrow=a.image(0);arrow.setBackground(null);arrow.setImageResource(R.drawable.forward);
-        arrow.setColorFilter(MUTED);a.add(accountCard,arrow,18,18,0);
-        a.add(top,accountCard,FILL,87,0);a.margin(accountCard,16,6,16,6);
-        accountCard.setVisibility(GONE);
-        accountCard.setOnClickListener(v->{
-            if(profile){a.platforms().show();return;}
-            profile=true;slide=26;reload(false);
-        });
+        profileHeader=new ProfileCard(a,true);
+        a.add(top,profileHeader,FILL,WRAP,0);a.margin(profileHeader,16,6,16,6);
         identity=a.row();a.pad(identity,18,10);
         identityArt=a.image(32);a.add(identity,identityArt,68,68,0);
         LinearLayout summary=a.column();
@@ -258,29 +248,29 @@ final class DiscoverView extends LinearLayout {
         featured.setVisibility(GONE);
     }
 
-    private void loadProfile(boolean force){
+    private void bindProfile(String title,String subtitle,String cover){
+        profileEntry.bind(this,title,subtitle,cover);
+        profileHeader.bind(this,title,subtitle,cover);
+    }
+    void loadProfile(boolean force){
         MusicPlatform p=a.platform();
         boolean saved=MusicAccount.saved(p);
-        accountCard.setVisibility(saved && (profile || atFeed())?VISIBLE:GONE);
-        if(!saved){accountLoaded=null;accountName.setText("");accountSign.setText("");artwork(avatar,"","");return;}
+        profileEntry.setVisibility(saved?VISIBLE:GONE);
+        if(!saved){accountLoaded=null;return;}
         if(!force && accountLoaded==p)return;
         accountLoaded=p;
         int version=++accountRevision;
-        accountName.setText(p.title);
-        accountSign.setText("正在读取账号资料…");
-        artwork(avatar,"",p.title);
+        bindProfile(p.title,"正在读取账号资料…","");
         requests.submit(()->{
             MusicAccount account=MusicAccount.current(p);
-            if(account==null){main.post(()->{if(!closed && version==accountRevision)accountSign.setText("请重新登录");});return;}
+            if(account==null){main.post(()->{if(!closed && version==accountRevision)bindProfile(p.title,"请重新登录","");});return;}
             CatalogItem personal;
             try{personal=CatalogItem.profile(account);}
             catch(Exception error){personal=new CatalogItem(0,0,"",account.name,"","资料暂时无法读取，点击查看歌单");}
             CatalogItem result=personal;
             main.post(()->{
                 if(closed || version!=accountRevision || p!=a.platform() || !MusicAccount.saved(p))return;
-                accountName.setText(result.title.isEmpty()?p.title:result.title);
-                accountSign.setText(result.subtitle);
-                artwork(avatar,result.cover,result.title);
+                bindProfile(result.title.isEmpty()?p.title:result.title,result.subtitle,result.cover);
             });
         });
     }
@@ -303,10 +293,8 @@ final class DiscoverView extends LinearLayout {
             filter.setTextColor(i==searchType?RED:MUTED);
             a.buttonBg(filter,i==searchType?0xff39232f:0,15);
         }
-        loadProfile(refresh && (profile || atFeed()));
-        accountSign.setSingleLine(!profile);
-        accountSign.setMaxLines(profile?4:1);
-        accountCard.getLayoutParams().height=profile?WRAP:a.dp(87);
+        profileHeader.setVisibility(profile?VISIBLE:GONE);
+        if(profile)loadProfile(refresh);
         identity.setVisibility(detail==null?GONE:VISIBLE);
         if(detail!=null){
             identityName.setText(detail.title);
@@ -368,7 +356,9 @@ final class DiscoverView extends LinearLayout {
     }
     void platformChanged(boolean switching){
         accountLoaded=null;accountRevision++;
-        if(switching || !MusicAccount.saved(a.platform())){profile=fromProfile=false;}
+        profileEntry.setVisibility(GONE);
+        bindProfile("","","");
+        if(switching || !MusicAccount.saved(a.platform())){profile=fromProfile=searchFromProfile=false;}
         if(switching){detail=null;returnQuery="";}
         cancelSelection();
         if(feedRequest!=null)feedRequest.cancel(true);
@@ -394,6 +384,7 @@ final class DiscoverView extends LinearLayout {
     void save(Bundle state){
         remember();
         state.putBoolean("profile",profile);state.putBoolean("fromProfile",fromProfile);state.putInt("searchType",searchType);
+        state.putBoolean("searchFromProfile",searchFromProfile);
         state.putString("returnQuery",returnQuery);
         if(detail!=null)state.putBundle("detail",detail.save());
         int[] anchor=anchors.get(key());
@@ -430,7 +421,10 @@ final class DiscoverView extends LinearLayout {
     private void submit(){
         String text=input.getText().toString().trim();
         if(text.isEmpty()){a.focusSearch(input);return;}
-        if(query.isEmpty()){previousCollection=collection;previousName=collectionName;}
+        if(query.isEmpty()){
+            previousCollection=collection;previousName=collectionName;
+            searchFromProfile=profile || fromProfile;
+        }
         profile=fromProfile=false;detail=null;returnQuery="";
         query=text;
         collection=0;
@@ -438,13 +432,18 @@ final class DiscoverView extends LinearLayout {
         reload(false);
     }
     boolean atRoot(){return !searching && atFeed();}
+    boolean inProfile(){return profile || fromProfile || searchFromProfile;}
+    void openProfile(){
+        resetCollection();
+        profile=true;
+    }
     void beginSearch(){showSearch(true);}
     void resetCollection(){
         remember();++revision;
         if(feedRequest!=null)feedRequest.cancel(true);
         searching=false;showSearch(false);input.setText("");
         started=false;pageKey=null;query="";collection=0;
-        profile=fromProfile=false;returnQuery="";detail=null;searchType=0;
+        profile=fromProfile=searchFromProfile=false;returnQuery="";detail=null;searchType=0;
     }
     boolean back(){
         if(searching){
@@ -456,6 +455,9 @@ final class DiscoverView extends LinearLayout {
             input.setText("");
             if(!query.isEmpty()){
                 query="";collection=previousCollection;collectionName=previousName;
+                profile=searchFromProfile && collection==0;
+                fromProfile=searchFromProfile && collection!=0;
+                searchFromProfile=false;
                 slide=-28;reload(false);
             }
             return true;
@@ -465,8 +467,13 @@ final class DiscoverView extends LinearLayout {
             query=returnQuery;returnQuery="";searching=!query.isEmpty();input.setText(query);
             showSearch(false);slide=-26;reload(false);return true;
         }
-        if(detail!=null || profile){
-            profile=false;detail=null;slide=-26;reload(false);return true;
+        if(profile){
+            resetCollection();
+            if(!a.leaveCollection())a.openPlaylists();
+            return true;
+        }
+        if(detail!=null){
+            detail=null;slide=-26;reload(false);return true;
         }
         if(query.isEmpty() && collection==0) return false;
         remember();

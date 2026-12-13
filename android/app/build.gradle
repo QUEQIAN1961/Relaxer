@@ -11,8 +11,8 @@ android {
         applicationId 'io.github.queqian1961.relaxer'
         minSdk 26
         targetSdk 35
-        versionCode 20710
-        versionName '0.2.7-android.10'
+        versionCode 20711
+        versionName '0.2.7-android.11'
     }
 
     sourceSets.main {
