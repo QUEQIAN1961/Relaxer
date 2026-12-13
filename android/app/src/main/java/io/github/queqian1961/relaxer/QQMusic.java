@@ -31,7 +31,7 @@ final class QQMusic {
         if(root.optInt("code",-1)!=0)throw new IOException();
         return root.getJSONObject("req_0");
     }
-    private static JSONObject data(String module,String method,JSONObject params,MusicAccount account)
+    static JSONObject data(String module,String method,JSONObject params,MusicAccount account)
             throws IOException,JSONException {
         JSONObject response=call(module,method,params,account);
         if(response.optInt("code",-1)!=0)throw new IOException();
@@ -57,7 +57,11 @@ final class QQMusic {
         List<CloudMusic.Playlist> lists=new ArrayList<>();
         for(int i=0;i<all.length();i++){
             JSONObject p=all.getJSONObject(i);
-            if(p.optLong("tid")>0)lists.add(new CloudMusic.Playlist(QQ,p.getLong("tid"),p.optString("dirName"),p.optString("picUrl")));
+            if(p.optLong("tid")>0){
+                CloudMusic.Playlist item=new CloudMusic.Playlist(QQ,p.getLong("tid"),p.optString("dirName"),p.optString("picUrl"));
+                item.subscribed=p.optBoolean("subscribed") || !account.uid.equals(p.optString("uin",account.uid));
+                lists.add(item);
+            }
         }
         return lists;
     }
@@ -70,17 +74,29 @@ final class QQMusic {
             if(root.optInt("code",-1)!=0)throw new IOException();
             rows=root.getJSONObject("data").getJSONObject("song").getJSONArray("list");
         }else if(playlist>0){
-            rows=data("music.srfDissInfo.DissInfo","CgiGetDiss",new JSONObject().put("disstid",playlist)
-                    .put("dirid",0).put("tag",true).put("song_begin",0).put("song_num",40)
-                    .put("userinfo",true).put("orderlist",true),MusicAccount.current(QQ)).getJSONArray("songlist");
+            rows=new JSONArray();
+            for(int begin=0;begin<10000;){
+                JSONObject page=data("music.srfDissInfo.DissInfo","CgiGetDiss",new JSONObject().put("disstid",playlist)
+                        .put("dirid",0).put("tag",true).put("song_begin",begin).put("song_num",100)
+                        .put("userinfo",true).put("orderlist",true),MusicAccount.current(QQ));
+                JSONArray part=page.getJSONArray("songlist");
+                if(part.length()==0)break;
+                for(int i=0;i<part.length();i++)rows.put(part.get(i));
+                begin+=part.length();
+                if(begin>=page.optInt("total_song_num",begin))break;
+            }
         }else{
             rows=data("musicToplist.ToplistInfoServer","GetDetail",new JSONObject().put("topid",CHARTS[feed])
                     .put("offset",0).put("num",40),MusicAccount.current(QQ)).getJSONArray("songInfoList");
         }
+        return parseSongs(rows);
+    }
+    static List<Track> parseSongs(JSONArray rows)throws JSONException {
         Set<Long> seen=new HashSet<>();
         List<Track> songs=new ArrayList<>();
-        for(int i=0;i<Math.min(40,rows.length());i++){
+        for(int i=0;i<rows.length();i++){
             JSONObject row=rows.getJSONObject(i),track=row.optJSONObject("track");
+            if(track==null)track=row.optJSONObject("songInfo");
             if(track==null)track=row;
             long id=track.optLong("id",track.optLong("songid"));
             String mid=track.optString("mid",track.optString("songmid"));
@@ -129,9 +145,12 @@ final class QQMusic {
     static Lyrics lyrics(Track song)throws IOException,JSONException {
         JSONObject result=data("music.musichallSong.PlayLyricInfo","GetPlayLyricInfo",
                 new JSONObject().put("songID",song.cloudId).put("songMID",song.mid).put("qrc",0)
-                        .put("trans",0).put("roma",0).put("crypt",0).put("lrc",1).put("type",0),MusicAccount.current(QQ));
-        String lyric=result.optString("lyric");
-        return Lyrics.parse(lyric.startsWith("[")||lyric.contains("\n")?lyric.getBytes(StandardCharsets.UTF_8):
-                Base64.decode(lyric,Base64.DEFAULT));
+                        .put("trans",1).put("roma",0).put("crypt",0).put("lrc",1).put("type",0),MusicAccount.current(QQ));
+        return decodeLyrics(result.optString("lyric")).translated(decodeLyrics(result.optString("trans")));
+    }
+    private static Lyrics decodeLyrics(String lyric){
+        try{return Lyrics.parse(lyric.trim().startsWith("[")||lyric.contains("\n")?lyric.getBytes(StandardCharsets.UTF_8):
+                Base64.decode(lyric,Base64.DEFAULT));}
+        catch(IllegalArgumentException bad){return Lyrics.parse(null);}
     }
 }

@@ -25,9 +25,8 @@ public final class MainActivity extends Activity {
     private static final int TRACKS = 0, ALBUMS = 1, ARTISTS = 2;
     private static final String[] CATEGORIES = {"歌曲", "专辑", "歌手"};
     private static final int[] MODES = {R.drawable.seq, R.drawable.repeat, R.drawable.one, R.drawable.shuffle};
-    private static final int[] NAV_ICONS = {R.drawable.home, R.drawable.discover, R.drawable.library,
-            R.drawable.playlists};
-    private static final String[] DESTINATIONS = {"首页", "发现", "曲库", "歌单"};
+    private static final int[] NAV_ICONS = {R.drawable.home, R.drawable.discover, R.drawable.mine};
+    private static final String[] DESTINATIONS = {"首页", "发现", "我的"};
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService art = Executors.newSingleThreadExecutor();
     private final LruCache<Long, Bitmap> thumbnails = new LruCache<>(60);
@@ -58,7 +57,7 @@ public final class MainActivity extends Activity {
     private boolean bound, dragging, expanded, showLyrics, history, alphabetical, keyboard;
     private long lyricTrack;
     private Uri lyricUri;
-    private int page, category, lastLine = -2;
+    private int page, category;
     private String group;
     private Lyrics displayedLyrics;
     private FrameLayout root;
@@ -68,12 +67,13 @@ public final class MainActivity extends Activity {
     private DailyHome home;
     private PlaylistView playlists;
     private int collectionOrigin=DISCOVER,historyOrigin=HOME;
-    private ListView songs, lines;
+    private ListView songs;
+    private LyricView lines;
     private ImageButton favorite, transport, miniPlay, mode, sort, goBack, importButton, menuButton;
     private ImageButton detailMenu;
     private ImageView cover, thumb, logo, emptyArt;
     private TextView heading, title, artist, elapsed, total, intro, sub, emptyTitle, emptyText, counter;
-    private TextView albumTab, lyricTab;
+    private TextView lyricLink;
     private View addFirst, clearSearch;
     private LinearLayout playAll;
     private Drawable browseBackground, playerBackground, playerInsets;
@@ -249,6 +249,7 @@ public final class MainActivity extends Activity {
         else if(history){
             history=false;page=historyOrigin;filter();enter(library,-34,0);
         }
+        else if(page==LIBRARY)navigate(PLAYLISTS,TRACKS);
         else if (page != HOME) navigate(HOME, TRACKS);
         else super.onBackPressed();
     }
@@ -301,6 +302,7 @@ public final class MainActivity extends Activity {
     }
     boolean isBookmarked(long id){return playlists.hasBookmark(platform(),id);}
     void bookmark(CloudMusic.Playlist p){playlists.toggleBookmark(p);}
+    void addToList(List<Track> songs,String title){playlists.addSongs(songs,title);}
     void openCollection(CloudMusic.Playlist p){
         platforms.select(p.platform);
         collectionOrigin=page;
@@ -691,7 +693,7 @@ public final class MainActivity extends Activity {
             final int key = i;
             LinearLayout button = destinations[i] = column();
             button.setGravity(Gravity.CENTER);
-            button.setOnClickListener(v -> {navigate(key, TRACKS);bounce(navIcon[key]);});
+            button.setOnClickListener(v -> {navigate(key==2?PLAYLISTS:key, TRACKS);bounce(navIcon[key]);});
             button.setContentDescription(DESTINATIONS[i]);
             button.setFocusable(true);
             buttonBg(button, Color.TRANSPARENT, 20);
@@ -796,7 +798,11 @@ public final class MainActivity extends Activity {
         pad(importButton,9,9);
         homePlatform=platforms.button();
         add(header,homePlatform,48,48,0);
-        add(header,icon(R.drawable.search,"搜索本地音乐",v->localSearch()),48,48,0);
+        add(header,icon(R.drawable.search,"搜索",v->{
+            if(homeShowing()){
+                openDiscover();discover.beginSearch();
+            }else localSearch();
+        }),48,48,0);
         add(header,importButton,48,48,0);
         buildSearch();
 
@@ -935,8 +941,8 @@ public final class MainActivity extends Activity {
         visible(homePlatform,landing);
         visible(logo,landing && getResources().getConfiguration().screenWidthDp>=376);
         heading.setTextSize(landing && getResources().getConfiguration().screenWidthDp<360?22:26);
-        visible(goBack,history || group != null || selectedList!=null);
-        visible(menuButton,!history && group==null && selectedList==null);
+        visible(goBack,browsing || history || group != null || selectedList!=null);
+        visible(menuButton,!browsing && !history && group==null && selectedList==null);
         visible(importButton,!history && !liked);
         importButton.setImageResource(selectedList==null?R.drawable.add:R.drawable.more);
         importButton.setContentDescription(index?"新建歌单":selectedList!=null?"管理歌单":"导入音乐");
@@ -946,9 +952,10 @@ public final class MainActivity extends Activity {
         visible(heading,!landscape() || !browsing || group != null);
         updateChrome();
         heading.setText(landing ? "Relaxer" : history ? "最近播放" : group != null ? group :
-                selectedList!=null ? selectedList.name : page==SEARCH?"搜索":DESTINATIONS[page]);
+                selectedList!=null ? selectedList.name : page==SEARCH?"搜索":listPage?"我的":browsing?"本地曲库":DESTINATIONS[page]);
         for(int i=0;i<destinations.length;i++) {
-            boolean on = (page==SEARCH?searchOrigin:page)==i;
+            int origin=history?PLAYLISTS:page==SEARCH?searchOrigin:page;
+            boolean on = (origin==PLAYLISTS?2:origin)==i;
             int tint = on ? RED : MUTED;
             destinations[i].setSelected(on);
             navText[i].setTextColor(tint);
@@ -1066,7 +1073,7 @@ public final class MainActivity extends Activity {
             setTag(t);
             Playlist list=page==PLAYLISTS && !expanded?playlists.current:null;
             long scope=list==null?Playlist.NONE:list.id;
-            swipe.bind(t.id,scope,t.cloudId==0);
+            swipe.bind(t.id,scope,t.cloudId==0 || scope>0);
             removeAction.setText(list==null?"移除":scope==Playlist.FAVORITES?"取消喜欢":"移出歌单");
             swipe.onAction(removeAction,()->{
                 if(list==null) confirmRemoval(t);
@@ -1075,12 +1082,12 @@ public final class MainActivity extends Activity {
             });
             name.setText(t.title);
             name.setTextColor(service!=null && service.current()!=null && service.current().id==t.id ? RED : INK);
-            by.setText(t.midi && t.duration==0?"MIDI  ·  首次播放时合成":credit(t)+"  ·  "+time(t.duration));
+            by.setText(t.midi && t.duration==0?"MIDI  ·  首次播放时合成":(t.platform==null?"":t.platform.title+" · ")+credit(t)+"  ·  "+time(t.duration));
             menu.setTag(t);
             like.setTag(t);
             visible(like,t.cloudId==0);
-            menu.setImageResource(t.cloudId==0?R.drawable.more:R.drawable.external);
-            menu.setContentDescription(t.cloudId==0?"歌曲操作":"在"+t.platform.title+"中打开");
+            menu.setImageResource(R.drawable.more);
+            menu.setContentDescription("歌曲操作");
             setHeart(like,t.favorite);
             thumbnail(artView,t);
         }
@@ -1128,7 +1135,7 @@ public final class MainActivity extends Activity {
         }
     }
     private static String credit(Track t) { return t.artist.isEmpty() ? "未知歌手" : t.artist; }
-    private static String time(long ms) {
+    static String time(long ms) {
         long s = ms / 1000;
         return s >= 3600 ? String.format(Locale.ROOT, "%d:%02d:%02d", s/3600, s/60%60, s%60)
                 : String.format(Locale.ROOT, "%d:%02d", s/60, s%60);
@@ -1280,7 +1287,16 @@ public final class MainActivity extends Activity {
         add(target,button,FILL,54,0);
     }
     void options(Track t) {
-        if (t.cloudId > 0) { discover.openSong(t); return; }
+        if (t.cloudId > 0) {
+            LinearLayout cloud=sheetContent(t.title);
+            option(cloud,R.drawable.playlists,"添加到歌单",()->playlists.addSong(t));
+            if(page==PLAYLISTS && !expanded && playlists.current!=null && playlists.current.id>0){
+                long id=playlists.current.id;
+                option(cloud,R.drawable.trash,"从这张歌单移除",()->service.removeMember(id,t.id));
+            }
+            option(cloud,R.drawable.external,"在"+t.platform.title+"中打开",()->discover.openSong(t));
+            presentSheet();return;
+        }
         LinearLayout content=sheetContent(t.title);
         ScrollView scroll=new ScrollView(this);
         LinearLayout actions=column();
@@ -1498,17 +1514,12 @@ public final class MainActivity extends Activity {
         pad(bar,10,0);
         add(bar,icon(R.drawable.down,"收起播放器",v -> expand(false)),48,48,0);
         add(bar,icon(R.drawable.moon,"定时关闭",v->timeSheet()),46,48,0);
-        add(bar,new View(this),0,1,1);
-        albumTab=label("封面",16,INK,true);
-        lyricTab=label("歌词",16,MUTED,true);
-        albumTab.setGravity(Gravity.CENTER);
-        lyricTab.setGravity(Gravity.CENTER);
-        albumTab.setOnClickListener(v -> selectPlayerTab(false));
-        lyricTab.setOnClickListener(v -> selectPlayerTab(true));
-        int tabWidth=getResources().getConfiguration().screenWidthDp<360?49:61;
-        add(bar,albumTab,tabWidth,48,0);
-        add(bar,lyricTab,tabWidth,48,0);
-        add(bar,new View(this),0,1,1);
+        LinearLayout heading=column();
+        intro=label("",17,INK,true);sub=label("",13,MUTED,false);
+        intro.setGravity(Gravity.CENTER);sub.setGravity(Gravity.CENTER);
+        add(heading,intro,FILL,24,0);add(heading,sub,FILL,20,0);
+        heading.setOnClickListener(v->selectPlayerTab(!showLyrics));
+        add(bar,heading,0,WRAP,1);
         add(bar,icon(R.drawable.equalizer,"均衡器",v->openSettingsPanel(SettingsView.EQ)),46,48,0);
         detailMenu=icon(R.drawable.more,"歌曲操作",v -> {
             if(service!=null && service.current()!=null) options(service.current());
@@ -1530,18 +1541,9 @@ public final class MainActivity extends Activity {
             if(side!=cover.getLayoutParams().width)
                 cover.setLayoutParams(new FrameLayout.LayoutParams(side,side,Gravity.CENTER));
         });
-        lines=new ListView(this);
-        lines.setDivider(null);
-        lines.setClipToPadding(false);
-        lines.setVerticalFadingEdgeEnabled(true);
-        lines.setFadingEdgeLength(dp(32));
-        lines.setPadding(0,dp(32),0,dp(48));
-        lines.setOnItemClickListener((p,v,i,id) -> {
-            if(service!=null && displayedLyrics!=null && displayedLyrics.timed)
-                service.seek((int)Math.min(Integer.MAX_VALUE,displayedLyrics.times.get(i)));
-        });
+        lines=new LyricView(this,()->selectPlayerTab(false));
         stage.addView(lines,new FrameLayout.LayoutParams(FILL,FILL));
-        TextView link=label("关联LRC或文本歌词",16,INK,true);
+        TextView link=lyricLink=label("关联LRC或文本歌词",16,INK,true);
         link.setGravity(Gravity.CENTER);
         buttonBg(link,0x16ffffff,25);
         link.setOnClickListener(v -> {
@@ -1551,36 +1553,19 @@ public final class MainActivity extends Activity {
             pick(LRC);
         });
         stage.addView(link,new FrameLayout.LayoutParams(dp(206),dp(52),Gravity.CENTER));
-        lines.setEmptyView(link);
-        lines.setAdapter(new BaseAdapter() {
-            public int getCount(){return displayedLyrics==null?0:displayedLyrics.lines.size();}
-            public String getItem(int i){return displayedLyrics.lines.get(i);}
-            public long getItemId(int i){return i;}
-            public View getView(int i,View recycled,ViewGroup parent){
-                TextView text=recycled==null?label("",20,MUTED,true):(TextView)recycled;
-                text.setSingleLine(false);
-                text.setGravity(Gravity.CENTER_VERTICAL);
-                text.setText(getItem(i));
-                boolean current = lastLine >= 0 && displayedLyrics.times.get(i).equals(displayedLyrics.times.get(lastLine));
-                text.setTextColor(current ? INK : displayedLyrics.timed ? 0x92ffffff : INK);
-                text.setTextSize(current ? 23 : 19);
-                pad(text,28,12);
-                return text;
-            }
-        });
-
         controls=column();
         controls.setGravity(Gravity.CENTER_VERTICAL);
         boolean wide=landscape();
         controls.setPadding(dp(wide?6:22),dp(wide?0:12),dp(22),dp(wide?6:28));
         add(body,controls,wide?0:FILL,wide?FILL:WRAP,wide?1.1f:0);
         LinearLayout meta=row();
-        LinearLayout info=column();
-        intro=label("",24,INK,true);
-        sub=label("",15,0xffc7c1cc,false);
-        add(info,intro,FILL,35,0);
-        add(info,sub,FILL,25,0);
-        add(meta,info,0,WRAP,1);
+        TextView album=label("",14,MUTED,false);
+        album.setTag("albumInfo");
+        album.setOnClickListener(v->selectPlayerTab(!showLyrics));
+        add(meta,album,0,42,1);
+        add(meta,icon(R.drawable.playlists,"添加到歌单",v->{
+            if(service!=null && service.current()!=null)playlists.addSong(service.current());
+        }),46,46,0);
         favorite=icon(R.drawable.outline,"收藏",v -> {
             if(service!=null && service.current()!=null){bounce(v);service.setFavorite(service.current());}
         });
@@ -1634,16 +1619,12 @@ public final class MainActivity extends Activity {
         boolean animate=expanded && showLyrics!=lyrics;
         showLyrics=lyrics;
         keepLyricsAwake();
-        albumTab.setSelected(!lyrics);
-        lyricTab.setSelected(lyrics);
-        albumTab.setTextColor(lyrics?MUTED:INK);
-        lyricTab.setTextColor(lyrics?INK:MUTED);
         boolean available=displayedLyrics!=null && !displayedLyrics.lines.isEmpty();
         visible(cover,!lyrics);
         visible(lines,lyrics && available);
-        visible(lines.getEmptyView(),lyrics && !available);
-        if(animate)enter(lyrics?(available?lines:lines.getEmptyView()):cover,lyrics?40:-40,0);
-        lastLine=-2;
+        visible(lyricLink,lyrics && !available);
+        if(animate)enter(lyrics?(available?lines:lyricLink):cover,lyrics?40:-40,0);
+        if(!lyrics || !expanded)lines.follow(false);
         updateTime();
     }
     private void render() {
@@ -1672,12 +1653,14 @@ public final class MainActivity extends Activity {
         title.setText(t.title);
         artist.setText(credit(t));
         intro.setText(t.title);
-        sub.setText(t.midi?"MIDI  ·  FluidSynth":credit(t)+(t.album.isEmpty()?"":"  ·  "+t.album));
+        sub.setText(credit(t));
+        ((TextView)controls.findViewWithTag("albumInfo")).setText(t.midi?"MIDI  ·  FluidSynth":
+                (t.platform==null?"本地音乐":t.platform.title)+(t.album.isEmpty()?"":"  ·  "+t.album));
         setHeart(favorite,t.favorite);
         visible(favorite,t.cloudId==0);
-        detailMenu.setImageResource(t.cloudId==0?R.drawable.more:R.drawable.external);
-        detailMenu.setContentDescription(t.cloudId==0?"歌曲操作":"在"+t.platform.title+"中打开");
-        ((TextView)lines.getEmptyView()).setText(t.cloudId>0 ? "在"+t.platform.title+"查看歌词" : "关联LRC或文本歌词");
+        detailMenu.setImageResource(R.drawable.more);
+        detailMenu.setContentDescription("歌曲操作");
+        ((TextView)lyricLink).setText(t.cloudId>0 ? "在"+t.platform.title+"查看歌词" : "关联LRC或文本歌词");
         boolean active=service.active();
         for(ImageButton button:new ImageButton[]{transport,miniPlay}){
             button.setImageResource(active?R.drawable.pause:R.drawable.play);
@@ -1711,9 +1694,7 @@ public final class MainActivity extends Activity {
         }
         if(displayedLyrics!=service.lyrics()){
             displayedLyrics=service.lyrics();
-            lastLine=-2;
-            ((BaseAdapter)lines.getAdapter()).notifyDataSetChanged();
-            lines.setSelection(0);
+            lines.bind(displayedLyrics);
             selectPlayerTab(showLyrics);
         }
         updateChrome();
@@ -1737,15 +1718,7 @@ public final class MainActivity extends Activity {
         elapsed.setText(time(ms));
         total.setText(time(duration));
         if(!showLyrics || displayedLyrics==null || !displayedLyrics.timed) return;
-        int line=displayedLyrics.indexAt(ms);
-        if(line!=lastLine){
-            lastLine=line;
-            lines.invalidateViews();
-            if(line>=0){
-                if(motion())lines.smoothScrollToPositionFromTop(line,lines.getHeight()/3,260);
-                else lines.setSelectionFromTop(line,lines.getHeight()/3);
-            }
-        }
+        lines.position(ms);
     }
     private void pick(int request) {
         Intent i = new Intent(request==FOLDER?Intent.ACTION_OPEN_DOCUMENT_TREE:Intent.ACTION_OPEN_DOCUMENT)

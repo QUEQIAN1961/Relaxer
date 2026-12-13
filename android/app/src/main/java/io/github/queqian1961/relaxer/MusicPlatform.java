@@ -31,7 +31,8 @@ enum MusicPlatform {
                     audio?(host.equals("aqqmusic.tc.qq.com") || host.endsWith(".stream.qqmusic.qq.com")
                             || host.endsWith(".stream.qqmusic.tc.qq.com")):
                     (host.equals("y.gtimg.cn") || host.equals("music-file.y.qq.com")
-                            || host.equals("qpic.y.qq.com") || host.endsWith(".qpic.cn"));
+                            || host.equals("qpic.y.qq.com") || host.endsWith(".qpic.cn")
+                            || host.equals("thirdqq.qlogo.cn") || host.equals("q1.qlogo.cn"));
             return ok?raw:"";
         }catch(IllegalArgumentException invalid){return "";}
     }

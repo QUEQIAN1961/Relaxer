@@ -85,6 +85,38 @@ public final class SessionProbe extends Instrumentation {
             MusicAccount.init(getTargetContext());
             SharedPreferences store=getTargetContext().getSharedPreferences("music_sessions",0);
             switch(phase){
+                case "mixedWrite":
+                    try(MusicLibrary db=new MusicLibrary(getTargetContext())){
+                        db.getWritableDatabase().execSQL("INSERT INTO tracks(uri,title,artist,album,duration) VALUES ('fixture','local','','',123)");
+                        long id=db.writePlaylist(Playlist.NONE,"Mix",java.util.Collections.singletonList(1L),false);
+                        Track net=new Track(33,"N","Artist","",1000,"");
+                        Track qq=new Track(QQ,33,"Q","Artist","",1111,"","m","media",1);
+                        db.appendSongs(id,null,java.util.Arrays.asList(net,qq,net));
+                        check(db.playlists().get(0).ids.equals(java.util.Arrays.asList(1L,net.id,qq.id)));
+                    }
+                    break;
+                case "mixedRead":
+                    try(MusicLibrary db=new MusicLibrary(getTargetContext())){
+                        Playlist mix=db.playlists().get(0);
+                        check(db.all().size()==1 && mix.ids.size()==3);
+                        check(db.savedCloud().get(QQ.trackId(33)).mediaMid.equals("media"));
+                        db.writePlaylist(mix.id,null,mix.ids,true);
+                        check(db.playlists().get(0).ids.equals(mix.ids));
+                        db.removeMember(mix.id,NETEASE.trackId(33));
+                        check(db.savedCloud().size()==1 && db.all().size()==1);
+                        db.deletePlaylist(mix.id);
+                        check(db.savedCloud().isEmpty() && db.all().size()==1);
+                    }
+                    break;
+                case "catalogNet":case "catalogQQ":
+                    MusicPlatform source=phase.equals("catalogNet")?NETEASE:QQ;
+                    for(int type=1;type<=3;type++){
+                        report.putInt("category",type);
+                        java.util.List<CatalogItem> found=CatalogItem.search(source,type,"Coldplay");
+                        check(!found.isEmpty());
+                        if(type>1)check(!found.get(0).load(source).songs.isEmpty());
+                    }
+                    break;
                 case "neteaseFixtures":
                     neteaseFixtures();
                     break;
@@ -136,6 +168,8 @@ public final class SessionProbe extends Instrumentation {
             report.putString("result","PASS "+phase);
             finish(-1,report);
         }catch(Throwable error){
+            for(StackTraceElement frame:error.getStackTrace())if(frame.getClassName().equals(getClass().getName())
+                    && !frame.getMethodName().equals("check")){report.putInt("line",frame.getLineNumber());break;}
             report.putString("result","FAIL "+phase+" "+error.getClass().getSimpleName());
             if(error instanceof ScanLogin.Failure)report.putString("stage",error.getMessage());
             finish(0,report);

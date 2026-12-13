@@ -185,7 +185,12 @@ public final class PlayerService extends Service {
     }
     boolean ready() { return ready; }
     Collection<Track> library() { return Collections.unmodifiableCollection(tracks.values()); }
-    Track local(long id){return tracks.get(id);}
+    private Map<Long,Track> savedCloud=Collections.emptyMap();
+    Track local(long id){return tracks.containsKey(id)?tracks.get(id):savedCloud.get(id);}
+    void appendSongs(long playlist,String name,List<Track> additions){
+        List<Track> snapshot=new ArrayList<>(additions);
+        updateLists(()->db.appendSongs(playlist,name,snapshot),playlist==Playlist.NONE?"已创建歌单":"已添加到歌单，重复歌曲会跳过");
+    }
     List<Playlist> playlists(){return lists;}
     Playlist playlist(long id){
         if(id==Playlist.FAVORITES){
@@ -211,8 +216,10 @@ public final class PlayerService extends Service {
             try{
                 edit.run();
                 List<Playlist> result=db.playlists();
+                Map<Long,Track> cloud=db.savedCloud();
                 main.post(()->{
                     if(destroyed)return;
+                    savedCloud=cloud;
                     lists=result;libraryVersion++;
                     changed();message(success);
                 });
@@ -246,8 +253,10 @@ public final class PlayerService extends Service {
         background(() -> {
             List<Track> snapshot = db.all();
             List<Playlist> savedLists=db.playlists();
+            Map<Long,Track> cloud=db.savedCloud();
             main.post(() -> {
                 if (destroyed) return;
+                savedCloud=cloud;
                 tracks.clear();
                 for (Track t : snapshot) tracks.put(t.id, t);
                 lists=savedLists;
@@ -364,7 +373,7 @@ public final class PlayerService extends Service {
         });
     }
 
-    void playOnline(List<Track> songs, Map<Long,String> urls, Track selected) {
+    void playOnline(List<Track> songs, Map<Long,String> urls, Track selected,List<Track> requested) {
         if (!ready || !urls.containsKey(selected.cloudId) || !songs.contains(selected)) return;
         save(true);
         online.clear();
@@ -372,9 +381,9 @@ public final class PlayerService extends Service {
         List<Long> ids = new ArrayList<>();
         for (Track t : songs) {
             String url = urls.get(t.cloudId);
-            if (url == null) continue;
+            if (url == null && requested.contains(t)) continue;
             online.put(t.id, t);
-            streams.put(t.id, url);
+            if(url!=null)streams.put(t.id, url);
             ids.add(t.id);
         }
         resolvedAt = SystemClock.elapsedRealtime();
@@ -382,16 +391,22 @@ public final class PlayerService extends Service {
         loadCurrent();
     }
     void play(List<Long> ids, long id) {
-        if (!tracks.containsKey(id)) return;
+        if (local(id)==null) return;
+        save(true);
         online.clear();
         streams.clear();
-        List<Long> valid = new ArrayList<>(ids);
-        valid.retainAll(tracks.keySet());
+        List<Long> valid = new ArrayList<>();
+        for(long key:ids){
+            Track item=local(key);
+            if(item==null)continue;
+            valid.add(key);
+            if(item.cloudId>0)online.put(key,item);
+        }
         queue.set(valid, id);
         loadCurrent();
     }
     void playAll(List<Long> ids) {
-        if (ids.isEmpty() || !tracks.containsKey(ids.get(0))) return;
+        if (ids.isEmpty() || local(ids.get(0))==null) return;
         if (queue.mode() == PlayQueue.SHUFFLE || queue.mode() == PlayQueue.SINGLE_LOOP)
             queue.setMode(PlayQueue.LIST_LOOP);
         play(ids, ids.get(0));
@@ -406,6 +421,9 @@ public final class PlayerService extends Service {
         play(ids, ids.get(start));
     }
     void enqueue(long id, boolean next) {
+        if(!online.containsKey(id) && savedCloud.containsKey(id)){
+            save(true);online.put(id,savedCloud.get(id));
+        }
         if (lookup(id)==null) return;
         boolean empty = current() == null;
         if (queue.enqueue(Collections.singletonList(id), next)) {

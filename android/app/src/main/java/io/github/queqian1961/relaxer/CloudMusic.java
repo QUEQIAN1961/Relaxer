@@ -21,6 +21,7 @@ final class CloudMusic {
         final long id;
         final String name, cover;
         final MusicPlatform platform;
+        boolean subscribed;
         Playlist(MusicPlatform platform,long id,String name,String cover){
             this.platform=platform;this.id=id;this.name=name;this.cover=platform.media(cover,false);
         }
@@ -29,7 +30,7 @@ final class CloudMusic {
         }
     }
     private static String cdn(String value){return MusicPlatform.NETEASE.media(value,false);}
-    private static JSONObject json(String endpoint, String form) throws IOException, JSONException {
+    static JSONObject json(String endpoint, String form) throws IOException, JSONException {
         MusicAccount account=MusicAccount.current(MusicPlatform.NETEASE);
         JSONObject data=MusicHttp.fetch(API+endpoint,form,account==null?null:account.cookies(),MusicHttp.MAX_JSON).json();
         if (data.optInt("code") != 200) throw new IOException("Catalog unavailable");
@@ -49,12 +50,22 @@ final class CloudMusic {
 
     static List<Playlist> mine(MusicAccount account)throws IOException,JSONException {
         if(account.platform==MusicPlatform.QQ)return QQMusic.mine(account);
-        JSONArray result=MusicHttp.fetch(API+"user/playlist?uid="+account.uid+"&limit=100&offset=0",null,
-                account.cookies(),MusicHttp.MAX_JSON).json().getJSONArray("playlist");
         List<Playlist> lists=new ArrayList<>();
-        for(int i=0;i<result.length();i++){
-            JSONObject p=result.getJSONObject(i);
-            if(p.optLong("id")>0)lists.add(new Playlist(account.platform,p.getLong("id"),p.optString("name"),p.optString("coverImgUrl")));
+        Set<Long> seen=new HashSet<>();
+        for(int offset=0;;){
+            JSONObject page=MusicHttp.fetch(API+"user/playlist?uid="+account.uid+"&limit=100&offset="+offset,null,
+                    account.cookies(),MusicHttp.MAX_JSON).json();
+            JSONArray result=page.getJSONArray("playlist");
+            int before=lists.size();
+            for(int i=0;i<result.length();i++){
+                JSONObject p=result.getJSONObject(i);
+                if(p.optLong("id")<=0 || !seen.add(p.getLong("id")))continue;
+                Playlist list=new Playlist(account.platform,p.getLong("id"),p.optString("name"),p.optString("coverImgUrl"));
+                list.subscribed=p.optBoolean("subscribed") || !account.uid.equals(p.optString("userId",account.uid));
+                lists.add(list);
+            }
+            offset+=result.length();
+            if(!page.optBoolean("more") || lists.size()==before)break;
         }
         return lists;
     }
@@ -80,13 +91,43 @@ final class CloudMusic {
             data=result.optJSONArray("songs");
             if (data==null && result.optInt("songCount",-1)==0) return Collections.emptyList();
         } else if (playlist>0) {
-            data=json("v6/playlist/detail?id="+playlist+"&n="+LIMIT+"&s=0",null)
-                    .getJSONObject("playlist").getJSONArray("tracks");
+            JSONObject detail=json("v6/playlist/detail?id="+playlist+"&n="+LIMIT+"&s=0",null).getJSONObject("playlist");
+            data=detail.getJSONArray("tracks");
+            JSONArray ids=detail.optJSONArray("trackIds");
+            if(playlist!=HOT && playlist!=RISING && ids!=null && ids.length()>data.length()){
+                Map<Long,JSONObject> known=new HashMap<>();
+                for(int i=0;i<data.length();i++){
+                    JSONObject t=data.getJSONObject(i);known.put(t.getLong("id"),t);
+                }
+                JSONArray ordered=new JSONArray();
+                for(int start=0;start<ids.length();start+=100){
+                    JSONArray need=new JSONArray();
+                    int end=Math.min(start+100,ids.length());
+                    for(int i=start;i<end;i++){
+                        long id=ids.getJSONObject(i).getLong("id");
+                        if(!known.containsKey(id))need.put(new JSONObject().put("id",id));
+                    }
+                    if(need.length()>0){
+                        JSONArray details=json("v3/song/detail","c="+Uri.encode(need.toString())).getJSONArray("songs");
+                        for(int i=0;i<details.length();i++){
+                            JSONObject t=details.getJSONObject(i);known.put(t.getLong("id"),t);
+                        }
+                    }
+                    for(int i=start;i<end;i++){
+                        JSONObject t=known.get(ids.getJSONObject(i).getLong("id"));
+                        if(t!=null)ordered.put(t);
+                    }
+                }
+                data=ordered;
+            }
         } else data=json("personalized/newsong?limit=20",null).getJSONArray("result");
+        return parseSongs(data,filter,playlist!=HOT && playlist!=RISING?Integer.MAX_VALUE:LIMIT);
+    }
+    static List<Track> parseSongs(JSONArray data,SongQuery filter,int limit) throws JSONException {
         if (data==null) throw new JSONException("Invalid response");
         List<Track> tracks=new ArrayList<>();
         Set<Long> seen=new HashSet<>();
-        for(int i=0;i<Math.min(data.length(),LIMIT);i++){
+        for(int i=0;i<Math.min(data.length(),limit);i++){
             JSONObject s=data.optJSONObject(i);
             if(s==null) continue;
             if(s.optJSONObject("song")!=null) s=s.optJSONObject("song");
@@ -210,8 +251,12 @@ final class CloudMusic {
         long id=track.cloudId;
         try {
             if(track.platform==MusicPlatform.QQ)return QQMusic.lyrics(track);
-            JSONObject lrc=json("song/lyric?id="+id+"&lv=-1&tv=-1",null).optJSONObject("lrc");
-            if(lrc!=null) return Lyrics.parse(lrc.optString("lyric").getBytes(StandardCharsets.UTF_8));
+            JSONObject data=json("song/lyric?id="+id+"&lv=-1&tv=-1",null);
+            JSONObject lrc=data.optJSONObject("lrc"),tr=data.optJSONObject("tlyric");
+            if(lrc!=null){
+                Lyrics original=Lyrics.parse(lrc.optString("lyric").getBytes(StandardCharsets.UTF_8));
+                return tr==null?original:original.translated(Lyrics.parse(tr.optString("lyric").getBytes(StandardCharsets.UTF_8)));
+            }
         } catch (IOException | JSONException | RuntimeException ignored) {}
         return Lyrics.parse(new byte[0]);
     }

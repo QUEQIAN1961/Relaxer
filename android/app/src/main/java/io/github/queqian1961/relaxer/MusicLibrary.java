@@ -37,7 +37,7 @@ public final class MusicLibrary extends SQLiteOpenHelper {
     private final ContentResolver resolver;
 
     public MusicLibrary(Context context) {
-        super(context.getApplicationContext(), "relaxer.db", null, 3);
+        super(context.getApplicationContext(), "relaxer.db", null, 4);
         this.context = context.getApplicationContext();
         this.resolver = this.context.getContentResolver();
     }
@@ -50,11 +50,56 @@ public final class MusicLibrary extends SQLiteOpenHelper {
                 + "album TEXT NOT NULL, duration INTEGER NOT NULL, favorite INTEGER NOT NULL DEFAULT 0,"
                 + "last_played INTEGER NOT NULL DEFAULT 0, lyrics BLOB, midi INTEGER NOT NULL DEFAULT 0)");
         createPlaylists(db);
+        mixedMembers(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
         if (from < 2) db.execSQL("ALTER TABLE tracks ADD COLUMN midi INTEGER NOT NULL DEFAULT 0");
         if (from < 3) createPlaylists(db);
+        if (from < 4) mixedMembers(db);
+    }
+
+    private static void mixedMembers(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE cloud_tracks (id INTEGER PRIMARY KEY, platform TEXT NOT NULL, song INTEGER NOT NULL,"
+                +"title TEXT,artist TEXT,album TEXT,duration INTEGER,art TEXT,mid TEXT,media TEXT,kind INTEGER)");
+        db.execSQL("ALTER TABLE members RENAME TO local_members");
+        db.execSQL("CREATE TABLE members (seq INTEGER PRIMARY KEY AUTOINCREMENT,"
+                +"playlist INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,"
+                +"track INTEGER REFERENCES tracks(id) ON DELETE CASCADE,"
+                +"cloud INTEGER REFERENCES cloud_tracks(id) ON DELETE CASCADE,"
+                +"CHECK((track IS NULL) != (cloud IS NULL)),UNIQUE(playlist,track),UNIQUE(playlist,cloud))");
+        db.execSQL("INSERT INTO members(seq,playlist,track) SELECT seq,playlist,track FROM local_members");
+        db.execSQL("DROP TABLE local_members");
+        db.execSQL("CREATE INDEX member_track ON members(track)");
+        db.execSQL("CREATE INDEX member_cloud ON members(cloud)");
+    }
+    Map<Long,Track> savedCloud(){
+        Map<Long,Track> result=new HashMap<>();
+        SQLiteDatabase db=getWritableDatabase();
+        db.execSQL("DELETE FROM cloud_tracks WHERE NOT EXISTS (SELECT 1 FROM members WHERE cloud=cloud_tracks.id)");
+        try(Cursor c=db.rawQuery("SELECT platform,song,title,artist,album,duration,art,mid,media,kind FROM cloud_tracks",null)){
+            while(c.moveToNext()){
+                Track t=new Track(MusicPlatform.read(c.getString(0)),c.getLong(1),c.getString(2),c.getString(3),
+                        c.getString(4),c.getLong(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9));
+                result.put(t.id,t);
+            }
+        }
+        return result;
+    }
+    void appendSongs(long id,String name,List<Track> songs){
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransaction();
+        try{
+            List<Long> ids=new ArrayList<>();
+            for(Track t:songs){
+                ids.add(t.id);
+                if(t.cloudId>0)db.execSQL("INSERT OR IGNORE INTO cloud_tracks(id,platform,song,title,artist,album,duration,art,mid,media,kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        new Object[]{t.id,t.platform.name(),t.cloudId,t.title,t.artist,t.album,t.duration,
+                                t.artworkUrl,t.mid,t.mediaMid,t.songType});
+            }
+            writePlaylist(id,name,ids,false);
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
     }
 
     private static void createPlaylists(SQLiteDatabase db){
@@ -66,7 +111,7 @@ public final class MusicLibrary extends SQLiteOpenHelper {
     }
     List<Playlist> playlists(){
         List<Playlist> result=new ArrayList<>();
-        try(Cursor c=getReadableDatabase().rawQuery("SELECT p.id,p.name,m.track FROM playlists p "
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT p.id,p.name,coalesce(m.track,m.cloud) FROM playlists p "
                 +"LEFT JOIN members m ON p.id=m.playlist ORDER BY p.id DESC,m.seq",null)){
             List<Long> ids=null;
             long current=0;
@@ -99,7 +144,8 @@ public final class MusicLibrary extends SQLiteOpenHelper {
             if(replace)db.delete("members","playlist=?",new String[]{Long.toString(id)});
             if(songs!=null){
                 try(android.database.sqlite.SQLiteStatement add=db.compileStatement(
-                        "INSERT OR IGNORE INTO members(playlist,track) SELECT ?,id FROM tracks WHERE id=?")){
+                        "INSERT OR IGNORE INTO members(playlist,track,cloud) SELECT ?1,id,NULL FROM tracks WHERE id=?2 "
+                                +"UNION ALL SELECT ?1,NULL,id FROM cloud_tracks WHERE id=?2")){
                     add.bindLong(1,id);
                     for(long track:songs){add.bindLong(2,track);add.executeInsert();}
                 }
@@ -109,8 +155,8 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         }finally{db.endTransaction();}
     }
     void removeMember(long playlist,long track){
-        getWritableDatabase().delete("members","playlist=? AND track=?",
-                new String[]{Long.toString(playlist),Long.toString(track)});
+        getWritableDatabase().delete("members","playlist=? AND (track=? OR cloud=?)",
+                new String[]{Long.toString(playlist),Long.toString(track),Long.toString(track)});
     }
     void deletePlaylist(long id){
         if(id>0)getWritableDatabase().delete("playlists","id=?",new String[]{Long.toString(id)});

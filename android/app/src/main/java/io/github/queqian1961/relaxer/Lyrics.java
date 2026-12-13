@@ -112,6 +112,27 @@ public final class Lyrics {
         return new Lyrics(timed ? synced : plain, timed, source.contains("relaxer-bilingual"));
     }
 
+    /** Attach a provider translation only to the closest original line, allowing rounding drift. */
+    public Lyrics translated(Lyrics translation) {
+        if(!timed || translation==null || !translation.timed)return this;
+        List<Row> result=new ArrayList<>(lines.size());
+        for(int i=0;i<lines.size();i++)result.add(new Row(times.get(i),lines.get(i)));
+        boolean added=false;
+        for(int i=0;i<translation.lines.size();i++){
+            String value=translation.lines.get(i).trim();
+            if(value.isEmpty() || value.equals("//"))continue;
+            long time=translation.times.get(i);
+            int index=indexAt(time);
+            if(index+1<times.size() && (index<0 || times.get(index+1)-time<time-times.get(index)))index++;
+            Row original=result.get(index);
+            if(Math.abs(original.time-time)>300 || original.text.trim().isEmpty()
+                    || original.text.contains("\n") || original.text.trim().equals(value))continue;
+            result.set(index,new Row(original.time,original.text+"\n"+value));
+            added=true;
+        }
+        return added?new Lyrics(result,true,true):this;
+    }
+
     /** Last line whose timestamp is at or before ms, or -1 before the first timed line. */
     public int indexAt(long ms) {
         if (!timed) return -1;

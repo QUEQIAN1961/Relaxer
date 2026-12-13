@@ -182,6 +182,13 @@ public final class PlayQueueLyricsTest {
     }
 
     private static void lyrics() {
+        Lyrics original=parse("[00:00.50]first\n[00:01.00]second\n[00:02.00]third");
+        Lyrics merged=original.translated(parse("[00:00.48]第一句\n[00:01.1]第二句\n[00:02.00]third\n[00:09]other"));
+        expect(merged.bilingual,true);
+        expect(merged.times,original.times);
+        expect(merged.lines,Arrays.asList("first\n第一句","second\n第二句","third"));
+        expect(original.translated(parse("")),original);
+        expect(original.translated(parse("[00:01]//")),original);
         Lyrics lrc = parse("[ar:artist]\r\n[offset:120]\r\n[00:01.00][00:01.00][00:03.250]same\r\n"
                 + "[00:02.00]next\r\n\r\n");
         expect(lrc.timed, true);

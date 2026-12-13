@@ -18,7 +18,7 @@ import static io.github.queqian1961.relaxer.MainActivity.*;
 final class PlaylistView extends ListView {
     private static final int FILL=-1, WRAP=-2;
     private final MainActivity a;
-    private final TextView likedCount,heading;
+    private final TextView likedCount,heading,libraryCount;
     private final List<Playlist> items=new ArrayList<>();
     private final List<CloudMusic.Playlist> bookmarks=new ArrayList<>();
     private final SharedPreferences saved;
@@ -43,6 +43,18 @@ final class PlaylistView extends ListView {
         }
         setDivider(null);setVerticalScrollBarEnabled(false);
         LinearLayout top=a.column();
+        LinearLayout shortcuts=a.row();
+        a.pad(shortcuts,16,0);
+        libraryCount=a.label("本地曲库",16,INK,true);
+        TextView recent=a.label("最近播放",16,INK,true);
+        for(TextView button:new TextView[]{libraryCount,recent}){
+            button.setGravity(Gravity.CENTER);a.buttonBg(button,0xff302d39,17);
+            a.add(shortcuts,button,0,56,1);
+        }
+        a.margin(recent,10,0,0,0);
+        libraryCount.setOnClickListener(v->a.openLibrary());
+        recent.setOnClickListener(v->a.showHistory());
+        a.add(top,shortcuts,FILL,WRAP,0);a.margin(shortcuts,0,5,0,8);
         LinearLayout liked=a.row();
         liked.setPadding(a.dp(18),0,a.dp(16),0);
         GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
@@ -87,7 +99,7 @@ final class PlaylistView extends ListView {
             public long getItemId(int i){return i;}
             public View getView(int i,View recycled,ViewGroup parent){
                 if(i==boundary()){
-                    TextView title=a.label("收藏的在线歌单  ·  "+bookmarks.size(),18,INK,true);
+                    TextView title=a.label("固定的在线歌单  ·  "+bookmarks.size(),18,INK,true);
                     title.setPadding(a.dp(17),a.dp(18),0,a.dp(10));return title;
                 }
                 if(i>boundary()){
@@ -138,7 +150,7 @@ final class PlaylistView extends ListView {
         }catch(JSONException error){a.notice("暂时无法保存歌单");return;}
         saved.edit().putString("bookmarks",data.toString()).apply();
         bookmarks.clear();bookmarks.addAll(next);adapter.notifyDataSetChanged();
-        a.notice(removing?"已取消收藏":"已收藏到「歌单」");
+        a.notice(removing?"已取消固定":"已固定到「我的」");
     }
     private final class CloudRow extends LinearLayout {
         final ImageView art=a.image(13);
@@ -163,6 +175,7 @@ final class PlaylistView extends ListView {
         current=service.playlist(selected);
         if(current==null)clearSelectionPage();
         items.clear();items.addAll(service.playlists());
+        libraryCount.setText("本地曲库  ·  "+service.library().size());
         likedCount.setText(service.playlist(Playlist.FAVORITES).ids.size()+" 首歌曲");
         heading.setText("我的歌单  ·  "+items.size());
         adapter.notifyDataSetChanged();
@@ -210,19 +223,22 @@ final class PlaylistView extends ListView {
         }));
         a.presentSheet();
     }
-    void addSong(Track t){
+    void addSong(Track t){addSongs(Collections.singletonList(t),"");}
+    void addSongs(List<Track> songs,String source){
+        if(songs.isEmpty())return;
+        Track t=songs.get(0);
         if(a.player()==null)return;
         LinearLayout panel=a.sheetContent("添加到歌单");
         ScrollView scroll=new ScrollView(a);LinearLayout box=a.column();scroll.addView(box);
-        a.option(box,R.drawable.add,"新建歌单",()->name(null,t));
-        if(!t.favorite)a.option(box,R.drawable.heart,Playlist.LIKED,()->{
+        a.option(box,R.drawable.add,"新建歌单",()->name(null,songs,source));
+        if(songs.size()==1 && t.cloudId==0 && !t.favorite)a.option(box,R.drawable.heart,Playlist.LIKED,()->{
             Track now=a.player().local(t.id);if(now!=null && !now.favorite)a.player().setFavorite(now);
         });
         for(Playlist p:a.player().playlists()){
-            boolean present=p.ids.contains(t.id);
+            boolean present=songs.size()==1 && p.ids.contains(t.id);
             a.option(box,R.drawable.playlists,p.name+(present?"  ·  已添加":""),()->{
                 if(present)a.notice("已在这张歌单中");
-                else a.player().changeList(p.id,null,Collections.singletonList(t.id),false,"已加入《"+p.name+"》");
+                else a.player().appendSongs(p.id,null,songs);
             });
         }
         a.add(panel,scroll,FILL,Math.min(box.getChildCount()*54,Math.max(60,a.availableDp()-140)),0);
@@ -233,7 +249,8 @@ final class PlaylistView extends ListView {
         action.setGravity(Gravity.CENTER);
         a.buttonBg(action,0xffc93658,24);return action;
     }
-    private void name(Playlist p,Track song){
+    private void name(Playlist p,List<Track> songs){name(p,songs,"");}
+    private void name(Playlist p,List<Track> songs,String source){
         if(a.player()==null)return;
         LinearLayout panel=a.sheetContent(p==null?"新建歌单":"重命名歌单");
         EditText input=new EditText(a);input.setSingleLine();input.setHint("给歌单取个名字");
@@ -241,6 +258,7 @@ final class PlaylistView extends ListView {
         input.setBackground(a.rounded(0xff32303d,16));a.pad(input,14,0);
         input.setImeOptions(EditorInfo.IME_ACTION_DONE|EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
+        if(!source.isEmpty())input.setText(source);
         if(p!=null){input.setText(p.name);input.setSelection(input.length());}
         boolean compact=a.landscape() && a.availableDp()<480;
         LinearLayout entry=compact?a.row():panel;
@@ -254,7 +272,7 @@ final class PlaylistView extends ListView {
         TextView hint=a.label("",13,RED,false);
         a.add(panel,hint,FILL,compact?21:26,0);a.margin(hint,compact?8:20,0,20,0);
         if(compact)hint.setText(p==null?"新建歌单":"重命名歌单");
-        boolean choose=p==null && song==null && !a.player().library().isEmpty();
+        boolean choose=p==null && songs==null && !a.player().library().isEmpty();
         TextView ok=primary(p!=null?"保存":choose?"下一步，选择歌曲":"创建");
         if(compact && choose)ok.setText("下一步");
         a.add(entry,ok,compact?96:FILL,compact?46:48,0);
@@ -273,8 +291,8 @@ final class PlaylistView extends ListView {
             a.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(input.getWindowToken(),0);
             dialog.dismiss();
             if(choose)pickTracks(null,title);
-            else a.player().changeList(p==null?Playlist.NONE:p.id,title,
-                    song==null?null:Collections.singletonList(song.id),false,p==null?"已创建《"+title+"》":"已保存歌单名称");
+            else if(songs!=null)a.player().appendSongs(Playlist.NONE,title,songs);
+            else a.player().changeList(p==null?Playlist.NONE:p.id,title,null,false,p==null?"已创建《"+title+"》":"已保存歌单名称");
         });
         input.setOnEditorActionListener((v,id,event)->{
             if(event==null || event.getAction()==KeyEvent.ACTION_DOWN)ok.performClick();
@@ -284,11 +302,15 @@ final class PlaylistView extends ListView {
     }
     void pickTracks(Playlist p,String title){
         if(a.player()==null)return;
-        if(a.player().library().isEmpty()){a.importMusic();return;}
+        if(a.player().library().isEmpty() && (p==null || p.ids.isEmpty())){a.importMusic();return;}
         LinearLayout panel=a.sheetContent("选择歌曲");
         LinkedHashSet<Long> chosen=new LinkedHashSet<>();
         if(p!=null)chosen.addAll(p.ids);
         List<Track> all=new ArrayList<>(a.player().library());
+        if(p!=null)for(long id:p.ids){
+            Track saved=a.player().local(id);
+            if(saved!=null && saved.cloudId>0)all.add(saved);
+        }
         ListView songs=new ListView(a);songs.setDivider(null);
         TextView done=primary("");
         Runnable update=()->done.setText((p==null?"创建歌单":"保存")+"  ·  "+chosen.size()+" 首");
@@ -313,7 +335,7 @@ final class PlaylistView extends ListView {
                 a.thumbnail((ImageView)row.getChildAt(0),track);
                 LinearLayout words=(LinearLayout)row.getChildAt(1);
                 ((TextView)words.getChildAt(0)).setText(track.title);
-                ((TextView)words.getChildAt(1)).setText(track.artist);
+                ((TextView)words.getChildAt(1)).setText(track.artist+(track.platform==null?"":" · "+track.platform.title));
                 TextView mark=(TextView)row.getChildAt(2);
                 Runnable check=()->{
                     boolean on=chosen.contains(track.id);
