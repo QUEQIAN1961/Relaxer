@@ -198,10 +198,18 @@ public final class PlayerService extends Service {
     }
     void changeList(long id,String name,List<Long> songs,boolean replace,String success){
         List<Long> snapshot=songs==null?null:new ArrayList<>(songs);
+        updateLists(()->{
+            if(name==null && snapshot==null)db.deletePlaylist(id);
+            else db.writePlaylist(id,name,snapshot,replace);
+        },success);
+    }
+    void removeMember(long playlist,long track){
+        updateLists(()->db.removeMember(playlist,track),"已从歌单移除，原曲保留");
+    }
+    private void updateLists(Runnable edit,String success){
         background(()->{
             try{
-                if(name==null && snapshot==null)db.deletePlaylist(id);
-                else db.writePlaylist(id,name,snapshot,replace);
+                edit.run();
                 List<Playlist> result=db.playlists();
                 main.post(()->{
                     if(destroyed)return;
@@ -398,7 +406,7 @@ public final class PlayerService extends Service {
         play(ids, ids.get(start));
     }
     void enqueue(long id, boolean next) {
-        if (!tracks.containsKey(id)) return;
+        if (lookup(id)==null) return;
         boolean empty = current() == null;
         if (queue.enqueue(Collections.singletonList(id), next)) {
             if (empty) readDetails();
@@ -413,15 +421,20 @@ public final class PlayerService extends Service {
         changed();
         message(MODES[queue.mode()]);
     }
+    List<Long> queueItems() { return queue.items(); }
     List<Track> upcoming() {
         List<Track> list = new ArrayList<>();
-        for (long id : queue.upcoming(-1)) if (lookup(id) != null) list.add(lookup(id));
+        for (long id : queue.pendingIds()) if (lookup(id) != null) list.add(lookup(id));
         return list;
     }
-    void jump(int index) {
-        if (index < 0 || index >= queue.items().size()) return;
-        for (int i = 0; i <= index; ++i) if (queue.next(true) == 0) return;
-        loadCurrent();
+    void removeUpcoming(Collection<Long> ids) {
+        if (queue.removeUpcoming(ids)==0) return;
+        save(true);
+        changed();
+    }
+    void jump(long id) {
+        if (queue.jumpTo(id)) loadCurrent();
+        else message("队列有变化，请重新选择");
     }
     void advance(boolean manual) {
         if (queue.next(manual) != 0) loadCurrent();

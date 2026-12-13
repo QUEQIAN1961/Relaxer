@@ -334,7 +334,7 @@ final class SettingsView extends LinearLayout {
         replay.setOnClickListener(v->{if(a.player()!=null)a.player().replayMidi();});
     }
     private void about(){
-        heading("Relaxer  ·  0.2.7-android.6");
+        heading("Relaxer  ·  0.2.7-android.7");
         note(content,"本地歌曲和自建歌单保存在设备上。首页可用当前平台补充推荐，可在设置中关闭。在线搜索词在提交或切换搜索平台时发送。扫码登录信息经加密后仅保存在本机。在线播放队列只保存在当前会话中。");
         heading("音频组件");
         note(content,"FluidSynth 2.6.3 · GeneralUser GS 2.0.3\nAndroid DynamicsProcessing / Equalizer");

@@ -181,12 +181,10 @@ final class DailyHome extends ScrollView {
         for(int i=0;i<mix.size();i++){
             MainActivity.SongRow row;
             if(i==songRows.getChildCount()){
-                row=a.new SongRow();a.add(songRows,row,FILL,WRAP,0);
-                a.buttonBg(row,0,12);
+                row=a.new SongRow();a.add(songRows,row.swipe,FILL,WRAP,0);
                 row.setOnClickListener(v->listen((Track)v.getTag()));
-                row.setOnLongClickListener(v->{a.options((Track)v.getTag());return true;});
-            }else row=(MainActivity.SongRow)songRows.getChildAt(i);
-            Track track=mix.get(i);row.setTag(track);row.bind(track);
+            }else row=(MainActivity.SongRow)((SwipeRow)songRows.getChildAt(i)).face;
+            row.bind(mix.get(i));
         }
         if(songRows.getChildCount()>mix.size())songRows.removeViews(mix.size(),songRows.getChildCount()-mix.size());
     }

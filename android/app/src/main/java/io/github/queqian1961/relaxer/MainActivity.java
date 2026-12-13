@@ -83,6 +83,8 @@ public final class MainActivity extends Activity {
     private Bitmap currentArt;
     private long currentId = -1;
     private Dialog sheet;
+    private QueuePanel queuePanel;
+    private final SwipeRow.Group songActions=new SwipeRow.Group();
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -225,7 +227,7 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     @Override public void onBackPressed() {
-        if (menu.dismiss()) return;
+        if (menu.dismiss() || songActions.close()) return;
         if (expanded) expand(false);
         else if (returnPlayer) restorePlayer();
         else if (settingsEntry>=0) {
@@ -279,6 +281,7 @@ public final class MainActivity extends Activity {
                 && y>=root.getPaddingTop() && y<root.getPaddingTop()+library.getHeight();
     }
     void prepareMenu(){
+        songActions.close();
         discover.cancelSelection();
         dismissKeyboard();
     }
@@ -336,6 +339,7 @@ public final class MainActivity extends Activity {
         enter(library,-16,0);
     }
     private void openSettingsPanel(int panel) {
+        songActions.close();
         savedSettings=settings.page();savedSettingsY=settings.offset();
         returnPlayer=true;
         settings.animate().cancel();
@@ -531,6 +535,7 @@ public final class MainActivity extends Activity {
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
     }
     private void expand(boolean open) {
+        songActions.close();
         if(open && returnPlayer){restorePlayer();return;}
         movePlayer(open,false);
     }
@@ -835,6 +840,7 @@ public final class MainActivity extends Activity {
         songs = new ListView(this);
         songs.setDivider(null);
         songs.setAdapter(adapter);
+        songActions.watch(songs);
         songs.setOnItemClickListener((p,v,i,id) -> {
             if (showGroups()) {
                 groupTop=songs.getFirstVisiblePosition();groupOffset=listOffset();
@@ -912,6 +918,7 @@ public final class MainActivity extends Activity {
         return category == ARTISTS ? credit(track) : track.album.isEmpty() ? "未知专辑" : track.album;
     }
     private void filter() {
+        songActions.close();
         boolean landing = page == HOME && !history;
         boolean browsing = page == LIBRARY;
         if (group != null && service != null && service.ready()
@@ -1004,7 +1011,7 @@ public final class MainActivity extends Activity {
             visible(addFirst,(first || choose) && !noMatch && !keyboard);
             ((TextView)addFirst).setText(choose?"选择歌曲":"导入音乐");
             addFirst.setOnClickListener(v->{
-                if(choose)playlists.pickTracks(selectedList,selectedList.name);else pick(MUSIC);
+                if(choose)playlists.pickTracks(selectedList,selectedList.name);else importMusic();
             });
             visible(emptyArt,!keyboard && !landscape());
             emptyArt.setImageResource(history?R.drawable.history:liked?R.drawable.outline:listPage?R.drawable.playlists:
@@ -1029,6 +1036,8 @@ public final class MainActivity extends Activity {
             if (service != null) {bounce(v);service.setFavorite((Track)v.getTag());}
         });
         final ImageButton menu = icon(R.drawable.more,"歌曲操作",v -> options((Track)v.getTag()));
+        final SwipeRow swipe;
+        final TextView removeAction;
         SongRow() {
             super(MainActivity.this);
             setGravity(Gravity.CENTER_VERTICAL);
@@ -1044,8 +1053,26 @@ public final class MainActivity extends Activity {
             menu.setColorFilter(MUTED);
             add(this,like,48,48,0);
             add(this,menu,48,48,0);
+            swipe=new SwipeRow(MainActivity.this,songActions,this,text);
+            TextView next=swipe.action(R.drawable.add_next,"下一首",false);
+            TextView addList=swipe.action(R.drawable.playlists,"加歌单",false);
+            removeAction=swipe.action(R.drawable.trash,"移除",true);
+            swipe.onAction(next,()->service.enqueue(((Track)getTag()).id,true));
+            swipe.onAction(addList,()->playlists.addSong((Track)getTag()));
+            buttonBg(this,0,12);
+            setOnLongClickListener(v->{options((Track)getTag());return true;});
         }
         void bind(Track t) {
+            setTag(t);
+            Playlist list=page==PLAYLISTS && !expanded?playlists.current:null;
+            long scope=list==null?Playlist.NONE:list.id;
+            swipe.bind(t.id,scope,t.cloudId==0);
+            removeAction.setText(list==null?"移除":scope==Playlist.FAVORITES?"取消喜欢":"移出歌单");
+            swipe.onAction(removeAction,()->{
+                if(list==null) confirmRemoval(t);
+                else if(scope>0) service.removeMember(scope,t.id);
+                else if(t.favorite) service.setFavorite(t);
+            });
             name.setText(t.title);
             name.setTextColor(service!=null && service.current()!=null && service.current().id==t.id ? RED : INK);
             by.setText(t.midi && t.duration==0?"MIDI  ·  首次播放时合成":credit(t)+"  ·  "+time(t.duration));
@@ -1093,9 +1120,11 @@ public final class MainActivity extends Activity {
                 view.bind(groupNames.get(i));
                 return view;
             }
-            SongRow view = recycled instanceof SongRow ? (SongRow)recycled : new SongRow();
-            view.bind(rows.get(i));
-            return view;
+            SongRow view = recycled instanceof SwipeRow ? (SongRow)((SwipeRow)recycled).face : new SongRow();
+            Track track=rows.get(i);
+            view.bind(track);
+            view.setOnClickListener(v->playRow(rows.indexOf(track)));
+            return view.swipe;
         }
     }
     private static String credit(Track t) { return t.artist.isEmpty() ? "未知歌手" : t.artist; }
@@ -1110,7 +1139,9 @@ public final class MainActivity extends Activity {
         v.setContentDescription(on ? "取消收藏" : "收藏");
     }
 
-    LinearLayout sheetContent(String title) {
+    LinearLayout sheetContent(String title) { return sheetContent(title,null); }
+    private LinearLayout sheetContent(String title, View action) {
+        songActions.close();
         dismissKeyboard();
         if (sheet != null) sheet.dismiss();
         sheet = new Dialog(this,android.R.style.Theme_Material_NoActionBar_TranslucentDecor);
@@ -1138,6 +1169,7 @@ public final class MainActivity extends Activity {
         LinearLayout caption = row();
         caption.setPadding(dp(22),dp(6),dp(10),0);
         add(caption,label(title,19,INK,true),0,52,1);
+        if(action!=null)add(caption,action,68,38,0);
         add(caption,icon(R.drawable.close,"关闭",v -> sheet.dismiss()),48,48,0);
         add(content,caption,FILL,WRAP,0);
         // The sheet header drags independently of the scrolling song list.
@@ -1258,18 +1290,17 @@ public final class MainActivity extends Activity {
         option(actions,R.drawable.playlists,"添加到歌单",()->playlists.addSong(t));
         if(page==PLAYLISTS && !expanded && playlists.current!=null && playlists.current.id>0){
             Playlist list=playlists.current;
-            option(actions,R.drawable.edit,"从这张歌单移除",()->{
-                List<Long> remaining=new ArrayList<>(list.ids);
-                remaining.remove(t.id);
-                service.changeList(list.id,null,remaining,true,"已从歌单移除，原曲保留");
-            });
+            option(actions,R.drawable.edit,"从这张歌单移除",()->service.removeMember(list.id,t.id));
         }
         option(actions,R.drawable.lyrics,"关联歌词文件",() -> { lyricTrack=t.id; pick(LRC); });
-        option(actions,R.drawable.trash,"从曲库移除",() ->confirm("移除《"+t.title+"》？",
-            "手机中的原文件会保留。收藏、播放记录和关联的歌词将一并移除。","移除",
-            ()->{if(service!=null)service.remove(t.id);}));
+        option(actions,R.drawable.trash,"从曲库移除",()->confirmRemoval(t));
         add(content,scroll,FILL,Math.min(actions.getChildCount()*54,Math.max(56,availableDp()-126)),0);
         presentSheet();
+    }
+    private void confirmRemoval(Track t) {
+        confirm("移除《"+t.title+"》？",
+                "手机中的原文件会保留。收藏、歌单中的这首歌、播放记录和关联的歌词将一并移除。","移除",
+                ()->{if(service!=null)service.remove(t.id);});
     }
     int availableDp() {
         return Math.round((root.getHeight()-root.getPaddingTop()-root.getPaddingBottom())/
@@ -1277,61 +1308,187 @@ public final class MainActivity extends Activity {
     }
     private void upcoming() {
         if (service==null || service.current()==null) return;
-        List<Track> list=service.upcoming();
-        Track current=service.current();
         discover.cancelSelection();
-        boolean returnLocal=service.canReturnLocal();
-        LinearLayout content=sheetContent("播放队列");
-        TextView now=label("当前歌曲   ·   "+current.title,14,RED,false);
-        pad(now,22,0);
-        add(content,now,FILL,40,0);
-        if(returnLocal)option(content,R.drawable.history,"回到上次的本地播放",()->service.returnLocal());
-        if(list.isEmpty()) {
-            TextView end=label("已经是最后一首",15,MUTED,false);
+        queuePanel=new QueuePanel();
+    }
+    private final class QueuePanel extends BaseAdapter {
+        final SwipeRow.Group actions=new SwipeRow.Group();
+        final ListView pending=new ListView(MainActivity.this);
+        final Set<Long> checked=new HashSet<>();
+        final TextView edit=chip("多选",RED), all=chip("全选",INK), remove=chip("移除",RED);
+        final TextView now=label("",14,RED,false), count=label("",14,MUTED,false);
+        final TextView end=label("暂无待播歌曲",15,MUTED,false);
+        final LinearLayout tools=row(), local=column();
+        final Dialog dialog;
+        List<Track> list=Collections.emptyList();
+        PlayerService owner;
+        List<Long> items;
+        long playing,version;
+        int mode;
+        boolean editing;
+
+        QueuePanel() {
+            LinearLayout content=sheetContent("播放队列",edit);
+            dialog=sheet;
+            pad(now,22,0);
+            add(content,now,FILL,48,0);
+            pad(tools,16,0);
+            add(tools,all,78,38,0);
+            count.setGravity(Gravity.CENTER);
+            add(tools,count,0,40,1);
+            add(tools,remove,72,38,0);
+            add(content,tools,FILL,48,0);
+            option(local,R.drawable.history,"回到上次的本地播放",()->service.returnLocal());
+            add(content,local,FILL,WRAP,0);
             end.setGravity(Gravity.CENTER);
-            add(content,end,FILL,72,0);
-        } else {
-            ListView pending=new ListView(this);
+            add(content,end,FILL,62,0);
             pending.setDivider(null);
-            pending.setAdapter(new BaseAdapter() {
-                public int getCount(){return list.size();}
-                public Track getItem(int i){return list.get(i);}
-                public long getItemId(int i){return i;}
-                public View getView(int i,View recycled,ViewGroup parent){
-                    LinearLayout cell = (LinearLayout)recycled;
-                    if(cell == null) {
-                        cell = row();
-                        pad(cell,18,7);
-                        add(cell,label("",13,MUTED,false),34,WRAP,0);
-                        add(cell,image(8),44,44,0);
-                        LinearLayout data=column();
-                        pad(data,12,0);
-                        add(data,label("",16,INK,true),FILL,24,0);
-                        add(data,label("",13,MUTED,false),FILL,20,0);
-                        add(cell,data,0,WRAP,1);
-                        add(cell,label("",12,MUTED,false),WRAP,WRAP,0);
-                    }
-                    Track song=getItem(i);
-                    ((TextView)cell.getChildAt(0)).setText(String.valueOf(i+1));
-                    thumbnail((ImageView)cell.getChildAt(1),song);
-                    LinearLayout data=(LinearLayout)cell.getChildAt(2);
-                    ((TextView)data.getChildAt(0)).setText(song.title);
-                    ((TextView)data.getChildAt(1)).setText(credit(song));
-                    ((TextView)cell.getChildAt(3)).setText(time(song.duration));
-                    return cell;
-                }
+            pending.setAdapter(this);
+            actions.watch(pending);
+            add(content,pending,FILL,58,0);
+            edit.setOnClickListener(v->setEditing(!editing));
+            all.setOnClickListener(v->{
+                if(checked.size()==list.size())checked.clear();
+                else for(Track song:list)checked.add(song.id);
+                updateSelection();
             });
-            pending.setOnItemClickListener((p,v,i,id) -> {
-                sheet.dismiss();
-                if(service==null) return;
-                List<Track> updated=service.upcoming();
-                if(service.current()!=null && service.current().id==current.id && i<updated.size()
-                        && updated.get(i).id==list.get(i).id) service.jump(i);
-                else service.message("队列有变化，请重新选择");
+            remove.setOnClickListener(v->{
+                if(service==null || checked.isEmpty())return;
+                Set<Long> ids=new HashSet<>(checked);
+                setEditing(false);
+                service.removeUpcoming(ids);
             });
-            add(content,pending,FILL,Math.min(list.size()*58, Math.max(58,availableDp()*3/4-116-(returnLocal?54:0))),0);
+            dialog.setOnKeyListener((d,key,e)->{
+                if(key!=KeyEvent.KEYCODE_BACK || e.getAction()!=KeyEvent.ACTION_UP)return false;
+                if(actions.close())return true;
+                if(!editing)return false;
+                setEditing(false);
+                return true;
+            });
+            dialog.setOnDismissListener(d->{if(queuePanel==this)queuePanel=null;});
+            refresh();
+            presentSheet();
         }
-        presentSheet();
+
+        TextView chip(String title,int color) {
+            TextView button=label(title,14,color,true);
+            button.setGravity(Gravity.CENTER);
+            buttonBg(button,color==RED?0xff432834:0xff393844,19);
+            return button;
+        }
+
+        void refresh() {
+            Track current=service.current();
+            if(current==null){dialog.dismiss();return;}
+            if(owner==service && items==service.queueItems() && playing==current.id
+                    && version==service.libraryVersion && mode==service.mode())return;
+            actions.close();
+            owner=service;
+            items=service.queueItems();
+            playing=current.id;
+            version=service.libraryVersion;
+            mode=service.mode();
+            list=service.upcoming();
+            Set<Long> valid=new HashSet<>();
+            for(Track song:list)valid.add(song.id);
+            checked.retainAll(valid);
+            now.setText("当前歌曲   ·   "+current.title);
+            boolean canReturn=service.canReturnLocal();
+            visible(local,canReturn);
+            visible(edit,!list.isEmpty());
+            visible(end,list.isEmpty());
+            visible(pending,!list.isEmpty());
+            int room=Math.max(58,availableDp()*3/4-138-(canReturn?54:0));
+            pending.getLayoutParams().height=dp(Math.min(list.size()*58,room));
+            pending.requestLayout();
+            if(list.isEmpty())editing=false;
+            updateSelection();
+        }
+
+        void setEditing(boolean value) {
+            actions.close();
+            editing=value;
+            checked.clear();
+            updateSelection();
+            enter(editing?tools:now,0,5);
+        }
+
+        void updateSelection() {
+            visible(now,!editing);
+            visible(tools,editing);
+            edit.setText(editing?"取消":"多选");
+            all.setText(checked.size()==list.size()?"取消全选":"全选");
+            count.setText("已选 "+checked.size()+" 首");
+            remove.setEnabled(!checked.isEmpty());
+            remove.setAlpha(checked.isEmpty()?.4f:1f);
+            notifyDataSetChanged();
+        }
+
+        public int getCount(){return list.size();}
+        public Track getItem(int i){return list.get(i);}
+        public long getItemId(int i){return list.get(i).id;}
+        public boolean hasStableIds(){return true;}
+
+        public View getView(int i,View recycled,ViewGroup parent) {
+            QueueCell cell=recycled==null?new QueueCell():(QueueCell)((SwipeRow)recycled).face;
+            cell.bind(getItem(i),i);
+            return cell.swipe;
+        }
+
+        final class QueueCell extends LinearLayout {
+            final SwipeRow swipe;
+            final TextView number=label("",13,MUTED,false), name=label("",16,INK,true);
+            final TextView by=label("",13,MUTED,false), length=label("",12,MUTED,false);
+            final ImageView cover=image(8);
+            Track song;
+
+            QueueCell() {
+                super(MainActivity.this);
+                setGravity(Gravity.CENTER_VERTICAL);
+                pad(this,16,7);
+                number.setGravity(Gravity.CENTER);
+                add(this,number,23,23,0);
+                add(this,cover,44,44,0);
+                margin(cover,12,0,0,0);
+                LinearLayout data=column();
+                pad(data,12,0);
+                add(data,name,FILL,24,0);
+                add(data,by,FILL,20,0);
+                add(this,data,0,WRAP,1);
+                add(this,length,WRAP,WRAP,0);
+                swipe=new SwipeRow(MainActivity.this,actions,this,data);
+                swipe.onAction(swipe.action(R.drawable.add_next,"下一首",false),()->service.enqueue(song.id,true));
+                swipe.onAction(swipe.action(R.drawable.trash,"移除",true),
+                        ()->service.removeUpcoming(Collections.singleton(song.id)));
+                setOnClickListener(v->{
+                    if(editing) {
+                        if(!checked.add(song.id))checked.remove(song.id);
+                        updateSelection();
+                    } else if(service!=null) {
+                        dialog.dismiss();
+                        service.jump(song.id);
+                    }
+                });
+            }
+
+            void bind(Track t,int index) {
+                song=t;
+                swipe.bind(t.id,0,!editing);
+                boolean selected=checked.contains(t.id);
+                setSelected(selected);
+                number.setText(editing?(selected?"✓":""):String.valueOf(index+1));
+                number.setTextColor(selected?BG:MUTED);
+                GradientDrawable circle=rounded(selected?RED:0,12);
+                if(!selected)circle.setStroke(dp(1),MUTED);
+                number.setBackground(editing?circle:null);
+                number.setContentDescription(editing?(selected?"已选":"未选"):null);
+                name.setText(t.title);
+                name.setTextColor(selected?RED:INK);
+                by.setText(credit(t));
+                length.setText(time(t.duration));
+                thumbnail(cover,t);
+            }
+        }
     }
     private void buildDetails() {
         details=column();
@@ -1492,6 +1649,7 @@ public final class MainActivity extends Activity {
     private void render() {
         if(service==null || !service.ready()) return;
         if(menu.showing())menu.refresh();
+        if(queuePanel!=null)queuePanel.refresh();
         if(!selected.isEmpty() || selectedFolder!=null) {
             if(selectedFolder!=null || selected.size()>1)
                 notice(selectedFolder!=null?"正在扫描文件夹和子文件夹…":"正在导入 "+selected.size()+" 首歌曲…");

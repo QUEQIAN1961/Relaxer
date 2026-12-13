@@ -101,6 +101,55 @@ public final class PlayQueueLyricsTest {
         expect(restored.pendingPriority(), ids(4L));
     }
 
+    private static void queueEditing() {
+        PlayQueue q = new PlayQueue();
+        for (int mode = 0; mode < 4; ++mode) {
+            q.setMode(mode);
+            q.set(ids(1L,2L,3L,4L,5L),2);
+            q.enqueue(ids(4L,5L),true);
+            expect(q.pendingIds().contains(2L),false);
+            expect(q.removeUpcoming(ids(4L,4L,2L,3L,99L)),2);
+            expect(q.current(),2L);
+            expect(q.items(),ids(1L,2L,5L));
+            expect(q.pendingPriority(),ids(5L));
+            expect(q.jumpTo(3),false);
+            expect(q.jumpTo(2),false);
+            expect(q.jumpTo(5),true);
+            expect(q.current(),5L);
+            expect(q.removeUpcoming(q.pendingIds()),mode==0?0:2);
+            expect(q.pendingIds().isEmpty(),true);
+            expect(q.next(true),mode==0?0L:5L);
+            expect(q.current(),5L);
+        }
+        q.setMode(PlayQueue.SHUFFLE);
+        q.set(ids(1L,2L,3L,4L,5L,6L),1);
+        List<Long> order=q.upcoming(5);
+        for(long id:order)expect(q.next(true),id);
+        expect(q.previous(),order.get(3));
+        expect(q.previous(),order.get(2));
+        expect(q.removeUpcoming(ids(order.get(1),order.get(3))),2);
+        expect(q.previous(),order.get(0));
+        expect(q.next(true),order.get(2));
+        expect(q.next(true),order.get(4));
+        expect(q.pendingIds().size(),3);
+        for(int i=0;i<25;i++){
+            List<Long> pending=new ArrayList<>(q.pendingIds());
+            expect(pending.size(),3);
+            expect(q.jumpTo(pending.get(2)),true);
+            expect(q.current(),pending.get(2));
+        }
+        expect(q.removeUpcoming(q.pendingIds()),3);
+        long last=q.current();
+        expect(q.previous(),last);
+        expect(q.items().size(),1);
+        q.set(ids(1L,2L,3L),1);
+        expect(q.previous(),3L);
+        expect(q.removeUpcoming(ids(1L)),1);
+        expect(q.current(),3L);
+        expect(q.jumpTo(2L),true);
+        expect(q.previous(),3L);
+    }
+
     private static void shuffle() {
         for (int size : new int[] {2, 3, 12, 31}) {
             PlayQueue q = new PlayQueue();
@@ -173,6 +222,7 @@ public final class PlayQueueLyricsTest {
     public static void main(String[] args) {
         playModes();
         batches();
+        queueEditing();
         shuffle();
         lyrics();
         System.out.println("PASS PlayQueueLyricsTest: " + checks + " checks");

@@ -108,6 +108,10 @@ public final class MusicLibrary extends SQLiteOpenHelper {
             return id;
         }finally{db.endTransaction();}
     }
+    void removeMember(long playlist,long track){
+        getWritableDatabase().delete("members","playlist=? AND track=?",
+                new String[]{Long.toString(playlist),Long.toString(track)});
+    }
     void deletePlaylist(long id){
         if(id>0)getWritableDatabase().delete("playlists","id=?",new String[]{Long.toString(id)});
     }

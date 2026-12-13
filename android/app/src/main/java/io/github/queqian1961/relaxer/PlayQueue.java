@@ -2,6 +2,7 @@ package io.github.queqian1961.relaxer;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -121,10 +122,11 @@ public final class PlayQueue {
         if (planned == null) {
             List<Long> round = new ArrayList<>(tracks);
             Collections.shuffle(round);
-            if (round.size() > 1 && round.get(0) == previous)
-                Collections.swap(round, 0, round.size() - 1);
             planned = new ArrayDeque<>(round);
         }
+        // Removing songs can also change the boundary of an already planned round.
+        if (planned.size() > 1 && planned.peekFirst() == previous)
+            planned.addLast(planned.removeFirst());
         return planned;
     }
 
@@ -160,13 +162,60 @@ public final class PlayQueue {
             index = positions.get(history.get(--historyIndex));
         } else if (mode != SEQUENTIAL || index > 0) {
             index = index == 0 ? tracks.size() - 1 : index - 1;
+            // Keep the history cursor on the playing song even before the first shuffle entry.
+            if (mode == SHUFFLE && tracks.size()>1) history.add(0,current());
         }
         return current();
     }
 
     /** Forecast manual next commands. A preview can cross at most one round boundary. */
     public List<Long> upcoming(int count) {
-        int limit = count < 0 ? tracks.size() : Math.min(count, tracks.size());
+        return forecast(count < 0 ? tracks.size() : Math.min(count, tracks.size()));
+    }
+
+    // Editing targets unique songs. A shuffle forecast may repeat a song across rounds.
+    private List<Long> editForecast() {
+        int count = tracks.size();
+        if (mode == SHUFFLE)
+            count += history.size() - historyIndex - 1 + priority.size() + bag.size();
+        return forecast(count);
+    }
+
+    Set<Long> pendingIds() {
+        Set<Long> result = new LinkedHashSet<>(editForecast());
+        result.remove(current());
+        return result;
+    }
+
+    boolean jumpTo(long id) {
+        if (id == current() || !positions.containsKey(id)) return false;
+        int steps = editForecast().indexOf(id);
+        if (steps < 0) return false;
+        for (int i = 0; i <= steps; ++i) next(true);
+        return current() == id;
+    }
+
+    int removeUpcoming(Collection<Long> selection) {
+        Set<Long> removed = new HashSet<>(selection);
+        removed.retainAll(pendingIds());
+        if (removed.isEmpty()) return 0;
+        List<Long> kept = new ArrayList<>(tracks);
+        kept.removeAll(removed);
+        replace(kept, current());
+        priority.removeAll(removed);
+        if (mode == SHUFFLE) {
+            bag.removeAll(removed);
+            if (planned != null) planned.removeAll(removed);
+            int before = 0;
+            for (int i = 0; i <= historyIndex; ++i)
+                if (removed.contains(history.get(i))) ++before;
+            history.removeAll(removed);
+            historyIndex -= before;
+        }
+        return removed.size();
+    }
+
+    private List<Long> forecast(int limit) {
         List<Long> result = new ArrayList<>(limit);
         if (limit == 0) return result;
         if (mode == SHUFFLE) {
