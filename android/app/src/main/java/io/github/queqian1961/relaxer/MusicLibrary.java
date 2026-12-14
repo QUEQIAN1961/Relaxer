@@ -37,7 +37,7 @@ public final class MusicLibrary extends SQLiteOpenHelper {
     private final ContentResolver resolver;
 
     public MusicLibrary(Context context) {
-        super(context.getApplicationContext(), "relaxer.db", null, 5);
+        super(context.getApplicationContext(), "relaxer.db", null, 6);
         this.context = context.getApplicationContext();
         this.resolver = this.context.getContentResolver();
     }
@@ -51,7 +51,7 @@ public final class MusicLibrary extends SQLiteOpenHelper {
                 + "last_played INTEGER NOT NULL DEFAULT 0, lyrics BLOB, midi INTEGER NOT NULL DEFAULT 0)");
         createPlaylists(db);
         mixedMembers(db);
-        listening(db);
+        listening(db);mediaFlags(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
@@ -59,6 +59,11 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         if (from < 3) createPlaylists(db);
         if (from < 4) mixedMembers(db);
         if (from < 5) listening(db);
+        if (from < 6) mediaFlags(db);
+    }
+    private static void mediaFlags(SQLiteDatabase db){
+        db.execSQL("ALTER TABLE tracks ADD COLUMN video INTEGER NOT NULL DEFAULT 0");
+        db.execSQL("ALTER TABLE cloud_tracks ADD COLUMN vip INTEGER NOT NULL DEFAULT 0");
     }
     private static void listening(SQLiteDatabase db){
         db.execSQL("ALTER TABLE tracks ADD COLUMN plays INTEGER NOT NULL DEFAULT 0");
@@ -88,11 +93,11 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         Map<Long,Track> result=new HashMap<>();
         SQLiteDatabase db=getWritableDatabase();
         db.execSQL("DELETE FROM cloud_tracks WHERE last_played=0 AND favorite=0 AND local_id IS NULL AND queued=0 AND NOT EXISTS (SELECT 1 FROM members WHERE cloud=cloud_tracks.id)");
-        try(Cursor c=db.rawQuery("SELECT platform,song,title,artist,album,duration,art,mid,media,kind,favorite,last_played,plays,local_id FROM cloud_tracks",null)){
+        try(Cursor c=db.rawQuery("SELECT platform,song,title,artist,album,duration,art,mid,media,kind,favorite,last_played,plays,local_id,vip FROM cloud_tracks",null)){
             while(c.moveToNext()){
                 Track t=new Track(MusicPlatform.read(c.getString(0)),c.getLong(1),c.getString(2),c.getString(3),
                         c.getString(4),c.getLong(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getInt(10)!=0,c.getLong(11));
-                t.playCount=c.getInt(12);t.sourceId=c.getLong(13);
+                t.playCount=c.getInt(12);t.sourceId=c.getLong(13);t.vip=c.getInt(14)!=0;
                 result.put(t.id,t);
             }
         }
@@ -101,6 +106,7 @@ public final class MusicLibrary extends SQLiteOpenHelper {
     private static void remember(SQLiteDatabase db,Track t){
         db.execSQL("INSERT OR IGNORE INTO cloud_tracks(id,platform,song,title,artist,album,duration,art,mid,media,kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 new Object[]{t.id,t.platform.name(),t.cloudId,t.title,t.artist,t.album,t.duration,t.artworkUrl,t.mid,t.mediaMid,t.songType});
+        if(t.vip)db.execSQL("UPDATE cloud_tracks SET vip=1 WHERE id=?",new Object[]{t.id});
         if(t.isBili() && !t.mediaMid.isEmpty())db.execSQL(
                 "UPDATE cloud_tracks SET media=?,kind=?,title=?,album=?,duration=?,art=? WHERE id=? AND (media IS NULL OR media='')",
                 new Object[]{t.mediaMid,t.songType,t.title,t.album,t.duration,t.artworkUrl,t.id});
@@ -118,25 +124,27 @@ public final class MusicLibrary extends SQLiteOpenHelper {
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
-    void onlineActivity(Track t,boolean like,int duration){
+    void onlineActivity(Track t,boolean like,int duration){onlineActivity(t,like,duration,true);}
+    void onlineActivity(Track t,boolean like,int duration,boolean count){
         SQLiteDatabase db=getWritableDatabase();
         db.beginTransaction();
         try{
             remember(db,t);
             if(like)db.execSQL("UPDATE cloud_tracks SET favorite=1-favorite WHERE id=?",new Object[]{t.id});
-            else db.execSQL("UPDATE cloud_tracks SET plays=plays+1,last_played=?,duration=CASE WHEN ?>0 THEN ? ELSE duration END WHERE id=?",
-                    new Object[]{System.currentTimeMillis(),duration,duration,t.id});
+            else db.execSQL("UPDATE cloud_tracks SET plays=plays+?,last_played=?,duration=CASE WHEN ?>0 THEN ? ELSE duration END WHERE id=?",
+                    new Object[]{count?1:0,System.currentTimeMillis(),duration,duration,t.id});
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
-    void register(Track t,Uri uri,long ms){
+    void register(Track t,Uri uri,long ms){register(t,uri,ms,false);}
+    void register(Track t,Uri uri,long ms,boolean video){
         SQLiteDatabase db=getWritableDatabase();
         db.beginTransaction();
         try{
             if(t.cloudId>0)remember(db,t);
             ContentValues values=new ContentValues();
             values.put("uri",uri.toString());values.put("title",t.title);values.put("artist",t.artist);
-            values.put("album",t.album);values.put("duration",ms);
+            values.put("album",t.album);values.put("duration",ms);values.put("video",video?1:0);
             db.insertWithOnConflict("tracks",null,values,SQLiteDatabase.CONFLICT_IGNORE);
             if(t.cloudId>0)db.execSQL("UPDATE cloud_tracks SET local_id=(SELECT id FROM tracks WHERE uri=?) WHERE id=?",
                     new Object[]{uri.toString(),t.id});
@@ -220,18 +228,18 @@ public final class MusicLibrary extends SQLiteOpenHelper {
     public List<Track> all() {
         List<Track> tracks = new ArrayList<>();
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT id,uri,title,artist,album,duration,favorite,last_played,midi,plays,(SELECT id FROM cloud_tracks WHERE local_id=tracks.id LIMIT 1) FROM tracks ORDER BY id", null)) {
+                "SELECT id,uri,title,artist,album,duration,favorite,last_played,midi,plays,(SELECT id FROM cloud_tracks WHERE local_id=tracks.id LIMIT 1),video FROM tracks ORDER BY id", null)) {
             while (c.moveToNext()) {
                 tracks.add(new Track(c.getLong(0), Uri.parse(c.getString(1)), c.getString(2),
                         c.getString(3), c.getString(4), c.getLong(5), c.getInt(6) != 0, c.getLong(7), c.getInt(8) != 0));
-                Track local=tracks.get(tracks.size()-1);local.playCount=c.getInt(9);local.sourceId=c.getLong(10);
+                Track local=tracks.get(tracks.size()-1);local.playCount=c.getInt(9);local.sourceId=c.getLong(10);local.video=c.getInt(11)!=0;
             }
         }
         return tracks;
     }
 
     private static final Pattern AUDIO_NAME=Pattern.compile(
-            ".+\\.(mp3|flac|m4a|m4b|aac|ogg|oga|opus|wav|wma|amr|aiff?|alac|ape|mid|midi|mka|ac3|dts|dsf|dff)$",
+            ".+\\.(mp3|flac|m4a|m4b|aac|ogg|oga|opus|wav|wma|amr|aiff?|alac|ape|mid|midi|mka|ac3|dts|dsf|dff|mp4|mkv|mov|webm|avi|3gp|m4v)$",
             Pattern.CASE_INSENSITIVE);
     private static final String[] CHILDREN={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_MIME_TYPE,
             Document.COLUMN_DISPLAY_NAME};
@@ -269,7 +277,7 @@ public final class MusicLibrary extends SQLiteOpenHelper {
                     String id=c.getString(0),type=c.getString(1),name=c.getString(2);
                     if(id==null || !visited.add(id))continue;
                     if(Document.MIME_TYPE_DIR.equals(type))folders.addLast(id);
-                    else if((type!=null && type.toLowerCase(Locale.ROOT).startsWith("audio/"))
+                    else if((type!=null && (type.toLowerCase(Locale.ROOT).startsWith("audio/") || type.toLowerCase(Locale.ROOT).startsWith("video/")))
                             || (name!=null && AUDIO_NAME.matcher(name).matches()))
                         files.add(DocumentsContract.buildDocumentUriUsingTree(tree,id));
                 }
@@ -284,7 +292,10 @@ public final class MusicLibrary extends SQLiteOpenHelper {
             if(tree!=null){
                 if(!ContentResolver.SCHEME_CONTENT.equals(tree.getScheme()) || !DocumentsContract.isTreeUri(tree))
                     return "请选择可访问的文件夹";
-                try{resolver.takePersistableUriPermission(tree,READ);}
+                boolean granted=false;
+                for(android.content.UriPermission p:resolver.getPersistedUriPermissions())
+                    if(p.isReadPermission() && tree.equals(p.getUri())){granted=true;break;}
+                if(!granted)try{resolver.takePersistableUriPermission(tree,READ);}
                 catch(SecurityException denied){return "未获得文件夹读取权限，请重新选择";}
             }
             try{
@@ -359,6 +370,7 @@ public final class MusicLibrary extends SQLiteOpenHelper {
             values.put("artist", tag(reader, MediaMetadataRetriever.METADATA_KEY_ARTIST));
             values.put("album", tag(reader, MediaMetadataRetriever.METADATA_KEY_ALBUM));
             values.put("duration", ms);
+            values.put("video","yes".equals(tag(reader,MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)) && mime.startsWith("video/")?1:0);
             return values;
         } finally {
             releaseReader(reader);
@@ -403,7 +415,18 @@ public final class MusicLibrary extends SQLiteOpenHelper {
             // The provider or user already revoked this grant.
         }
     }
+    void releaseFolder(Uri tree){
+        synchronized(GRANTS){
+            releaseUnusedTree(getWritableDatabase(),tree);
+            android.content.SharedPreferences prefs=context.getSharedPreferences("sound",0);
+            if(tree.toString().equals(prefs.getString("musicTree","")) || tree.toString().equals(prefs.getString("downloadTree","")))return;
+            try{resolver.releasePersistableUriPermission(tree,Intent.FLAG_GRANT_WRITE_URI_PERMISSION);}
+            catch(SecurityException ignored){}
+        }
+    }
     private void releaseUnusedTree(SQLiteDatabase db,Uri tree){
+        android.content.SharedPreferences options=context.getSharedPreferences("sound",0);
+        if(tree.toString().equals(options.getString("musicTree","")) || tree.toString().equals(options.getString("downloadTree","")))return;
         // All descendants share the one persisted read grant returned by the picker.
         try(Cursor c=db.rawQuery("SELECT 1 FROM tracks WHERE instr(uri,?)=1 LIMIT 1",
                 new String[]{tree.toString()+"/document/"})){
@@ -432,9 +455,12 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         getWritableDatabase().execSQL("UPDATE tracks SET favorite=1-favorite WHERE id=?", new Object[]{id});
     }
 
+    void increment(long id,boolean online){
+        getWritableDatabase().execSQL("UPDATE "+(online?"cloud_tracks":"tracks")+" SET plays=plays+1 WHERE id=?",new Object[]{id});
+    }
     public long played(long id) {
         long when=System.currentTimeMillis();
-        getWritableDatabase().execSQL("UPDATE tracks SET last_played=?,plays=plays+1 WHERE id=?", new Object[]{when, id});
+        getWritableDatabase().execSQL("UPDATE tracks SET last_played=? WHERE id=?", new Object[]{when, id});
         return when;
     }
 

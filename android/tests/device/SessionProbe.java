@@ -31,6 +31,22 @@ public final class SessionProbe extends Instrumentation {
         JSONObject data=new JSONObject("{aid:8877665544332,bvid:'BV1234567890',title:'a',pages:[{cid:101,part:'a',duration:80,page:1},{cid:102,part:'b',duration:44,page:2}]}");
         java.util.List<Track> parts=Bilibili.parts(video,data);
         check(parts.size()==2 && parts.get(0).id==video.id && parts.get(1).id!=video.id);
+        VideoHistory history=new VideoHistory(getTargetContext());
+        check(history.select(parts)==parts.get(0));
+        history.store(parts.get(1),12345,false);
+        check(history.select(parts)==parts.get(1) && history.position(parts.get(1))==12345);
+        check(history.position(parts.get(0))==0);
+        getTargetContext().getSharedPreferences("sound",0).edit().putBoolean("remember",false).apply();
+        check(history.select(parts)==parts.get(0) && history.position(parts.get(1))==0);
+        getTargetContext().getSharedPreferences("sound",0).edit().remove("remember").apply();
+        history.store(parts.get(1),0,true);
+        check(history.select(parts)==parts.get(0));
+        ListeningSession stats=new ListeningSession();
+        stats.reset(80);stats.start(0);
+        check(!stats.sample(7999,10000,false) && stats.sample(8000,10000,false) && !stats.sample(10000,10000,true));
+        stats.reset(70);stats.start(0);stats.seek();check(!stats.sample(9000,10000,false));
+        stats.reset(100);stats.start(0);
+        check(!stats.sample(9799,10000,false) && stats.sample(9800,10000,true));
         check(parts.get(1).mediaMid.equals("102") && parts.get(1).duration==44000);
         check(BILIBILI.link(parts.get(1).cloudId,video.mid).endsWith("?p=2"));
         check(Bilibili.filterParts(parts,"  ").size()==2);
@@ -42,6 +58,10 @@ public final class SessionProbe extends Instrumentation {
         check(Bilibili.choose(dash,0,80,true).endsWith("/80"));
         check(Bilibili.choose(dash,1,80,false).endsWith("/hi"));
         check(Bilibili.choose(dash,0,80,false).endsWith("/lo"));
+        check(CatalogItem.qqMember(new JSONObject("{identity:{vip:1,svip:0}}")));
+        check(CatalogItem.qqMember(new JSONObject("{identity:{svip:1}}")));
+        check(CatalogItem.qqMember(new JSONObject("{svip:1}")));
+        check(!CatalogItem.qqMember(new JSONObject("{identity:{vip:0,svip:0}}")));
         check(QQMusic.dailyId(new JSONObject("{data:[{id:1,subtype:77},{subtype:510,tid:123456}]}"),0)==123456);
         try(MusicLibrary db=new MusicLibrary(getTargetContext())){
             db.queueSnapshot(parts);
@@ -380,8 +400,10 @@ public final class SessionProbe extends Instrumentation {
                     report.putInt("parts",parts.size());
                     break;
                 }
-                case "biliDownload":{
+                case "biliDownload":case "videoDownload":{
                     android.content.Context c=getTargetContext();
+                    boolean video=phase.equals("videoDownload");
+                    c.getSharedPreferences("sound",0).edit().putInt("videoDownload",video?1:0).putInt("videoQuality",0).apply();
                     Track shortVideo=null;
                     for(Track t:Bilibili.songs(0,0,"")){
                         if(t.duration>=15000 && t.duration<=180000 && (shortVideo==null || t.duration<shortVideo.duration))shortVideo=t;
@@ -395,11 +417,13 @@ public final class SessionProbe extends Instrumentation {
                         MusicFiles.save(c,song,false,db);
                         Track out=db.all().get(before);
                         try{
+                            check(out.video==video);
                             check(db.savedCloud().get(song.id).sourceId==out.id && out.sourceId==song.id);
                             android.media.MediaPlayer mp=new android.media.MediaPlayer();
                             try{
                                 mp.setDataSource(c,out.uri);mp.prepare();
                                 report.putInt("localMs",mp.getDuration());
+                                if(video)check(mp.getVideoWidth()>0 && mp.getVideoHeight()>0);
                                 check(Math.abs(mp.getDuration()-song.duration)<4000);
                             }finally{mp.release();}
                         }finally{

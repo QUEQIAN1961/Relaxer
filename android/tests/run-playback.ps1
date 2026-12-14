@@ -1,6 +1,6 @@
 # Runs against the independently signed preview only on the RelaxerTest emulator.
 param([string]$JavaHome = 'C:\Software\Java17',
-      [switch]$Restart, [switch]$UiPolish, [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
+      [switch]$Restart, [switch]$UiPolish, [switch]$VideoSync, [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
 $ErrorActionPreference = 'Stop'
 $sdk = Join-Path $Workspace 'tooling\sdk'
 $platform = "$sdk\platforms\android-35\android.jar"
@@ -37,6 +37,12 @@ Run "$bt\zipalign.exe" @('4',"$out\probe.apk","$out\aligned.apk")
 Run "$JavaHome\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'sign','--ks',"$Workspace\tooling\relaxer-preview.p12",'--ks-pass','pass:android','--v4-signing-enabled','false',"$out\aligned.apk")
 OnTest install "$out\aligned.apk"
 try {
+    if($VideoSync){
+        $report = OnTest shell am instrument -w -e phase videoSync "$probe/$probe.PlaybackProbe"
+        $report
+        if(!($report -match 'result=PASS actual PlayerService videoSync')){throw 'Audio-first video probe failed.'}
+        return
+    }
     if($Restart){
         $previous = OnTest shell am instrument -w -e phase mixCleanup "$probe/$probe.PlaybackProbe"
         if(!($previous -match 'result=PASS actual PlayerService mixCleanup')){throw 'Earlier QA fixtures could not be cleared.'}

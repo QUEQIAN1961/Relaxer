@@ -13,9 +13,9 @@ import static io.github.queqian1961.relaxer.MainActivity.*;
 
 /** Settings share the same navigation stack, mini player, and audio service as the library. */
 final class SettingsView extends LinearLayout {
-    static final int ROOT=0, EQ=1, MIDI=2, ABOUT=3;
+    static final int ROOT=0, EQ=1, MIDI=2, ABOUT=3, STYLE=4, CLOUD=5, PLAY=6, STORAGE=7;
     private static final int FILL=-1, WRAP=-2;
-    private static final String[] TITLES={"设置","均衡器","MIDI 音色","关于 Relaxer"};
+    private static final String[] TITLES={"设置","均衡器","MIDI 音色","关于 Relaxer","界面与交互","云端与标记","播放设置","下载与缓存"};
     private final MainActivity a;
     private final SharedPreferences prefs;
     private final LinearLayout header, content;
@@ -68,7 +68,7 @@ final class SettingsView extends LinearLayout {
         if(bankSummary!=null)setText(bankSummary,bank());
         if(eqSummary!=null)setText(eqSummary,prefs.getBoolean("eq",false)?presetName():"已关闭");
         if(cacheSummary!=null){
-            int bytes=a.coverCacheBytes();
+            long bytes=CoverStore.diskSize();
             setText(cacheSummary,bytes==0?"空":android.text.format.Formatter.formatShortFileSize(a,bytes));
         }
     }
@@ -89,6 +89,10 @@ final class SettingsView extends LinearLayout {
         if(page==EQ || page==MIDI)
             a.add(header,a.icon(R.drawable.reset,"恢复默认",v->reset()),48,48,0);
         if(page==ROOT)overview();
+        if(page==STYLE)style();
+        if(page==CLOUD)cloud();
+        if(page==PLAY)playback();
+        if(page==STORAGE)storage();
         if(page==EQ)equalizer();
         if(page==MIDI)midi();
         if(page==ABOUT)about();
@@ -243,7 +247,7 @@ final class SettingsView extends LinearLayout {
                 a.option(choices,icon,labels[i]+(n==Quality.index(a,key,labels.length,fallback)?"  ✓":""),()->{
                     prefs.edit().putInt(key,n).apply();
                     if(a.player()!=null)a.player().qualityChanged();
-                    int y=offset();show(ROOT,0);restoreScroll(ROOT,y);
+                    reload();
                 });
             }
             a.add(panel,area,FILL,Math.min(Math.max(72,a.availableDp()-120),54*labels.length),0);a.presentSheet();
@@ -262,33 +266,155 @@ final class SettingsView extends LinearLayout {
         a.add(hero,badge(R.drawable.moon,ACCENT),46,46,0);
         hero.setOnClickListener(v->a.timeSheet());
         a.add(content,hero,FILL,82,0);
-        appearanceSelector();
-        heading("音频");
+        heading("偏好设置");
+        LinearLayout options=panel();
+        item(options,R.drawable.spark,ACCENT,"界面与交互","主题、字体、动效",()->open(STYLE));
+        item(options,R.drawable.cloud,ACCENT,"云端与标记","账号、快捷操作",()->open(CLOUD));
+        item(options,R.drawable.play,ACCENT,"播放设置","音质、视频、进度",()->open(PLAY));
+        item(options,R.drawable.download,ACCENT,"下载与缓存","目录、格式、空间",()->open(STORAGE));
+        heading("声音");
         LinearLayout sound=panel();
         eqSummary=item(sound,R.drawable.equalizer,ACCENT,"均衡器","",()->open(EQ));
         bankSummary=item(sound,R.drawable.piano,ACCENT,"MIDI 音色","",()->open(MIDI));
-        quality(sound,"audioQuality","歌曲音质",Quality.AUDIO,0,R.drawable.wave);
-        quality(sound,"videoQuality","视频画质",Quality.VIDEO,4,R.drawable.play);
-        note(sound,"从下一次加载起生效。按平台和账号可用的最高档位播放，超出权限时自动降档。");
-        heading("播放与界面");
-        LinearLayout app=panel();
-        toggle(app,R.drawable.history,ACCENT,"记住播放进度","remember",true,()->{
-            if(a.player()!=null)a.player().updateRemember();
-        });
-        toggle(app,R.drawable.spark,ACCENT,"界面动效","motion",true,()->{});
-        toggle(app,R.drawable.discover,ACCENT,"首页在线推荐","recommend",true,a::refreshHome);
-        toggle(app,R.drawable.lyrics,ACCENT,"歌词常亮","awake",false,a::keepLyricsAwake);
-        heading("缓存");
-        cacheSummary=item(panel(),R.drawable.reset,ACCENT,"封面缓存","",()->{
-            a.confirm("清除封面缓存？","仅清除内存和磁盘中的封面图片，不会删除音乐、歌单、下载或登录状态。",
-                    "清除缓存",()->{
-                        a.clearCoverCache();
-                        tick();
-                        if(a.player()!=null)a.player().message("封面缓存已清除");
-                    });
-        });
         heading("更多");
         item(panel(),R.drawable.info,ACCENT,"关于 Relaxer","0.2.7 · 安卓预览",()->open(ABOUT));
+    }
+    void reload(){int y=offset();show(page,0);restoreScroll(page,y);}
+    private void choices(LinearLayout box,String key,int fallback,boolean multi,String... labels){
+        LinearLayout row=a.row();a.add(box,row,FILL,48,0);a.margin(row,10,4,10,6);
+        int value=prefs.getInt(key,fallback);
+        for(int i=0;i<labels.length;i++){
+            int option=i;
+            TextView button=chip(labels[i],multi?(value&(1<<i))!=0:value==i);
+            button.setTextSize(getResources().getConfiguration().screenWidthDp<370?12:14);
+            button.setOnClickListener(v->{
+                int next=multi?prefs.getInt(key,fallback)^(1<<option):option;
+                prefs.edit().putInt(key,next).apply();
+                for(int n=0;n<row.getChildCount();n++)selected((TextView)row.getChildAt(n),multi?(next&(1<<n))!=0:next==n);
+                if(page==CLOUD)a.refreshMarks();
+            });
+            a.add(row,button,0,43,1);
+            if(i>0)a.margin(button,6,0,0,0);
+        }
+    }
+    private void style(){
+        appearanceSelector();
+        LinearLayout visual=panel();a.margin(visual,0,10,0,0);
+        toggle(visual,R.drawable.note,ACCENT,"展开背景使用歌曲封面","coverBackground",true,()->{});
+        toggle(visual,R.drawable.lyrics,ACCENT,"歌词常亮","awake",false,a::keepLyricsAwake);
+        item(visual,R.drawable.edit,ACCENT,"界面字体",prefs.getString("fontName","系统默认"),()->{
+            LinearLayout panel=a.sheetContent("界面字体");
+            a.option(panel,R.drawable.folder,"导入字体文件（TTF / OTF）",a::chooseFont);
+            a.option(panel,R.drawable.reset,"恢复系统字体",a::resetFont);
+            a.presentSheet();
+        });
+        heading("动画效果");
+        choices(panel(),"animationMode",a.animations(),false,"全量动画","少量动画","关闭动画");
+        note(content,"少量动画保留短暂渐变和歌词跟随，减少滑移与缩放。");
+    }
+    private void cloud(){
+        heading("在线内容");
+        LinearLayout account=panel();
+        item(account,R.drawable.mine,ACCENT,"音乐平台与账号",a.platform().title,a.platforms()::show);
+        toggle(account,R.drawable.discover,ACCENT,"首页在线推荐","recommend",true,a::refreshHome);
+        heading("发现页歌曲快捷功能 · 可多选");
+        LinearLayout shortcuts=panel();
+        choices(shortcuts,"quickActions",7,true,"下载","下一首","更多操作");
+        note(shortcuts,"长按歌曲也能打开完整菜单。");
+        heading("会员标识 · 可多选");
+        LinearLayout badges=panel();
+        toggle(badges,R.drawable.mine,ACCENT,"账号","accountVip",true,a::refreshMarks);
+        toggle(badges,R.drawable.note,ACCENT,"歌曲","songVip",true,a::refreshMarks);
+        heading("云端歌曲标记");
+        choices(panel(),"songMark",2,false,"无","云朵","平台标志");
+        heading("云端歌单标记");
+        choices(panel(),"playlistMark",1,false,"无","云朵","平台标志");
+        heading("歌曲标记显示 · 可多选");
+        choices(panel(),"songScopes",7,true,"个人","固定歌单","自建歌单");
+    }
+    private void playback(){
+        heading("播放行为");
+        LinearLayout behavior=panel();
+        toggle(behavior,R.drawable.history,ACCENT,"记住播放进度","remember",true,()->{
+            if(a.player()!=null)a.player().updateRemember();
+        });
+        toggle(behavior,R.drawable.wave,ACCENT,"播放淡入淡出","playbackFade",false,()->{});
+        heading("有效播放比例");
+        LinearLayout threshold=panel();
+        slider(threshold,"听满","threshold",70,100,80,"%",n->{});
+        note(threshold,"歌曲开始播放就会出现在最近播放中。正常听满指定比例才计入一次，手动跳转不计。下首歌起生效。");
+        heading("音画质量");
+        LinearLayout quality=panel();
+        quality(quality,"audioQuality","歌曲音质",Quality.AUDIO,0,R.drawable.wave);
+        quality(quality,"videoQuality","视频画质",Quality.VIDEO,4,R.drawable.play);
+        heading("本地视频播放");
+        choices(panel(),"localVideo",0,false,"视频","只音频");
+        heading("云端视频播放");
+        choices(panel(),"cloudVideo",0,false,"视频","只音频");
+        note(content,"视频模式在展开播放器时加载画面。收起播放器后只播放音频。");
+    }
+    private String directoryName(String key){
+        String value=prefs.getString(key,"");
+        if(value.isEmpty())return key.equals("downloadTree")?"Music/Relaxer · Movies/Relaxer":"Music/Relaxer";
+        String id=android.provider.DocumentsContract.getTreeDocumentId(android.net.Uri.parse(value));
+        return id.replace("primary:","内部存储/");
+    }
+    private void directory(LinearLayout box,String key,String title){
+        boolean downloads=key.equals("downloadTree");
+        item(box,R.drawable.folder,ACCENT,title,"更改",()->{
+            LinearLayout body=a.sheetContent(title);
+            boolean custom=!prefs.getString(key,"").isEmpty();
+            if(custom)a.option(body,R.drawable.external,"打开目录",()->a.viewDirectory(key));
+            if(!downloads && custom)a.option(body,R.drawable.refresh,"重新扫描",a::scanLibrary);
+            a.option(body,R.drawable.folder,"选择新目录",()->a.chooseDirectory(downloads));
+            if(custom)a.option(body,R.drawable.reset,"恢复默认目录",()->a.directoryChanged(key,""));
+            a.presentSheet();
+        });
+        note(box,directoryName(key));
+    }
+    private void storage(){
+        heading("目录");
+        LinearLayout folders=panel();
+        directory(folders,"musicTree","本地音乐目录");
+        directory(folders,"downloadTree","下载目录");
+        note(content,"选择本地目录后扫描子文件夹，手动转换也保存到这里。更改目录会保留已导入的文件。");
+        heading("下载");
+        LinearLayout downloads=panel();
+        note(downloads,"视频下载");
+        choices(downloads,"videoDownload",0,false,"只音频","音视频");
+        toggle(downloads,R.drawable.wave,ACCENT,"自动转换为公有格式","autoConvert",true,()->{});
+        toggle(downloads,R.drawable.library,ACCENT,"下载后自动导入本地","autoImport",true,()->{});
+        note(downloads,"MP3、FLAC、M4A、WAV保留原格式。开启转换后，其他可解码的音频转为M4A。音视频合并保存为MP4。");
+        heading("封面缓存");
+        LinearLayout cache=panel();
+        item(cache,R.drawable.folder,ACCENT,"缓存位置","更改",this::cacheLocation);
+        note(cache,CoverStore.directory(a).getAbsolutePath());
+        item(cache,R.drawable.settings,ACCENT,"缓存占用上限",size(CoverStore.limit(a)),()->{
+            LinearLayout body=a.sheetContent("缓存占用上限");
+            ScrollView area=new ScrollView(a);LinearLayout rows=a.column();area.addView(rows);
+            for(int i=0;i<CoverStore.SIZES.length;i++){
+                int value=i;
+                long bytes=CoverStore.SIZES[i]*1024L*1024;
+                a.option(rows,R.drawable.folder,size(bytes)+(bytes==CoverStore.limit(a)?"  ✓":""),()->{
+                    prefs.edit().putInt("cacheLimit",value).apply();a.cacheOptions(null);reload();
+                });
+            }
+            a.add(body,area,FILL,Math.max(90,Math.min(a.availableDp()-120,432)),0);a.presentSheet();
+        });
+        cacheSummary=item(cache,R.drawable.reset,ACCENT,"清除封面缓存","",()->a.confirm("清除封面缓存？",
+                "只清理封面图片，保留音乐、歌单、下载和登录状态。","清除缓存",()->{a.clearCoverCache();tick();}));
+    }
+    private String size(long bytes){return bytes>=(1L<<30)?(bytes>>30)+" GB":(bytes>>20)+" MB";}
+    private void cacheLocation(){
+        LinearLayout body=a.sheetContent("缓存位置");
+        note(body,"切换位置后清理原目录的封面缓存。安卓系统可在空间不足时回收这些文件。");
+        a.option(body,R.drawable.folder,"应用内部缓存",()->{a.cacheOptions("");reload();});
+        int index=0;
+        for(java.io.File root:a.getExternalCacheDirs())if(root!=null){
+            String title=index++==0?"应用外部缓存":"存储卡缓存 "+index;
+            a.option(body,R.drawable.folder,title,()->{a.cacheOptions(root.getPath());reload();});
+        }
+        a.presentSheet();
     }
     private final Runnable applyWhenReady=this::applyTone;
     private void applyTone(){

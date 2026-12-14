@@ -11,6 +11,9 @@ final class CatalogItem {
     static final int LIST=1,ALBUM=2,ARTIST=3;
     static final String[] NAMES={"歌曲","歌单","专辑","歌手"};
     final int type;
+    boolean subscribed,vip;
+    int count=-1;
+    private CatalogItem member(boolean value){vip=value;return this;}
     final long id;
     final String mid,title,cover,subtitle;
     CatalogItem(int type,long id,String mid,String title,String cover,String subtitle){
@@ -89,13 +92,18 @@ final class CatalogItem {
         return new Detail(CloudMusic.parseSongs(result.getJSONArray(artist?"hotSongs":"songs"),null,Integer.MAX_VALUE),
                 description.isEmpty()?subtitle:description);
     }
+    static boolean qqMember(JSONObject data){
+        JSONObject identity=data.optJSONObject("identity");
+        return data.optInt("svip")>0 || identity!=null &&
+                (identity.optInt("vip")>0 || identity.optInt("svip")>0);
+    }
     static CatalogItem profile(MusicAccount account)throws IOException,JSONException{
         MusicPlatform p=account.platform;
         JSONObject info;
         if(p==MusicPlatform.BILIBILI){
             info=Bilibili.nav(account);
             if(!info.optBoolean("isLogin"))throw new IOException();
-            return new CatalogItem(0,0,"",info.optString("uname"),p.media(info.optString("face"),false),"哔哩哔哩 · 我的收藏夹");
+            return new CatalogItem(0,0,"",info.optString("uname"),p.media(info.optString("face"),false),"哔哩哔哩 · 我的收藏夹").member(info.optInt("vipStatus")==1);
         }
         if(p==MusicPlatform.QQ){
             info=QQMusic.data("music.UserInfo.userInfoServer","GetLoginUserInfo",new JSONObject(),account).getJSONObject("info");
@@ -106,14 +114,24 @@ final class CatalogItem {
         String signature=info.optString("signature",info.optString("sign","")).trim();
         String avatar=info.optString("avatarUrl",info.optString("logo",""));
         String name=info.optString("nickname",info.optString("nick",account.name));
-        return new CatalogItem(0,0,"",name,p.media(avatar,false),signature.isEmpty()||signature.equals("null")?"还没有个性签名":signature);
+        boolean member=info.optInt("vipType")>0;
+        if(p==MusicPlatform.QQ){
+            member=info.optInt("isVip")==1 || info.optInt("is_vip")==1 || info.optInt("green_vip")==1 || info.optBoolean("isVip");
+            try{member=qqMember(QQMusic.data("VipLogin.VipLoginInter","vip_login_base",new JSONObject(),account));}
+            catch(IOException|JSONException unavailable){ /* Keep profile data when membership is unavailable. */ }
+        }
+        return new CatalogItem(0,0,"",name,p.media(avatar,false),signature.isEmpty()||signature.equals("null")?"还没有个性签名":signature).member(member);
     }
     static List<CatalogItem> mine(MusicPlatform p)throws IOException,JSONException{
         MusicAccount account=MusicAccount.current(p);
         if(account==null)throw new IOException();
         List<CatalogItem> result=new ArrayList<>();
-        for(CloudMusic.Playlist list:CloudMusic.mine(account))
-            result.add(new CatalogItem(LIST,list.id,"",list.name,list.cover,p==MusicPlatform.BILIBILI?"收藏夹 · "+Math.max(0,list.count)+" 个视频":list.subscribed?"收藏歌单":"自建歌单"));
+        for(CloudMusic.Playlist list:CloudMusic.mine(account)){
+            String kind=p==MusicPlatform.BILIBILI?"收藏夹":list.subscribed?"收藏歌单":"自建歌单";
+            CatalogItem item=new CatalogItem(LIST,list.id,"",list.name,list.cover,kind+
+                    (list.count<0?"":"  ·  "+list.count+(p==MusicPlatform.BILIBILI?" 个视频":" 首")));
+            item.subscribed=list.subscribed;item.count=list.count;result.add(item);
+        }
         return result;
     }
 }

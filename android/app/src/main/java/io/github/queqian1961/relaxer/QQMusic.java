@@ -64,6 +64,7 @@ final class QQMusic {
             JSONObject p=all.getJSONObject(i);
             if(p.optLong("tid")>0){
                 CloudMusic.Playlist item=new CloudMusic.Playlist(QQ,p.getLong("tid"),p.optString("dirName"),p.optString("picUrl"));
+                item.count=p.optInt("songNum",p.optInt("song_cnt",-1));
                 item.subscribed=p.optBoolean("subscribed") || !account.uid.equals(p.optString("uin",account.uid));
                 lists.add(item);
             }
@@ -114,9 +115,11 @@ final class QQMusic {
             StringJoiner artist=new StringJoiner(" / ");
             JSONArray names=track.optJSONArray("singer");
             if(names!=null)for(int j=0;j<names.length();j++)artist.add(names.getJSONObject(j).optString("name"));
+            JSONObject pay=track.optJSONObject("pay");
             songs.add(new Track(QQ,id,track.optString("name",track.optString("songname","未知歌曲")),
                     artist.length()==0?"未知歌手":artist.toString(),album==null?track.optString("albumname"):album.optString("name"),
-                    track.optLong("interval")*1000,cover,mid,media.matches("[a-zA-Z0-9]{1,48}")?media:mid+mid,track.optInt("type")));
+                    track.optLong("interval")*1000,cover,mid,media.matches("[a-zA-Z0-9]{1,48}")?media:mid+mid,track.optInt("type"))
+                    .membership(pay!=null && (pay.optInt("pay_play")!=0 || pay.optInt("payplay")!=0)));
         }
         return songs;
     }

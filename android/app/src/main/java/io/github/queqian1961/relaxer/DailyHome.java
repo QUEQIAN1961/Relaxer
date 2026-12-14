@@ -276,13 +276,13 @@ final class DailyHome extends ScrollView {
                 art.setTag(null);art.setImageResource(R.drawable.heart);
                 a.palette.icon(art,HERO_TEXT);a.pad(art,width/4,width/4);
             }else if(first!=null)a.thumbnail(art,first);
-            name.setText(p.name);origin.setText("我的 · "+p.ids.size()+"首");
+            name.setText(p.name);a.mark(name,null,false);origin.setText("我的 · "+p.ids.size()+"首");
             setOnClickListener(v->a.openList(p.id,true));
         }
         void showCloud(CloudMusic.Playlist p){
             clearStyle();
             a.catalog().playlistArtwork(art,p);
-            name.setText(p.name);origin.setText(p.platform.title);
+            name.setText(p.name);a.resourceMark(name,p.platform,0,false);origin.setText(p.platform.title);
             setOnClickListener(v->a.openCollection(p));
         }
     }

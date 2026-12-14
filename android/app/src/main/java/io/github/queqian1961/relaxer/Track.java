@@ -14,6 +14,8 @@ public final class Track {
     final int songType;
     final String artworkUrl;
     final boolean midi;
+    boolean video,vip;
+    Track membership(boolean value){vip=value;return this;}
     int playCount;
     long sourceId;
     boolean isBili(){return platform==MusicPlatform.BILIBILI;}

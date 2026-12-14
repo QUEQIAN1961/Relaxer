@@ -94,6 +94,7 @@ public final class PlayerService extends Service {
         super.onCreate();
         MusicAccount.init(this);
         db = new MusicLibrary(this);
+        videoHistory=new VideoHistory(this);
         prefs = getSharedPreferences("transport", MODE_PRIVATE);
         audio = getSystemService(AudioManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -102,7 +103,7 @@ public final class PlayerService extends Service {
                     if (change == AudioManager.AUDIOFOCUS_GAIN) {
                         if (resumeOnGain) resume();
                     } else if (change == AudioManager.AUDIOFOCUS_LOSS) pause(false);
-                    else if (wantsPlay) pause(true);
+                    else if (wantsPlay || playing) pause(true);
                 }, main).build();
         IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, filter, RECEIVER_NOT_EXPORTED);
@@ -113,7 +114,7 @@ public final class PlayerService extends Service {
         session.setSessionActivity(openApp());
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { resume(); }
-            @Override public void onPause() { pause(false); }
+            @Override public void onPause() { userPause(); }
             @Override public void onSkipToNext() { advance(true); }
             @Override public void onSkipToPrevious() { previous(); }
             @Override public void onSeekTo(long ms) { seek((int) Math.min(ms, Integer.MAX_VALUE)); }
@@ -220,26 +221,50 @@ public final class PlayerService extends Service {
     private void saveMusic(Track track,boolean wav){
         if(!saving.add(track.id)){message("该歌曲已在处理中");return;}
         boolean online=track.cloudId>0;
-        message(online?"正在下载到本地音乐…":"正在转换，原文件会保留…");
+        message(online?"正在下载…":"正在转换，原文件会保留…");
         transfers.submit(()->{
             String failure=null;
+            boolean registered=false;
             try(MusicLibrary writer=new MusicLibrary(this)){
-                MusicFiles.save(this,track,wav,writer);
+                registered=MusicFiles.save(this,track,wav,writer);
             }catch(CloudMusic.StreamError error){failure=error.getMessage();}
             catch(Exception error){failure=online?"下载未完成，请检查歌曲权限、网络和存储空间":"转换未完成，请检查音频格式和可用空间";}
+            boolean added=registered;
             String result=failure;
             main.post(()->{
                 saving.remove(track.id);
                 if(destroyed)return;
                 if(result!=null)message(result);
+                else if(!added)message("已保存到下载目录，未自动导入");
                 else refresh(()->message(online?"下载完成，已加入本地音乐":"转换完成，已加入本地音乐"));
             });
         });
     }
     boolean running(){return playing;}
+    private boolean buffering;
+    private long audioStarted,bufferSince,videoAfter;
+    boolean yieldVideo(){
+        return buffering && SystemClock.elapsedRealtime()-bufferSince>=600;
+    }
+    private void audioBuffering(boolean active){
+        if(buffering==active)return;
+        long now=SystemClock.elapsedRealtime();
+        if(active)bufferSince=now;
+        else if(now-bufferSince>=600)videoAfter=now+1200;
+        buffering=active;
+    }
+    // The optional picture can read the transport, never start or stall it.
+    boolean pictureReady(){
+        long now=SystemClock.elapsedRealtime();
+        return prepared && !initialSeek && counted && !buffering && now>=videoAfter &&
+                (!playing || now-audioStarted>=180);
+    }
     void qualityChanged(){streams.clear();resolvedAt=0;}
     void updateRemember(){
-        if(!sound().getBoolean("remember",true))prefs.edit().remove("position").remove("mix_position").remove("online_resume").apply();
+        if(!sound().getBoolean("remember",true)){
+            prefs.edit().remove("position").remove("mix_position").remove("online_resume").apply();
+            videoHistory.clear();
+        }
         else save(false);
     }
     int trackDirection(){return direction;}
@@ -278,7 +303,14 @@ public final class PlayerService extends Service {
     }
     boolean ready() { return ready; }
     Collection<Track> library() { return Collections.unmodifiableCollection(tracks.values()); }
-    private boolean counted;
+    private boolean counted,finishedTrack;
+    private final ListeningSession listening=new ListeningSession();
+    private VideoHistory videoHistory;
+    private Track playingTrack;
+    private int partRequest;
+    private boolean resolvingParts;
+    private float volume=1;
+    private Runnable fade;
     private final Map<String,List<Track>> byCredit=new HashMap<>();
     private static String creditKey(Track t){
         return (t.title.trim()+"\n"+t.artist.trim()).toLowerCase(Locale.ROOT);
@@ -394,6 +426,7 @@ public final class PlayerService extends Service {
             });
         });
     }
+    void releaseFolder(Uri tree){background(()->db.releaseFolder(tree));}
     void add(List<Uri> uris,Uri folder) {
         background(() -> {
             String result=db.importMusic(uris,folder);
@@ -411,7 +444,7 @@ public final class PlayerService extends Service {
                 Track t=tracks.get(track.id);
                 if(destroyed || t==null)return;
                 Track updated=new Track(t.id,t.uri,t.title,t.artist,t.album,t.duration,!t.favorite,t.lastPlayed,t.midi);
-                updated.sourceId=t.sourceId;updated.playCount=t.playCount;
+                updated.sourceId=t.sourceId;updated.playCount=t.playCount;updated.video=t.video;
                 tracks.put(t.id,updated);
                 libraryVersion++;
                 changed();
@@ -420,7 +453,7 @@ public final class PlayerService extends Service {
     }
     private void recordCloud(Track t,boolean favorite,int length){
         background(()->{
-            db.onlineActivity(t,favorite,length);
+            db.onlineActivity(t,favorite,length,false);
             Map<Long,Track> cloud=db.savedCloud();
             main.post(()->{
                 if(destroyed)return;
@@ -491,7 +524,8 @@ public final class PlayerService extends Service {
         if(lyricsRequest!=null)lyricsRequest.cancel(true);
         Track t = current();
         lyrics = Lyrics.parse(new byte[0]);
-        counted=false;
+        counted=false;finishedTrack=false;
+        listening.reset(sound().getInt("threshold",80));
         int revision=++artRevision;
         coverReady=false;
         if(t==null){cover=null;return;}
@@ -687,12 +721,40 @@ public final class PlayerService extends Service {
     private void openCurrent(int step) {
         direction=step;
         releasePlayer();
-        pendingMs = 0;
+        pendingMs=videoHistory.position(current());
         readDetails();
         save(true);
         resume();
     }
-    void toggle() { if (wantsPlay) pause(false); else resume(); }
+    void toggle() { if (wantsPlay) userPause(); else resume(); }
+    private void userPause(){
+        if(!playing || !sound().getBoolean("playbackFade",false)){pause(false);return;}
+        wantsPlay=false;publish();
+        ramp(0,()->pause(false));
+    }
+    private void cancelFade(){
+        if(fade!=null)main.removeCallbacks(fade);
+        fade=null;
+    }
+    private void level(float value){
+        volume=value;
+        if(player!=null)player.setVolume(value,value);
+    }
+    private void ramp(float target,Runnable done){
+        cancelFade();
+        long start=SystemClock.elapsedRealtime();
+        float from=volume;
+        fade=new Runnable(){
+            public void run(){
+                if(fade!=this || player==null || !playing)return;
+                float fraction=Math.min(1f,(SystemClock.elapsedRealtime()-start)/240f);
+                level(from+(target-from)*fraction);
+                if(fraction<1)main.postDelayed(this,16);
+                else{fade=null;if(done!=null)done.run();}
+            }
+        };
+        main.post(fade);
+    }
     private void resume() {
         Track t = current();
         if (t == null || wantsPlay || checkDeadline()) return;
@@ -712,16 +774,60 @@ public final class PlayerService extends Service {
                 return;
             }
             if (prepared) { if (!initialSeek) startPrepared(); return; }
-            if (player == null) prepare(t);
+            if (player == null && !resolvingParts) prepare(t);
             publish();
         } catch (RuntimeException ex) { failed(); }
     }
-    private void prepare(Track t) { prepare(t, false); }
+    private void prepare(Track t) {
+        if(!t.isBili() || !t.mediaMid.isEmpty()){prepare(t,false);return;}
+        int ticket=++partRequest;
+        resolvingParts=true;
+        streamRequest=playbackNet.submit(()->{
+            try{
+                List<Track> parts=Bilibili.parts(t);
+                main.post(()->{
+                    if(ticket!=partRequest || destroyed || current()!=t)return;
+                    resolvingParts=false;
+                    Track selected=videoHistory.select(parts);
+                    List<Long> sequence=new ArrayList<>();
+                    List<Long> priority=queue.pendingPriority();
+                    for(long id:queue.items()){
+                        if(id==t.id)for(Track part:parts){online.put(part.id,part);sequence.add(part.id);}
+                        else sequence.add(id);
+                    }
+                    if(parts.size()>1){
+                        if(queue.mode()==PlayQueue.SHUFFLE || queue.mode()==PlayQueue.SINGLE_LOOP)queue.setMode(PlayQueue.LIST_LOOP);
+                        queue.set(sequence,selected.id);queue.restorePriority(priority);
+                        durableMix=true;transientQueue=false;
+                    }
+                    if(durableMix)persistQueued();
+                    pendingMs=videoHistory.position(selected);
+                    readDetails();save(true);publish();
+                    if(wantsPlay)prepare(selected,false);
+                });
+            }catch(Exception error){
+                main.post(()->{
+                    if(ticket!=partRequest || destroyed || current()!=t)return;
+                    resolvingParts=false;
+                    if(!wantsPlay)return;
+                    if(match(t)!=null)prepare(t,false);
+                    else onlineFailed("无法加载视频分P，请检查网络或视频权限");
+                });
+            }
+        });
+    }
     private void prepare(Track t, boolean fresh) {
         MediaPlayer p = new MediaPlayer();
-        player = p;
+        player = p;playingTrack=t;
         p.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
         p.setAudioAttributes(attrs);
+        p.setOnInfoListener((mp,what,extra)->{
+            if(player==mp){
+                if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START)audioBuffering(true);
+                if(what==MediaPlayer.MEDIA_INFO_BUFFERING_END)audioBuffering(false);
+            }
+            return false;
+        });
         p.setOnPreparedListener(mp -> {
             if (player != mp) return;
             clearStreamDeadline();
@@ -736,6 +842,9 @@ public final class PlayerService extends Service {
         });
         p.setOnCompletionListener(mp -> {
             if (player == mp && wantsPlay) {
+                sample(true);
+                finishedTrack=true;
+                videoHistory.store(playingTrack,0,true);
                 playing = false;
                 save(false);
                 if(stopAfterSong){sleep.run();seek(0);}
@@ -920,8 +1029,17 @@ public final class PlayerService extends Service {
     }
     private void startPrepared() {
         try {
+            cancelFade();
+            boolean fadeIn=sound().getBoolean("playbackFade",false);
+            level(fadeIn?(playing?volume:0):1);
             player.start();
+            audioStarted=SystemClock.elapsedRealtime();
             playing = true;
+            if(finishedTrack){finishedTrack=false;counted=false;listening.reset(sound().getInt("threshold",80));}
+            int startedAt=position();
+            listening.start(startedAt);
+            videoHistory.store(playingTrack,startedAt,false);
+            if(fadeIn)ramp(1,null);
             final long id = queue.current();
             if (transientQueue && current() != null && current().cloudId > 0)
                 confirmedOnlineId = id;
@@ -936,7 +1054,7 @@ public final class PlayerService extends Service {
                         Track t=tracks.get(id);
                         if(destroyed || t==null)return;
                         Track updated=new Track(id,t.uri,t.title,t.artist,t.album,t.midi?length:t.duration,t.favorite,time,t.midi);
-                        updated.sourceId=t.sourceId;updated.playCount=t.playCount+1;
+                        updated.sourceId=t.sourceId;updated.playCount=t.playCount;updated.video=t.video;
                         tracks.put(id,updated);
                         libraryVersion++;
                         changed();
@@ -945,14 +1063,15 @@ public final class PlayerService extends Service {
             }
             counted=true;
             main.removeCallbacks(checkpoint);
-            main.postDelayed(checkpoint, 5000);
+            main.postDelayed(checkpoint, 1000);
             publish();
         } catch (IllegalStateException ex) { failed(); }
     }
     private void pause(boolean transientLoss) {
         resumeOnGain = transientLoss && wantsPlay;
         wantsPlay = false;
-        if (playing) player.pause();
+        cancelFade();
+        if (playing) {sample(false);player.pause();}
         playing = false;
         if (!transientLoss) audio.abandonAudioFocusRequest(focus);
         main.removeCallbacks(checkpoint);
@@ -963,7 +1082,9 @@ public final class PlayerService extends Service {
     }
     void seek(int ms) {
         if (current() == null) return;
+        if(!initialSeek){sample(false);listening.seek();}
         pendingMs = Math.max(0, Math.min(ms, Math.max(0, duration() - 1)));
+        if(!initialSeek && !finishedTrack)videoHistory.store(playingTrack,pendingMs,false);
         if (prepared) player.seekTo(pendingMs, MediaPlayer.SEEK_CLOSEST);
         if (sound().getBoolean("remember", true)) {
             if (transientQueue) saveOnline(pendingMs);
@@ -984,13 +1105,35 @@ public final class PlayerService extends Service {
         stopPlayback();
         message(hint);
     }
+    private void sample(boolean end){
+        if(!playing || playingTrack==null || !prepared || initialSeek || finishedTrack)return;
+        int ms,length;
+        try{ms=position();length=duration();}catch(IllegalStateException invalid){return;}
+        Track owner=playingTrack;
+        videoHistory.store(owner,ms,false);
+        if(listening.sample(ms,length,end)){
+            background(()->{
+                db.increment(owner.id,owner.cloudId!=0);
+                main.post(()->{
+                    if(destroyed)return;
+                    Track saved=local(owner.id);
+                    if(saved!=null)saved.playCount++;
+                    libraryVersion++;changed();
+                });
+            });
+        }
+    }
     private void releasePlayer() {
+        sample(false);
+        playingTrack=null;
+        cancelFade();++partRequest;resolvingParts=false;
         clearStreamDeadline();
         if(streamRequest!=null){streamRequest.cancel(true);streamRequest=null;}
         if(rendering!=null){rendering.cancelled=true;rendering=null;}
         tone.release();
         MediaPlayer old = player;
         player = null;
+        buffering=false;videoAfter=0;
         prepared = playing = wantsPlay = initialSeek = false;
         main.removeCallbacks(checkpoint);
         if (old != null) old.release();
@@ -1009,8 +1152,13 @@ public final class PlayerService extends Service {
         }
     };
     private final Runnable checkpoint = new Runnable() {
+        int ticks;
         @Override public void run() {
-            if (playing && !checkDeadline()) { save(false); main.postDelayed(this, 5000); }
+            if (playing && !checkDeadline()) {
+                sample(false);
+                if(++ticks%5==0)save(false);
+                main.postDelayed(this,1000);
+            }
         }
     };
     private List<Long> savedIds(String key) { return savedIds(key, false); }

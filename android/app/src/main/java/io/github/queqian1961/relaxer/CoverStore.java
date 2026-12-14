@@ -10,7 +10,9 @@ import java.util.*;
 
 /** Process-wide decoded tiers plus a disposable, bounded artwork directory. */
 final class CoverStore {
-    private static final long LIMIT=96L*1024*1024;
+    static final int[] SIZES={64,96,256,512,1024,2048,4096,8192};
+    static long limit(Context c){return SIZES[Quality.index(c,"cacheLimit",SIZES.length,4)]*1024L*1024;}
+    static long diskSize(){return bytes;}
     private static final LruCache<String,Bitmap> MEMORY=new LruCache<String,Bitmap>(16*1024*1024){
         @Override protected int sizeOf(String key,Bitmap b){return b.getAllocationByteCount();}
     };
@@ -21,7 +23,28 @@ final class CoverStore {
     private static volatile long bytes;
     private static long lastTrim;
     static int size(){return MEMORY.size()+(int)Math.min(Integer.MAX_VALUE/2,bytes);}
-    private static File directory(Context c){return new File(c.getCacheDir(),"artwork-v1");}
+    static File directory(Context c){
+        String path=c.getSharedPreferences("sound",0).getString("cacheLocation","");
+        if(!path.isEmpty())for(File root:c.getExternalCacheDirs())
+            if(root!=null && root.getPath().equals(path))return new File(root,"artwork-v1");
+        return new File(c.getCacheDir(),"artwork-v1");
+    }
+    static void move(Context c,String location,java.util.concurrent.Executor worker){
+        File old=directory(c);
+        c.getSharedPreferences("sound",0).edit().putString("cacheLocation",location).apply();
+        File target=directory(c);
+        if(target.equals(old))return;
+        ++generation;bytes=0;
+        worker.execute(()->{
+            synchronized(DISK){
+                if(!old.equals(directory(c))){
+                    File[] files=old.listFiles();
+                    if(files!=null)for(File f:files)if(f.getName().matches("[a-f0-9]{64}[.]jpg"))f.delete();
+                }
+                trim(c);
+            }
+        });
+    }
     private static String digest(String key){
         try{
             StringBuilder out=new StringBuilder();
@@ -36,10 +59,10 @@ final class CoverStore {
             File[] files=directory(c).listFiles();long total=0;
             if(files!=null){
                 for(File f:files)total+=f.length();
-                if(total>LIMIT){
+                if(total>limit(c)){
                     Arrays.sort(files,Comparator.comparingLong(File::lastModified));
                     for(File f:files){
-                        if(total<=LIMIT*9/10)break;
+                        if(total<=limit(c)*9/10)break;
                         long n=f.length();if(f.delete())total-=n;
                     }
                 }
@@ -93,7 +116,7 @@ final class CoverStore {
                         synchronized(DISK){
                             if(revision==generation && temp.renameTo(file)){
                                 bytes+=file.length();
-                                if(bytes>LIMIT || android.os.SystemClock.elapsedRealtime()-lastTrim>60000)trim(c);
+                                if(bytes>limit(c) || android.os.SystemClock.elapsedRealtime()-lastTrim>60000)trim(c);
                             }
                         }
                     }

@@ -39,8 +39,8 @@ final class MusicFiles {
         }
         return total;
     }
-    private static void transfer(Context c,Track t,File file)throws Exception{
-        String url=address(c,t);
+    private static void transfer(Context c,Track t,File file,boolean video)throws Exception{
+        String url=video?Bilibili.stream(c,t,true):address(c,t);
         if(url==null || t.platform.media(url,true).isEmpty())throw new CloudMusic.StreamError("平台未提供可下载的完整音源");
         HttpsURLConnection conn=(HttpsURLConnection)new URL(url).openConnection();
         try{
@@ -69,43 +69,69 @@ final class MusicFiles {
                 ms=Long.parseLong(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
                 if(ms<=0)throw new IOException();
                 String mime=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE);
-                ext="audio/mpeg".equals(mime)?"mp3":"audio/flac".equals(mime)?"flac":
-                        "audio/mp4".equals(mime)?"m4a":"audio/x-wav".equals(mime) || "audio/wav".equals(mime)?"wav":"";
+                boolean picture="yes".equals(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO));
+                ext=picture && "video/mp4".equals(mime)?"mp4":
+                        "audio/mpeg".equals(mime)?"mp3":"audio/flac".equals(mime)?"flac":
+                        "audio/mp4".equals(mime)?"m4a":"audio/x-wav".equals(mime) || "audio/wav".equals(mime)?"wav":
+                        "audio/ogg".equals(mime) || "application/ogg".equals(mime)?"ogg":
+                        "audio/aac".equals(mime) || "audio/aac-adts".equals(mime)?"aac":
+                        "audio/opus".equals(mime)?"opus":"audio/webm".equals(mime)?"webm":"";
             }finally{meta.release();}
         }
     }
-    static void save(Context c,Track item,boolean wav,MusicLibrary db)throws Exception{
+    static boolean save(Context c,Track item,boolean wav,MusicLibrary db)throws Exception{
+        SharedPreferences prefs=c.getSharedPreferences("sound",0);
+        boolean download=item.cloudId>0;
+        boolean video=item.isBili() && prefs.getInt("videoDownload",0)==1;
+        boolean convert=prefs.getBoolean("autoConvert",true);
+        boolean add=!download || prefs.getBoolean("autoImport",true);
+        String folder=prefs.getString(download?"downloadTree":"musicTree","");
         File temp=File.createTempFile("audio-",".part",c.getCacheDir());
-        File converted=null;
+        File converted=null,picture=null,movie=null;
         try{
-            boolean download=item.cloudId>0;
             if(item.isBili() && item.mediaMid.isEmpty())item=Bilibili.parts(item).get(0);
-            if(download)transfer(c,item,temp);
+            if(download)transfer(c,item,temp,false);
             Info info=download?new Info(temp):null;
-            if(!download || info.ext.isEmpty()){
+            if(!download || video && !info.ext.equals("m4a") || convert &&
+                    !Arrays.asList("mp3","m4a","flac","wav").contains(info.ext)){
                 converted=File.createTempFile("export-",wav?".wav":".m4a",c.getCacheDir());
                 AudioConverter.convert(c,download?Uri.fromFile(temp):item.uri,converted,wav);
                 info=new Info(converted);
             }
-            if(info.ext.isEmpty() || item.duration>0 && Math.abs(item.duration-info.ms)>Math.max(4000,item.duration/20))
-                throw new CloudMusic.StreamError("音频时长或格式不符，未导入本地音乐");
             File source=converted==null?temp:converted;
+            if(video){
+                picture=File.createTempFile("video-",".part",c.getCacheDir());
+                movie=File.createTempFile("movie-",".mp4",c.getCacheDir());
+                transfer(c,item,picture,true);
+                VideoExport.combine(source,picture,movie);
+                source=movie;info=new Info(movie);
+                if(!info.ext.equals("mp4"))throw new IOException("Missing video");
+            }
+            if(info.ext.isEmpty() || item.duration>0 && Math.abs(item.duration-info.ms)>Math.max(4000,item.duration/20))
+                throw new CloudMusic.StreamError("时长或格式不符，未保存文件");
             String name=(item.artist+" - "+item.title).replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_").trim();
             if(name.length()>60)name=name.substring(0,60);
             name+="."+info.ext;
-            String mime=info.ext.equals("mp3")?"audio/mpeg":info.ext.equals("m4a")?"audio/mp4":"audio/"+info.ext;
+            String mime=video?"video/mp4":info.ext.equals("mp3")?"audio/mpeg":info.ext.equals("m4a")?"audio/mp4":"audio/"+info.ext;
             ContentResolver resolver=c.getContentResolver();
             Uri uri;
-            if(Build.VERSION.SDK_INT>=29){
+            boolean media=folder.isEmpty() && Build.VERSION.SDK_INT>=29;
+            if(!folder.isEmpty()){
+                Uri tree=Uri.parse(folder);
+                Uri parent=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,
+                        android.provider.DocumentsContract.getTreeDocumentId(tree));
+                uri=android.provider.DocumentsContract.createDocument(resolver,parent,mime,name);
+                if(uri==null)throw new IOException("No write access");
+            }else if(media){
                 ContentValues values=new ContentValues();
                 values.put(MediaStore.Audio.Media.DISPLAY_NAME,name);
                 values.put(MediaStore.Audio.Media.MIME_TYPE,mime);
-                values.put(MediaStore.Audio.Media.RELATIVE_PATH,Environment.DIRECTORY_MUSIC+"/Relaxer");
+                values.put(MediaStore.Audio.Media.RELATIVE_PATH,(video?Environment.DIRECTORY_MOVIES:Environment.DIRECTORY_MUSIC)+"/Relaxer");
                 values.put(MediaStore.Audio.Media.IS_PENDING,1);
-                uri=resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,values);
+                uri=resolver.insert(video?MediaStore.Video.Media.EXTERNAL_CONTENT_URI:MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,values);
                 if(uri==null)throw new IOException();
             }else{
-                File dir=c.getExternalFilesDir(Environment.DIRECTORY_MUSIC);
+                File dir=c.getExternalFilesDir(video?Environment.DIRECTORY_MOVIES:Environment.DIRECTORY_MUSIC);
                 if(dir==null)throw new IOException();
                 uri=Uri.fromFile(File.createTempFile("Relaxer-","-"+name,dir));
             }
@@ -114,17 +140,25 @@ final class MusicFiles {
                 try(InputStream in=new FileInputStream(source);OutputStream out=resolver.openOutputStream(uri)){
                     if(out==null || copy(in,out,source.length())!=source.length())throw new IOException();
                 }
-                if(Build.VERSION.SDK_INT>=29){
+                if(media){
                     ContentValues complete=new ContentValues();complete.put(MediaStore.Audio.Media.IS_PENDING,0);
                     if(resolver.update(uri,complete,null,null)!=1)throw new IOException();
                 }
-                db.register(item,uri,info.ms);saved=true;
+                if(add)db.register(item,uri,info.ms,video);
+                saved=true;
+                return add;
             }finally{
                 if(!saved){
-                    if(Build.VERSION.SDK_INT>=29)resolver.delete(uri,null,null);
+                    if(!folder.isEmpty())android.provider.DocumentsContract.deleteDocument(resolver,uri);
+                    else if(media)resolver.delete(uri,null,null);
                     else new File(uri.getPath()).delete();
                 }
             }
-        }finally{temp.delete();if(converted!=null)converted.delete();}
+        }finally{
+            temp.delete();
+            if(converted!=null)converted.delete();
+            if(picture!=null)picture.delete();
+            if(movie!=null)movie.delete();
+        }
     }
 }

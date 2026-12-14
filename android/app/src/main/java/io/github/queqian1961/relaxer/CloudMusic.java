@@ -77,6 +77,7 @@ final class CloudMusic {
                 JSONObject p=result.getJSONObject(i);
                 if(p.optLong("id")<=0 || !seen.add(p.getLong("id")))continue;
                 Playlist list=new Playlist(account.platform,p.getLong("id"),p.optString("name"),p.optString("coverImgUrl"));
+                list.count=p.optInt("trackCount",-1);
                 list.subscribed=p.optBoolean("subscribed") || !account.uid.equals(p.optString("userId",account.uid));
                 lists.add(list);
             }
@@ -180,7 +181,8 @@ final class CloudMusic {
                     s.optString("tns"))) continue;
             tracks.add(new Track(id, s.optString("name","未知歌曲"),
                     names.length()==0 ? "未知歌手" : names.toString(),album==null?"":album.optString("name"),
-                    s.optLong("dt",s.optLong("duration")), album==null?"":cdn(album.optString("picUrl"))));
+                    s.optLong("dt",s.optLong("duration")), album==null?"":cdn(album.optString("picUrl"))).membership(s.optInt("fee")==1 || s.optInt("fee")==4 ||
+                            s.optJSONObject("privilege")!=null && s.optJSONObject("privilege").optInt("fee")==1));
         }
         return tracks;
     }
@@ -200,7 +202,7 @@ final class CloudMusic {
             for(int i=0;i<songs.size();i++){
                 Track t=songs.get(i);
                 String cover=covers.get(t.cloudId);
-                if(cover!=null) songs.set(i,new Track(t.cloudId,t.title,t.artist,t.album,t.duration,cover));
+                if(cover!=null) songs.set(i,new Track(t.cloudId,t.title,t.artist,t.album,t.duration,cover).membership(t.vip));
             }
         } catch(IOException | JSONException ignored) { /* Keep the search results without covers. */ }
     }

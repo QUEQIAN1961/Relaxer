@@ -49,6 +49,11 @@ final class DiscoverView extends LinearLayout {
     private final LinearLayout header, search, top, cards, featured, tabs, sectionBar;
     private final ProgressBar chartProgress;
     private final ProfileCard profileEntry,profileHeader;
+    private final LinearLayout profileTabs;
+    private final TextView[] groups=new TextView[2];
+    private int groupIndex;
+    private List<CatalogItem> profileLists;
+    private long profileAt;
     private final LinearLayout identity,filters;
     private final TextView identityName,description;
     private final ImageView identityArt;
@@ -105,7 +110,7 @@ final class DiscoverView extends LinearLayout {
         back=a.icon(R.drawable.back,"返回",v->back());
         a.add(header,back,48,48,0);
         a.margin(back,-14,0,0,0);
-        caption=a.label("发现音乐",getResources().getConfiguration().screenWidthDp<360?21:25,INK,true);
+        caption=a.label("发现",getResources().getConfiguration().screenWidthDp<360?22:25,INK,true);
         boolean wide=a.landscape();
         shortPage=getResources().getConfiguration().screenHeightDp<(wide?360:600);
         a.add(header,caption,0,FILL,1);
@@ -115,8 +120,8 @@ final class DiscoverView extends LinearLayout {
         search=a.row();
         search.setBackground(a.searchField());
         a.add(search,a.icon(R.drawable.back,"收起在线搜索",v->back()),48,48,0);
-        a.add(search,a.platforms().button(),46,48,0);
-        input=new EditText(a);
+
+        input=new EditText(a);a.styleInput(input);
         input.setBackground(null);
         input.setSingleLine();
         input.setTextSize(15);
@@ -139,10 +144,11 @@ final class DiscoverView extends LinearLayout {
                 clear.setVisibility(text.length()==0?GONE:VISIBLE);
             }
         });
-        a.add(search,clear,44,48,0);
+        a.add(search,clear,40,48,0);
+        a.add(search,a.platforms().button(),48,48,0);
         a.add(search,a.icon(R.drawable.search,"提交在线搜索",v->submit()),48,48,0);
         a.add(this,search,FILL,48,0);
-        a.margin(search,15,(a.topHeight()-48)/2,15,(a.topHeight()-48)/2);
+        a.margin(search,8,(a.topHeight()-48)/2,8,(a.topHeight()-48)/2);
         showSearch(false);
 
         filters=a.row();
@@ -162,7 +168,20 @@ final class DiscoverView extends LinearLayout {
         list.setVerticalScrollBarEnabled(false);
         top=a.column();
         profileHeader=new ProfileCard(a,true);
-        a.add(top,profileHeader,FILL,WRAP,0);a.margin(profileHeader,16,6,16,6);
+        a.add(top,profileHeader,FILL,WRAP,0);a.margin(profileHeader,16,6,16,14);
+        groupIndex=state==null?0:state.getInt("profileGroup",0);
+        profileTabs=a.row();profileTabs.setBackground(a.rounded(SOFT,19));a.pad(profileTabs,4,4);
+        for(int i=0;i<groups.length;i++){
+            final int index=i;
+            TextView tab=groups[i]=a.label("",14,INK,true);tab.setGravity(Gravity.CENTER);
+            a.add(profileTabs,tab,0,42,1);
+            tab.setOnClickListener(v->{
+                if(groupIndex==index || profileLists==null)return;
+                groupIndex=index;showGroup(false);
+            });
+        }
+        a.add(top,profileTabs,FILL,50,0);a.margin(profileTabs,16,0,16,10);
+        profileTabs.setVisibility(GONE);
         identity=a.row();a.pad(identity,18,10);
         identityArt=a.image(32);a.add(identity,identityArt,68,68,0);
         LinearLayout summary=a.column();
@@ -257,11 +276,12 @@ final class DiscoverView extends LinearLayout {
         list.addHeaderView(top,null,true);
         list.setAdapter(adapter);
         list.setOnItemClickListener((p,v,i,id)->{
-            int index=i-list.getHeaderViewsCount();
-            if(!changingChart && index>=0 && index<songs.size()){
-                Track song=songs.get(index);
-                play(song);
-            }
+            if(!changingChart && v instanceof SongRow)play((Track)v.getTag());
+        });
+        list.setOnItemLongClickListener((p,v,i,id)->{
+            if(changingChart || !(v instanceof SongRow))return false;
+            a.options((Track)v.getTag());
+            return true;
         });
         FrameLayout viewport=new FrameLayout(a);
         pull=a.label("下拉刷新",13,ACCENT,true);pull.setGravity(Gravity.CENTER);
@@ -333,9 +353,42 @@ final class DiscoverView extends LinearLayout {
     }
     private boolean bili(){return a.platform()==MusicPlatform.BILIBILI;}
     private String typeLabel(int type){return (bili()?BILI_TYPES:CatalogItem.NAMES)[type];}
-    private void bindProfile(String title,String subtitle,String cover){
-        profileEntry.bind(this,title,subtitle,cover);
-        profileHeader.bind(this,title,subtitle,cover);
+    private void bindProfile(String title,String subtitle,String cover){bindProfile(title,subtitle,cover,false);}
+    private void bindProfile(String title,String subtitle,String cover,boolean vip){
+        profileEntry.bind(this,title,subtitle,cover,vip);profileHeader.bind(this,title,subtitle,cover,vip);
+    }
+    void preferencesChanged(){
+        profileEntry.updateBadge();profileHeader.updateBadge();adapter.notifyDataSetChanged();
+        for(int i=0;i<cards.getChildCount();i++){
+            ViewGroup card=(ViewGroup)cards.getChildAt(i);
+            a.resourceMark((TextView)card.getChildAt(1),a.platform(),0,false);
+        }
+    }
+    private boolean secondGroup(CatalogItem item){
+        return bili()?a.isBookmarked(item.id):item.subscribed;
+    }
+    private void showGroup(boolean restore){
+        int[] counts={0,0};
+        List<CatalogItem> rows=new ArrayList<>();
+        for(CatalogItem item:profileLists){
+            int index=secondGroup(item)?1:0;
+            if(bili())counts[0]++;
+            if(!bili() || index==1)counts[index]++;
+            if(index==groupIndex || bili() && groupIndex==0)rows.add(item);
+        }
+        for(int i=0;i<groups.length;i++){
+            TextView tab=groups[i];boolean on=i==groupIndex;
+            String label=bili()?(i==0?"全部收藏夹":"已固定"):(i==0?"自建歌单":"收藏歌单");
+            tab.setText(label+"  "+counts[i]);tab.setSelected(on);
+            a.buttonBg(tab,on?PANEL:CLEAR,16);a.palette.text(tab,on?ACCENT:MUTED);
+        }
+        profileTabs.setVisibility(VISIBLE);
+        matches=rows;
+        status.setText(groupIndex==0?(bili()?"暂无收藏夹":"暂无自建歌单"):(bili()?"点收藏夹右侧的爱心即可固定":"暂无收藏歌单"));
+        status.setVisibility(rows.isEmpty()?VISIBLE:GONE);
+        adapter.notifyDataSetChanged();
+        int[] anchor=restore?anchors.get(pageKey):null;
+        list.setSelectionFromTop(anchor==null?0:anchor[0],anchor==null?0:anchor[1]);
     }
     void loadProfile(boolean force){
         MusicPlatform p=a.platform();
@@ -355,7 +408,7 @@ final class DiscoverView extends LinearLayout {
             CatalogItem result=personal;
             main.post(()->{
                 if(closed || version!=accountRevision || p!=a.platform() || !MusicAccount.saved(p))return;
-                bindProfile(result.title.isEmpty()?p.title:result.title,result.subtitle,result.cover);
+                bindProfile(result.title.isEmpty()?p.title:result.title,result.subtitle,result.cover,result.vip);
             });
         });
     }
@@ -381,7 +434,8 @@ final class DiscoverView extends LinearLayout {
             a.buttonBg(filter,i==searchType?SELECTED:CLEAR,15);
         }
         profileHeader.setVisibility(profile?VISIBLE:GONE);
-        if(profile)loadProfile(refresh);
+        profileTabs.setVisibility(GONE);
+        if(profile){if(refresh)profileLists=null;loadProfile(refresh);}
         identity.setVisibility(detail==null?GONE:VISIBLE);
         if(detail!=null){
             identityName.setText(detail.title);
@@ -392,15 +446,23 @@ final class DiscoverView extends LinearLayout {
     }
     private void loadEntities(int generation,MusicPlatform p,int direction){
         final boolean personal=profile;
+        if(personal && profileLists!=null && android.os.SystemClock.elapsedRealtime()-profileAt<60000){
+            showGroup(true);return;
+        }
         final String text=query;final int type=searchType;
         feedRequest=requests.submit(()->{
             try{
                 List<CatalogItem> result=personal?CatalogItem.mine(p):CatalogItem.search(p,type,text);
                 main.post(()->{
                     if(closed || generation!=revision)return;
+                    if(personal){
+                        profileLists=result;profileAt=android.os.SystemClock.elapsedRealtime();
+                        if(!bili() && groupIndex==0 && !result.isEmpty() && result.stream().allMatch(i->i.subscribed))groupIndex=1;
+                        showGroup(true);return;
+                    }
                     matches=result;
-                    section.setText((personal?bili()?"我的收藏夹":"我的云端歌单":typeLabel(type))+"  ·  "+result.size());
-                    status.setText(personal?"暂无可用的云端歌单":"未找到相关"+typeLabel(type));
+                    section.setText(typeLabel(type)+"  ·  "+result.size());
+                    status.setText("未找到相关"+typeLabel(type));
                     status.setVisibility(result.isEmpty()?VISIBLE:GONE);
                     adapter.notifyDataSetChanged();
                     int[] anchor=anchors.get(pageKey);
@@ -418,7 +480,9 @@ final class DiscoverView extends LinearLayout {
         final TextView title=a.label("",16,INK,true),info=a.label("",13,MUTED,false);
         final ImageButton pin=a.icon(R.drawable.outline,"固定到我的",v->{
             CatalogItem item=(CatalogItem)getTag();
-            a.bookmark(new CloudMusic.Playlist(a.platform(),item.id,item.title,item.cover));
+            CloudMusic.Playlist target=new CloudMusic.Playlist(a.platform(),item.id,item.title,item.cover);
+            target.count=item.count;a.bookmark(target);
+            if(profile && bili() && profileLists!=null)showGroup(false);
             bind(item);a.bounce(v);
         });
         ResultRow(){
@@ -432,6 +496,7 @@ final class DiscoverView extends LinearLayout {
         }
         void bind(CatalogItem item){
             setTag(item);title.setText(item.title);info.setText(item.subtitle);
+            a.resourceMark(title,item.type==CatalogItem.LIST?a.platform():null,0,false);
             art.setBackground(a.rounded(SOFT,item.type==CatalogItem.ARTIST?28:12));
             if(item.type==CatalogItem.LIST && bili() && item.cover.isEmpty())
                 folderArtwork(art,item.id,item.title);
@@ -444,10 +509,11 @@ final class DiscoverView extends LinearLayout {
         }
     }
     void platformChanged(boolean switching){
-        accountLoaded=null;accountRevision++;
+        accountLoaded=null;accountRevision++;profileLists=null;groupIndex=0;
         profileEntry.setVisibility(GONE);
         bindProfile("","","");
-        if(switching || !MusicAccount.saved(a.platform())){profile=fromProfile=searchFromProfile=false;}
+        if(!MusicAccount.saved(a.platform()))profile=false;
+        if(switching || !profile)fromProfile=searchFromProfile=false;
         if(switching){detail=null;returnQuery="";searchType=0;counts.clear();}
         cancelSelection();
         if(feedRequest!=null)feedRequest.cancel(true);
@@ -472,7 +538,7 @@ final class DiscoverView extends LinearLayout {
     }
     void save(Bundle state){
         remember();
-        state.putBoolean("profile",profile);state.putBoolean("fromProfile",fromProfile);state.putInt("searchType",searchType);
+        state.putInt("profileGroup",groupIndex);state.putBoolean("profile",profile);state.putBoolean("fromProfile",fromProfile);state.putInt("searchType",searchType);
         state.putBoolean("searchFromProfile",searchFromProfile);
         state.putString("returnQuery",returnQuery);
         if(detail!=null)state.putBundle("detail",detail.save());
@@ -495,7 +561,7 @@ final class DiscoverView extends LinearLayout {
         search.setVisibility(searching?VISIBLE:GONE);
         if(focus){
             input.setSelection(input.length());
-            a.revealSearch(search);a.focusSearch(input);
+            a.revealSearch(input);a.focusSearch(input);
         }
     }
     void display(boolean show, PlayerService service){
@@ -520,11 +586,13 @@ final class DiscoverView extends LinearLayout {
         slide=28;
         reload(false);
     }
+    View content(){return list;}
+    boolean atProfile(){return profile && !searching;}
     boolean atRoot(){return !searching && atFeed();}
     boolean inProfile(){return profile || fromProfile || searchFromProfile;}
     void openProfile(){
         resetCollection();
-        profile=true;
+        profile=true;groupIndex=0;anchors.remove("profile");
     }
     void beginSearch(){showSearch(true);}
     void resetCollection(){
@@ -536,10 +604,10 @@ final class DiscoverView extends LinearLayout {
     }
     boolean back(){
         if(searching){
-            a.foldSearch(search);
+            a.foldSearch(input);
             searching=false;
             showSearch(false);
-            a.enter(header,-24,0);
+            a.enter(caption,-14,0);
             a.dismissKeyboard();
             input.setText("");
             if(!query.isEmpty()){
@@ -640,11 +708,11 @@ final class DiscoverView extends LinearLayout {
         }
         back.setVisibility(landing?GONE:VISIBLE);
         menu.setVisibility(landing?VISIBLE:GONE);
-        caption.setText(landing?bili()?"发现视频":"发现音乐":profile?"个人主页":detail!=null?bili()?"用户主页":
+        caption.setText(landing?"发现":profile?"个人主页":detail!=null?bili()?"用户主页":
                 detail.type==CatalogItem.ARTIST?"歌手主页":"专辑":collection==DAILY?"每日推荐":collection>0?bili()?"收藏夹":"歌单":"在线搜索");
         section.setText(profile?bili()?"我的收藏夹":"我的云端歌单":detail!=null?bili()?"投稿视频":
                 detail.type==CatalogItem.ARTIST?"热门歌曲":"专辑曲目":collection==DAILY?a.platform().title:collection>0?collectionName:query);
-        sectionBar.setVisibility(landing?GONE:VISIBLE);
+        sectionBar.setVisibility(landing || profile?GONE:VISIBLE);
         saveList.setVisibility(collection>0?VISIBLE:GONE);
         playList.setVisibility(collection!=0 || detail!=null?VISIBLE:GONE);copyList.setEnabled(false);
         playList.setEnabled(false);playList.setAlpha(.45f);
@@ -715,6 +783,7 @@ final class DiscoverView extends LinearLayout {
                         int width=shortPage?88:a.landscape()?94:114;
                         a.add(card,art,width,a.landscape()?(shortPage?60:76):width,0);
                         TextView name=a.label(p.name,13,INK,false);
+                        a.resourceMark(name,p.platform,0,false);
                         name.setSingleLine(false);
                         name.setMaxLines(a.landscape()?1:2);
                         name.setGravity(Gravity.TOP);
@@ -843,11 +912,8 @@ final class DiscoverView extends LinearLayout {
                 main.post(()->{
                     if(closed || ticket!=selection || player==null)return;
                     cancelSelection();
-                    if(!explicit && result.size()==1){
-                        int i=original.indexOf(song);
-                        if(i>=0)original.set(i,result.get(0));
-                        player.playCatalog(original,result.get(0),false);
-                    }else a.partOptions(song,result,original);
+                    if(explicit)a.partOptions(song,result,original);
+                    else player.playCatalog(original,song,false);
                 });
             }catch(Exception unavailable){main.post(()->{
                 if(!closed && ticket==selection){cancelSelection();a.notice("无法读取分P，请检查网络或视频权限");}
@@ -865,9 +931,7 @@ final class DiscoverView extends LinearLayout {
         if(player==null || !player.ready() || loading==song.id)return;
         a.dismissKeyboard();
         cancelSelection();
-        if(song.isBili() && !any && song.mediaMid.isEmpty() && player.match(song)==null){
-            parts(song,current,false);return;
-        }
+
         if(song.isBili() || player.match(song)!=null){
             player.playCatalog(current,song,any);
             return;
@@ -929,7 +993,9 @@ final class DiscoverView extends LinearLayout {
     private final class SongRow extends LinearLayout {
         final ImageView art=a.image(9);
         final TextView name=a.label("",16,INK,true), by=a.label("",13,MUTED,false);
-        final ImageButton external=a.icon(R.drawable.more,"歌曲操作",v->a.options((Track)v.getTag()));
+        final ImageButton external=a.icon(R.drawable.more,"歌曲操作",v->a.options((Track)getTag()));
+        final ImageButton download=a.icon(R.drawable.download,"下载",v->{if(player!=null)player.download((Track)getTag());});
+        final ImageButton next=a.icon(R.drawable.add_next,"下一首播放",v->{if(player!=null)player.enqueueSongs(Collections.singletonList((Track)getTag()),true);});
         SongRow(){
             super(a);
             setGravity(Gravity.CENTER_VERTICAL);
@@ -940,18 +1006,26 @@ final class DiscoverView extends LinearLayout {
             a.add(meta,by,FILL,21,0);
             a.add(this,meta,0,WRAP,1);
             a.margin(meta,12,0,8,0);
-            a.palette.icon(external,MUTED);
-            external.setFocusable(false);
-            a.add(this,external,48,48,0);
+            int size=getResources().getConfiguration().screenWidthDp<370?38:44;
+            for(ImageButton action:new ImageButton[]{download,next,external}){
+                a.palette.icon(action,MUTED);action.setFocusable(false);a.pad(action,10,10);
+                a.add(this,action,size,48,0);
+            }
         }
         void setPending(boolean pending){
-            external.setEnabled(!pending);
+            external.setEnabled(!pending);download.setEnabled(!pending);next.setEnabled(!pending);
             setAlpha(pending?.6f:1f);
         }
         void bind(Track song){
             setPending(changingChart);
             artwork(art,song.artworkUrl,song.title);
-            name.setText(song.title);
+            setTag(song);name.setText(song.title);
+            int actions=a.sound().getInt("quickActions",7);
+            download.setVisibility((actions&1)!=0?VISIBLE:GONE);
+            next.setVisibility((actions&2)!=0?VISIBLE:GONE);
+            external.setVisibility((actions&4)!=0?VISIBLE:GONE);
+            boolean pinned=collection>0 && a.isBookmarked(collection);
+            a.resourceMark(name,pinned?song.platform:null,pinned?2:1,song.vip);
             a.palette.text(name,song.id==highlighted?ACCENT:INK);
             by.setText(song.id==loading?"正在连接音源…":song.artist+(song.isBili()?" · "+MainActivity.time(song.duration):"")+(song.album.isEmpty()?"":" · "+song.album));
             external.setContentDescription("歌曲操作");

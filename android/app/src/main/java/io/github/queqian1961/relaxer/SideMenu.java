@@ -23,7 +23,7 @@ final class SideMenu extends FrameLayout {
     private final LinearLayout panel;
     private final ScrollView scroll;
     private final ImageButton close;
-    private final TextView count, timer, eq, midi, queue, platform;
+    private final TextView count, timer, queue, platform;
     private final int slop;
     private float fraction, downX, downY, origin;
     private boolean possible, dragging, opened;
@@ -85,18 +85,12 @@ final class SideMenu extends FrameLayout {
         a.add(body,card,FILL,100,0);
         LinearLayout audio=group(body);
         platform=row(audio,R.drawable.discover,"音乐平台",a.platforms()::show);
-        row(audio,R.drawable.settings,"设置",()->a.drawerSettings(SettingsView.ROOT));
+
         timer=row(audio,R.drawable.moon,"定时关闭",a::timeSheet);
-        eq=row(audio,R.drawable.equalizer,"均衡器",()->a.drawerSettings(SettingsView.EQ));
-        midi=row(audio,R.drawable.piano,"MIDI 音色",()->a.drawerSettings(SettingsView.MIDI));
         LinearLayout music=group(body);
-        row(music,R.drawable.shuffle,"随机播放曲库",()->{
-            if(a.player()==null || a.player().library().isEmpty())a.importMusic();else a.player().shuffleLibrary();
-        });
-        row(music,R.drawable.history,"最近播放",a::showHistory);
         queue=row(music,R.drawable.queue,"播放队列",a::openQueue);
         row(music,R.drawable.add,"导入音乐",a::importMusic);
-        row(group(body),R.drawable.info,"关于 Relaxer",()->a.drawerSettings(SettingsView.ABOUT));
+        row(group(body),R.drawable.settings,"设置",()->a.drawerSettings(SettingsView.ROOT));
         opened=state!=null && state.getBoolean("menuOpen");
         reveal(opened?1:0);
         if(opened)scroll.post(()->scroll.scrollTo(0,state.getInt("menuOffset")));
@@ -153,8 +147,7 @@ final class SideMenu extends FrameLayout {
             count.setText(p.library().size()+" 首本地歌曲   ·   "+liked+" 首喜欢");
         }
         platform.setText(a.platform().title);
-        eq.setText(a.soundSettings().eqName());
-        midi.setText(a.soundSettings().bank());
+
         Track t=p.current();
         ((View)queue.getParent()).setVisibility(t==null?GONE:VISIBLE);
         queue.setText(t==null?"":t.title);

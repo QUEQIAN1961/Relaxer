@@ -33,12 +33,18 @@ final class LyricView extends FrameLayout {
         stamp=a.label("",12,INK,true);
         stamp.setGravity(Gravity.CENTER);
         a.add(marker,stamp,52,44,0);
-        View rule=new View(a);a.palette.bind(rule,v->v.setBackgroundColor((a.palette.color(INK)&0xffffff)|0xcc000000));
+        View rule=new View(a);
+        a.palette.bind(rule,v->{
+            int ink=a.palette.color(INK)&0xffffff;
+            v.setBackground(new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{ink|0xb0000000,ink|0x24000000,ink|0x18000000,ink|0x24000000,ink|0xb0000000}));
+        });
         a.add(marker,rule,0,1,1);
         ImageButton jump=a.icon(R.drawable.play,"从选中歌词播放",v->commit());
         a.add(marker,jump,46,46,0);
         marker.setVisibility(GONE);
-        addView(marker,new LayoutParams(-1,a.dp(46)));
+        addView(marker,new LayoutParams(-1,a.dp(46),Gravity.CENTER_VERTICAL));
         adapter=new BaseAdapter(){
             public int getCount(){return lyrics==null?0:lyrics.lines.size();}
             public String getItem(int i){return lyrics.lines.get(i);}
@@ -71,7 +77,7 @@ final class LyricView extends FrameLayout {
                     if(!browsing){
                         browsing=true;
                         marker.setVisibility(VISIBLE);
-                        a.enter(marker,0,5);
+                        a.enter(marker,0,0);
                     }
                     select();
                 }else if(state==SCROLL_STATE_IDLE && browsing){
@@ -121,7 +127,8 @@ final class LyricView extends FrameLayout {
         int best=-1,distance=Integer.MAX_VALUE;
         for(int i=0;i<list.getChildCount();i++){
             View row=list.getChildAt(i);
-            int d=Math.abs((row.getTop()+row.getBottom())/2-getHeight()/2);
+            int y=getHeight()/2;
+            int d=row.getTop()<=y && y<row.getBottom()?0:Math.min(Math.abs(row.getTop()-y),Math.abs(row.getBottom()-y))+1;
             if(d<distance){distance=d;best=i;}
         }
         if(best<0)return;
@@ -129,7 +136,7 @@ final class LyricView extends FrameLayout {
         if(index>=lyrics.times.size())return;
         highlight(index);
         stamp.setText(MainActivity.time(Math.max(0,lyrics.times.get(index)+a.lyricDelay())));
-        marker.setTranslationY(Math.max(0,Math.min(getHeight()-a.dp(46),list.getChildAt(best).getBottom()-a.dp(23))));
+
     }
     void follow(boolean animate){
         removeCallbacks(resume);browsing=false;marker.setVisibility(GONE);
@@ -164,7 +171,7 @@ final class LyricView extends FrameLayout {
         LyricRow(){
             super(LyricView.this.a);
             setOrientation(VERTICAL);
-            a.pad(this,22,14);
+            a.pad(this,48,14);
             original=line(22,INK,true);
             translation=line(16,MUTED,false);
             addView(original,new LinearLayout.LayoutParams(-1,-2));

@@ -151,7 +151,7 @@ final class PlaylistView extends ListView {
         }
         void bind(CloudMusic.Playlist p){
             if(p.count<0)a.catalog().lookupCount(p);
-            provider.setText(p.platform.title+(p.count<0?"":"  ·  "+p.count+(p.platform==MusicPlatform.BILIBILI?" 个视频":" 首歌曲")));name.setText(p.name);a.catalog().playlistArtwork(art,p);}
+            provider.setText(p.platform.title+(p.count<0?"":"  ·  "+p.count+(p.platform==MusicPlatform.BILIBILI?" 个视频":" 首歌曲")));name.setText(p.name);a.resourceMark(name,p.platform,0,false);a.catalog().playlistArtwork(art,p);}
     }
     void save(Bundle b){b.putLong("selectedPlaylist",selected);b.putBoolean("listFromHome",fromHome);}
     void clearSelectionPage(){selected=Playlist.NONE;current=null;fromHome=false;}
