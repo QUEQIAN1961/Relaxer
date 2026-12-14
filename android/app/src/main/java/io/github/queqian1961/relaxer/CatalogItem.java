@@ -26,6 +26,7 @@ final class CatalogItem {
                 b.getString("title"),b.getString("cover"),b.getString("subtitle"));
     }
     static List<CatalogItem> search(MusicPlatform platform,int type,String query)throws IOException,JSONException{
+        if(platform==MusicPlatform.BILIBILI)return Bilibili.users(query);
         if(platform==MusicPlatform.QQ)return qqSearch(type,query);
         String field=type==LIST?"playlists":type==ALBUM?"albums":"artists";
         String params="s="+Uri.encode(query)+"&type="+(type==LIST?1000:type==ALBUM?10:100)+"&limit=40&offset=0";
@@ -74,6 +75,7 @@ final class CatalogItem {
         Detail(List<Track> songs,String description){this.songs=songs;this.description=description;}
     }
     Detail load(MusicPlatform p)throws IOException,JSONException{
+        if(p==MusicPlatform.BILIBILI)return new Detail(Bilibili.uploads(id),subtitle);
         boolean artist=type==ARTIST;
         if(p==MusicPlatform.QQ){
             JSONObject result=QQMusic.data(artist?"musichall.song_list_server":"music.musichallAlbum.AlbumSongList",
@@ -90,6 +92,11 @@ final class CatalogItem {
     static CatalogItem profile(MusicAccount account)throws IOException,JSONException{
         MusicPlatform p=account.platform;
         JSONObject info;
+        if(p==MusicPlatform.BILIBILI){
+            info=Bilibili.nav(account);
+            if(!info.optBoolean("isLogin"))throw new IOException();
+            return new CatalogItem(0,0,"",info.optString("uname"),p.media(info.optString("face"),false),"哔哩哔哩 · 我的收藏夹");
+        }
         if(p==MusicPlatform.QQ){
             info=QQMusic.data("music.UserInfo.userInfoServer","GetLoginUserInfo",new JSONObject(),account).getJSONObject("info");
         }else{
@@ -106,7 +113,7 @@ final class CatalogItem {
         if(account==null)throw new IOException();
         List<CatalogItem> result=new ArrayList<>();
         for(CloudMusic.Playlist list:CloudMusic.mine(account))
-            result.add(new CatalogItem(LIST,list.id,"",list.name,list.cover,list.subscribed?"收藏歌单":"自建歌单"));
+            result.add(new CatalogItem(LIST,list.id,"",list.name,list.cover,p==MusicPlatform.BILIBILI?"收藏夹 · "+Math.max(0,list.count)+" 个视频":list.subscribed?"收藏歌单":"自建歌单"));
         return result;
     }
 }

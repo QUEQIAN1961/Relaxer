@@ -36,18 +36,19 @@ final class MusicHttp {
         URL target=new URL(url);
         String host=target.getHost();
         boolean eapi=NeteaseApi.endpoint(url);
+        boolean bili=host.equals("api.bilibili.com") || host.equals("passport.bilibili.com") || host.endsWith(".hdslb.com");
         boolean net=eapi || host.equals("music.163.com") || host.endsWith(".music.126.net");
         boolean login=host.equals("ssl.ptlogin2.qq.com") || host.equals("ssl.ptlogin2.graph.qq.com") ||
                 host.equals("graph.qq.com");
         if(!"https".equals(target.getProtocol()) || target.getPort()!=-1 || target.getUserInfo()!=null)
             throw new IOException();
-        if(cookie!=null && !(login || eapi || host.equals("music.163.com") || CGI.equals(url)))
+        if(cookie!=null && !(host.equals("api.bilibili.com") || login || eapi || host.equals("music.163.com") || CGI.equals(url)))
             throw new IOException("Invalid session destination");
         HttpsURLConnection conn=(HttpsURLConnection)target.openConnection();
         conn.setConnectTimeout(6500);conn.setReadTimeout(8500);
         conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
-        conn.setRequestProperty("Referer",(login?"https://xui.ptlogin2.qq.com":net?NET:QQ)+"/");
-        conn.setRequestProperty("User-Agent",eapi?NeteaseApi.AGENT:"Relaxer/0.2.7 Android");
+        conn.setRequestProperty("Referer",(bili?"https://www.bilibili.com":login?"https://xui.ptlogin2.qq.com":net?NET:QQ)+"/");
+        conn.setRequestProperty("User-Agent",bili?"Mozilla/5.0":eapi?NeteaseApi.AGENT:"Relaxer/0.2.7 Android");
         if(cookie!=null)conn.setRequestProperty("Cookie",cookie);
         try{
             if(body!=null){

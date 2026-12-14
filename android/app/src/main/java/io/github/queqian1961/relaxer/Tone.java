@@ -41,6 +41,18 @@ enum Tone {
         this.light=light;this.dark=dark;this.qqLight=qqLight;this.qqDark=qqDark;
     }
     int resolve(boolean night,MusicPlatform platform){
+        if(platform==MusicPlatform.BILIBILI)switch(this){
+            case PRIMARY:return night?0xffff77ac:0xffce2468;
+            case ACCENT:return night?0xffff89b9:0xffad1258;
+            case SELECTED:return night?0xff412039:0xffffe4f0;
+            case EMPHASIS:return night?0xff4b2040:0xffffd7eb;
+            case GLOW:return night?0xff481730:0xffffd4e7;
+            case HORIZON:return night?0xffe75e9d:0xffff7db3;
+            case HAZE:return night?0xff142536:0xffd3efff;
+            case SKY:return night?0xff142649:0xff326b99;
+            case RIDGE:return night?0xff8c3766:0xffae447c;
+            default:break;
+        }
         if(platform==MusicPlatform.QQ)return night?qqDark:qqLight;
         return night?dark:light;
     }

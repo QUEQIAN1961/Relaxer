@@ -2,7 +2,7 @@
 param([string]$JavaHome = 'C:\Software\Java17',
       [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'),
       [string]$SdkRoot = (Join-Path $Workspace 'tooling\sdk'),
-      [int]$AdbPort = 5041, [string]$Serial = 'emulator-5576', [switch]$Live)
+      [int]$AdbPort = 5041, [string]$Serial = 'emulator-5576', [switch]$Live, [switch]$BiliOnly)
 $ErrorActionPreference='Stop'
 $java="$JavaHome\bin"
 $tools="$SdkRoot\build-tools\35.0.0"
@@ -19,7 +19,7 @@ function Invoke-ProbeDevice { Invoke-SessionTool $adb (@('-P',"$AdbPort",'-s',$S
 if((Invoke-ProbeDevice shell getprop ro.kernel.qemu).Trim() -ne "1"){throw 'Choose an emulator for the session probe.'}
 if((Invoke-ProbeDevice shell pm list packages $probe) -contains "package:$probe"){throw 'Probe package already installed.'}
 $src="$PSScriptRoot\..\app\src\main\java\io\github\queqian1961\relaxer"
-$files='MusicAccount','MusicHttp','MusicPlatform','ScanLogin','NeteaseApi','QQMusic','CloudMusic','Track','SongQuery','Lyrics','Playlist','MusicLibrary','CatalogItem' |
+$files='Bilibili','Quality','AudioConverter','MusicFiles','MusicAccount','MusicHttp','MusicPlatform','ScanLogin','NeteaseApi','QQMusic','CloudMusic','Track','SongQuery','Lyrics','Playlist','MusicLibrary','CatalogItem' |
     ForEach-Object { "$src\$_.java" }
 [void][IO.Directory]::CreateDirectory("$out\classes")
 Invoke-SessionTool "$java\javac.exe" (@('-encoding','UTF-8','-source','8','-target','8','-d',"$out\classes",
@@ -45,12 +45,15 @@ Invoke-SessionTool "$java\java.exe" @('-jar',"$tools\lib\apksigner.jar",'sign','
     '--ks-pass','pass:android','--v4-signing-enabled','false',"$out\aligned.apk")
 Invoke-ProbeDevice install "$out\aligned.apk"
 try {
-    $phases=@('mixedWrite','mixedRead','neteaseFixtures','qqFixtures','write','read','separation','clear')
-    if($Live){$phases+=@('NETEASE','QQ','catalogNet','catalogQQ')}
+    $phases=@('mixedWrite','mixedRead','catalogFixtures','mediaFixtures','neteaseFixtures','qqFixtures','write','read','separation','clear')
+    if($Live){$phases+=@('BILIBILI','biliVideo','biliParts','biliUsers','biliSearch','biliUploads','NETEASE','QQ','catalogNet','catalogQQ')}
+    if($BiliOnly){$phases=@('biliVideo','biliParts','biliUsers','biliSearch','biliUploads')}
+    $failures=@()
     foreach($phase in $phases){
         Invoke-ProbeDevice shell am force-stop $probe
         $report=Invoke-ProbeDevice shell am instrument -w -e phase $phase "$probe/io.github.queqian1961.relaxer.SessionProbe"
         $report
-        if(!($report -match "result=PASS $phase")){throw "Session probe failed in $phase"}
+        if(!($report -match "result=PASS $phase")){$failures+=$phase}
     }
+    if($failures.Count){throw "Session probe failed in $failures"}
 } finally { Invoke-ProbeDevice uninstall $probe }

@@ -1,0 +1,255 @@
+package io.github.queqian1961.relaxer;
+
+import android.net.Uri;
+import android.content.Context;
+import org.json.*;
+import java.io.*;
+import java.util.*;
+import static io.github.queqian1961.relaxer.MusicPlatform.BILIBILI;
+
+/** As on desktop, BV identifies a video, cid selects its stream, page controls ordering. */
+final class Bilibili {
+    static final String API="https://api.bilibili.com/x/";
+    static final String QR="https://passport.bilibili.com/x/passport-login/web/qrcode/";
+    static final String SITE="https://www.bilibili.com/";
+    static Map<String,String> headers(){
+        Map<String,String> h=new HashMap<>();
+        h.put("Referer",SITE);h.put("User-Agent","Mozilla/5.0");return h;
+    }
+    static JSONObject nav(MusicAccount account)throws IOException,JSONException{
+        return MusicHttp.fetch(API+"web-interface/nav",null,account==null?null:account.cookies(),MusicHttp.MAX_JSON)
+                .json().getJSONObject("data");
+    }
+    static String bv(String input){
+        java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?<![a-zA-Z0-9])BV[a-zA-Z0-9]{10}(?![a-zA-Z0-9])").matcher(input);
+        return m.find()?m.group():"";
+    }
+    static String searchPage(String text,boolean users){
+        return "https://search.bilibili.com/"+(users?"upuser":"video")+"?keyword="+Uri.encode(text);
+    }
+    private static JSONObject get(String path)throws IOException,JSONException{
+        MusicAccount account=MusicAccount.current(BILIBILI);
+        JSONObject root=MusicHttp.fetch(API+path,null,account==null?null:account.cookies(),MusicHttp.MAX_JSON).json();
+        int code=root.optInt("code",-1);
+        if(code==-352 || code==-412)throw new CloudMusic.StreamError("哔哩哔哩要求验证");
+        if(code!=0)throw new CloudMusic.StreamError(code==-101?"请先登录哔哩哔哩":"哔哩哔哩暂时无法提供内容（"+code+"）");
+        JSONObject data=root.getJSONObject("data");
+        if(data.has("v_voucher"))throw new CloudMusic.StreamError("哔哩哔哩要求验证");
+        return data;
+    }
+    private static String imageName(String url){
+        String file=Uri.parse(url).getLastPathSegment();
+        return file==null?"":file.split("\\.",2)[0];
+    }
+    // Public WBI query format, shared with BilibiliBridge::signedUrl.
+    private static final int[] ORDER={46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13};
+    private static String mix="";
+    private static long validUntil;
+    private static synchronized String querySuffix()throws IOException,JSONException{
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(now<validUntil)return mix;
+        JSONObject img=nav(MusicAccount.current(BILIBILI)).getJSONObject("wbi_img");
+        String names=imageName(img.getString("img_url"))+imageName(img.getString("sub_url"));
+        if(names.length()!=64)throw new IOException();
+        StringBuilder value=new StringBuilder();
+        for(int index:ORDER)value.append(names.charAt(index));
+        mix=value.toString();validUntil=now+3600000;
+        return mix;
+    }
+    private static JSONObject query(String path,String... pairs)throws IOException,JSONException{
+        TreeMap<String,String> fields=new TreeMap<>();
+        for(int i=0;i<pairs.length;i+=2)fields.put(pairs[i],pairs[i+1]);
+        fields.put("wts",Long.toString(System.currentTimeMillis()/1000));
+        StringJoiner args=new StringJoiner("&");
+        for(Map.Entry<String,String> e:fields.entrySet())
+            args.add(e.getKey()+"="+Uri.encode(e.getValue().replaceAll("[!'()*]","")));
+        try{
+            byte[] digest=java.security.MessageDigest.getInstance("MD5").digest((args.toString()+querySuffix()).getBytes("UTF-8"));
+            StringBuilder value=new StringBuilder();
+            for(byte b:digest)value.append(String.format(Locale.ROOT,"%02x",b&255));
+            return get(path+"?"+args+"&w_rid="+value);
+        }catch(java.security.NoSuchAlgorithmException invalid){throw new IOException(invalid);}
+    }
+    static int size(long id)throws IOException,JSONException{
+        return get("v3/fav/resource/list?media_id="+id+"&pn=1&ps=1&platform=web").getJSONObject("info").optInt("media_count",-1);
+    }
+    static List<CloudMusic.Playlist> folders(MusicAccount account)throws IOException,JSONException{
+        List<CloudMusic.Playlist> result=new ArrayList<>();
+        JSONArray rows=get("v3/fav/folder/created/list-all?up_mid="+account.uid).optJSONArray("list");
+        for(int i=0;rows!=null && i<rows.length();i++){
+            JSONObject item=rows.getJSONObject(i);
+            if(item.optLong("id")<=0)continue;
+            CloudMusic.Playlist list=new CloudMusic.Playlist(BILIBILI,item.getLong("id"),item.optString("title"),item.optString("cover"));
+            list.count=item.optInt("media_count",-1);
+            result.add(list);
+        }
+        return result;
+    }
+    private static JSONObject search(String kind,String text)throws IOException,JSONException{
+        return query("web-interface/wbi/search/type","search_type",kind,"keyword",text,"page","1","page_size","20",
+                "order","totalrank","platform","pc","device","mac","highlight","1","single_column","0","from_spmid","333.337","__refresh__","true");
+    }
+    private static String plain(String text){
+        return android.text.Html.fromHtml(text,android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim();
+    }
+    static List<CatalogItem> users(String text)throws IOException,JSONException{
+        if(text.matches("(?i)(UID\\s*)?[1-9][0-9]{0,16}")){
+            String id=text.replaceAll("[^0-9]","");
+            return Collections.singletonList(new CatalogItem(CatalogItem.ARTIST,Long.parseLong(id),"","UID "+id,"","查看投稿"));
+        }
+        JSONArray rows=search("bili_user",text).optJSONArray("result");
+        List<CatalogItem> items=new ArrayList<>();
+        for(int i=0;rows!=null && i<rows.length();i++){
+            JSONObject o=rows.getJSONObject(i);
+            if(o.optLong("mid")>0)items.add(new CatalogItem(CatalogItem.ARTIST,o.getLong("mid"),"",plain(o.optString("uname")),
+                    BILIBILI.media(o.optString("upic",o.optString("uface")),false),o.optInt("videos")+" 个视频 · "+o.optLong("fans")+" 粉丝"));
+        }
+        return items;
+    }
+    static List<Track> uploads(long mid)throws IOException,JSONException{
+        return videos(query("space/wbi/arc/search","mid",""+mid,"pn","1","ps","20","order","pubdate")
+                .getJSONObject("list").optJSONArray("vlist"));
+    }
+    static List<Track> songs(int feed,long folder,String text)throws IOException,JSONException{
+        if(!text.isEmpty()){
+            String id=bv(text);
+            if(!id.isEmpty())return videos(new JSONArray().put(get("web-interface/view?bvid="+id)));
+            return videos(search("video",text).optJSONArray("result"));
+        }
+        if(folder>0){
+            Map<Long,Track> all=new LinkedHashMap<>();
+            for(int page=1;page<=500;page++){
+                JSONObject data=get("v3/fav/resource/list?media_id="+folder+"&pn="+page+"&ps=20&platform=web");
+                JSONArray media=data.optJSONArray("medias");
+                if(media==null || media.length()==0)break;
+                for(Track t:videos(media))all.put(t.id,t);
+                if(!data.optBoolean("has_more"))break;
+            }
+            return new ArrayList<>(all.values());
+        }
+        if(feed==0)return videos(get("web-interface/popular?pn=1&ps=30").optJSONArray("list"));
+        return videos(get("web-interface/ranking/v2?rid="+(feed==1?3:0)+"&type=all").optJSONArray("list"));
+    }
+    private static long seconds(String s){
+        try{
+            long total=0;
+            for(String n:s.split(":"))total=total*60+Integer.parseInt(n);
+            return Math.max(0,total);
+        }catch(NumberFormatException invalid){return 0;}
+    }
+    static List<Track> videos(JSONArray rows)throws JSONException{
+        List<Track> items=new ArrayList<>();
+        Set<Long> seen=new HashSet<>();
+        for(int i=0;rows!=null && i<rows.length();i++){
+            JSONObject o=rows.optJSONObject(i);if(o==null)continue;
+            long aid=o.optLong("aid",o.optLong("id"));
+            String bv=o.optString("bvid",o.optString("bv_id"));
+            if(aid<=0 || aid>=(Long.MAX_VALUE-BILIBILI.base)/1024 || !bv.matches("BV[a-zA-Z0-9]{10}") || !seen.add(aid))continue;
+            JSONObject author=o.optJSONObject("upper");if(author==null)author=o.optJSONObject("owner");
+            String artist=author==null?o.optString("author"):author.optString("name");
+            String art=BILIBILI.media(o.optString("pic",o.optString("cover")),false);
+            items.add(new Track(BILIBILI,aid*1024,plain(o.optString("title")),artist,"",1000*seconds(o.optString("duration",o.optString("length"))),
+                    art,bv,"",1));
+        }
+        return items;
+    }
+    static List<Track> parts(Track video)throws IOException,JSONException{
+        if(!video.isBili() || !video.mid.matches("BV[a-zA-Z0-9]{10}"))throw new IOException();
+        return parts(video,get("web-interface/view?bvid="+video.mid));
+    }
+    static List<Track> parts(Track video,JSONObject data)throws JSONException,IOException{
+        long aid=video.cloudId/1024;
+        if(data.optLong("aid")!=aid || !data.optString("bvid").equals(video.mid))throw new IOException();
+        List<Track> result=new ArrayList<>();
+        String title=data.optString("title",video.title);
+        JSONArray pages=data.getJSONArray("pages");
+        for(int i=0;i<pages.length();i++){
+            JSONObject page=pages.getJSONObject(i);
+            int n=page.optInt("page",i+1);
+            if(n<=0 || n>1024 || page.optLong("cid")<=0)continue;
+            String art=pages.length()>1?BILIBILI.media(page.optString("first_frame"),false):"";
+            String name=pages.length()>1?"P"+n+" · "+page.optString("part",title):title;
+            result.add(new Track(BILIBILI,aid*1024+n-1,name,video.artist,pages.length()>1?title:"",
+                    1000*page.optLong("duration"),art.isEmpty()?video.artworkUrl:art,
+                    video.mid,page.getString("cid"),n));
+        }
+        if(result.isEmpty())throw new IOException();
+        return result;
+    }
+    private static List<String> mirrors(JSONObject stream){
+        List<String> urls=new ArrayList<>();
+        if(stream==null)return urls;
+        String primary=BILIBILI.media(stream.optString("baseUrl",stream.optString("base_url",stream.optString("url"))),true);
+        if(!primary.isEmpty())urls.add(primary);
+        JSONArray alternatives=stream.optJSONArray("backupUrl");
+        if(alternatives==null)alternatives=stream.optJSONArray("backup_url");
+        for(int i=0;alternatives!=null && i<alternatives.length();i++){
+            String u=BILIBILI.media(alternatives.optString(i),true);
+            if(!u.isEmpty() && !urls.contains(u))urls.add(u);
+        }
+        urls.sort(Comparator.comparingInt(u->Uri.parse(u).getHost().startsWith("upos-")?0:1));
+        return urls;
+    }
+    private static String url(JSONObject stream){
+        List<String> urls=mirrors(stream);return urls.isEmpty()?"":urls.get(0);
+    }
+    private static boolean available(String address)throws IOException{
+        javax.net.ssl.HttpsURLConnection conn=(javax.net.ssl.HttpsURLConnection)new java.net.URL(address).openConnection();
+        try{
+            conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(2600);conn.setReadTimeout(2600);
+            for(Map.Entry<String,String> h:headers().entrySet())conn.setRequestProperty(h.getKey(),h.getValue());
+            conn.setRequestProperty("Range","bytes=0-63");
+            int code=conn.getResponseCode();
+            if(code!=206 && code!=200)return false;
+            try(InputStream in=conn.getInputStream()){return in.read()!=-1;}
+        }finally{conn.disconnect();}
+    }
+    static String choose(JSONObject dash,int quality,int ceiling,boolean video){
+        return url(select(dash,quality,ceiling,video));
+    }
+    private static JSONObject select(JSONObject dash,int quality,int ceiling,boolean video){
+        JSONArray streams=dash.optJSONArray(video?"video":"audio");
+        JSONObject best=null;
+        for(int i=0;streams!=null && i<streams.length();i++){
+            JSONObject s=streams.optJSONObject(i);if(url(s).isEmpty())continue;
+            if(video){
+                if(s.optInt("id")>ceiling)continue;
+                if(best==null || s.optInt("id")>best.optInt("id") ||
+                        s.optInt("id")==best.optInt("id") && s.optInt("codecid")==7)best=s;
+            }else if(best==null || (quality==0?s.optLong("bandwidth")<best.optLong("bandwidth"):
+                    s.optLong("bandwidth")>best.optLong("bandwidth")))best=s;
+        }
+        if(!video && quality>=2 && dash.optJSONObject("flac")!=null){
+            JSONObject flac=dash.optJSONObject("flac").optJSONObject("audio");
+            if(!url(flac).isEmpty())return flac;
+        }
+        return best;
+    }
+    static String stream(Context c,Track song,boolean video)throws IOException,JSONException{
+        return stream(c,song,video,Quality.video(c));
+    }
+    static String stream(Context c,Track song,boolean video,int ceiling)throws IOException,JSONException{
+        if(song.mediaMid.isEmpty()){
+            List<Track> pages=parts(song);
+            Track selected=null;
+            for(Track part:pages)if(part.id==song.id)selected=part;
+            if(selected==null)throw new IOException();
+            song=selected;
+        }
+
+        JSONObject data=query("player/wbi/playurl","bvid",song.mid,"cid",song.mediaMid,"qn",""+ceiling,
+                "fnval","4048","fnver","0","fourk","1");
+        if(data.optBoolean("is_preview") || data.optInt("is_preview")!=0)return null;
+        JSONObject dash=data.optJSONObject("dash");
+        if(dash==null)return null;
+        JSONObject chosen=select(dash,Quality.audio(c),ceiling,video);
+        List<String> urls=mirrors(chosen);
+        if(urls.isEmpty())return null;
+        for(String candidate:urls){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+            try{if(available(candidate))return candidate;}catch(IOException offline){ /* Try another CDN from the same response. */ }
+        }
+        throw new CloudMusic.StreamError("哔哩哔哩媒体线路暂不可用，请稍后重试");
+    }
+}

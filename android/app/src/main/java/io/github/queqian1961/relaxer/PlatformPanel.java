@@ -27,7 +27,7 @@ final class PlatformPanel {
         selected=MusicPlatform.read(a.getSharedPreferences("catalog",0).getString("source",""));
     }
     MusicPlatform current(){return selected;}
-    private int icon(MusicPlatform p){return p==MusicPlatform.QQ?R.drawable.qq:R.drawable.netease;}
+    private int icon(MusicPlatform p){return p==MusicPlatform.BILIBILI?R.drawable.bilibili:p==MusicPlatform.QQ?R.drawable.qq:R.drawable.netease;}
     private void update(ImageButton v){
         v.setImageResource(icon(selected));
         v.setContentDescription("音乐平台，当前"+selected.title+"，长按切换到"+selected.other().title);
@@ -54,7 +54,7 @@ final class PlatformPanel {
         LinearLayout rows=a.column();
         ScrollView scroll=new ScrollView(a);scroll.addView(rows);
         boolean compact=a.availableDp()<318;
-        a.add(panel,scroll,FILL,Math.min(compact?160:202,Math.max(96,a.availableDp()-116)),0);
+        a.add(panel,scroll,FILL,Math.min(compact?160:282,Math.max(96,a.availableDp()-116)),0);
         for(MusicPlatform p:MusicPlatform.values()){
             boolean on=p==selected;
             LinearLayout row=a.row();a.buttonBg(row,on?SELECTED:SOFT,18);
@@ -191,7 +191,7 @@ final class PlatformPanel {
             try{
                 ScanLogin scan=new ScanLogin(p,a);
                 Bitmap bitmap=p==MusicPlatform.QQ?scan.withRetry(scan::start,"无法获取QQ二维码，请检查网络后刷新"):scan.start();
-                String waiting="请用"+(p==MusicPlatform.QQ?"手机QQ":"网易云音乐App")+"扫码并确认";
+                String waiting="请用"+(p==MusicPlatform.QQ?"手机QQ":p.title+"App")+"扫码并确认";
                 ui.post(()->{
                     if(!alive(dialog))return;
                     image.setImageBitmap(bitmap);image.setVisibility(View.VISIBLE);

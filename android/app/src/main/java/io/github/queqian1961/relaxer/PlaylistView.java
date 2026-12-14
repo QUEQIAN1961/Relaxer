@@ -20,7 +20,7 @@ final class PlaylistView extends ListView {
     private static final int FILL=-1, WRAP=-2;
     private final MainActivity a;
     final ProfileCard profileEntry;
-    private final TextView likedCount,heading,libraryCount;
+    private final TextView likedCount,heading,libraryCount,recent;
     private final List<Playlist> items=new ArrayList<>();
     private final List<CloudMusic.Playlist> bookmarks=new ArrayList<>();
     private final SharedPreferences saved;
@@ -49,34 +49,10 @@ final class PlaylistView extends ListView {
         a.add(top,profileEntry,FILL,WRAP,0);a.margin(profileEntry,16,5,16,8);
         LinearLayout shortcuts=a.row();
         a.pad(shortcuts,16,0);
-        libraryCount=a.label("本地曲库",16,INK,true);
-        TextView recent=a.label("最近播放",16,INK,true);
-        for(TextView button:new TextView[]{libraryCount,recent}){
-            button.setGravity(Gravity.CENTER);a.buttonBg(button,SOFT,17);
-            a.add(shortcuts,button,0,56,1);
-        }
-        a.margin(recent,10,0,0,0);
-        libraryCount.setOnClickListener(v->a.openLibrary());
-        recent.setOnClickListener(v->a.showHistory());
+        libraryCount=shortcut(shortcuts,"本地",R.drawable.library,a::openLibrary);
+        recent=shortcut(shortcuts,"最近",R.drawable.history,a::showHistory);
+        likedCount=shortcut(shortcuts,"我喜欢",R.drawable.heart,()->a.openList(Playlist.FAVORITES,false));
         a.add(top,shortcuts,FILL,WRAP,0);a.margin(shortcuts,0,5,0,8);
-        LinearLayout liked=a.row();
-        liked.setPadding(a.dp(18),0,a.dp(16),0);
-        GradientDrawable bg=a.palette.gradient(GradientDrawable.Orientation.TL_BR,HERO,SELECTED,HERO_END);
-        bg.setCornerRadius(a.dp(22));liked.setBackground(bg);
-        ImageView heart=new ImageView(a);
-        heart.setImageResource(R.drawable.heart);a.palette.icon(heart,HERO_TEXT);
-        heart.setBackground(a.rounded(PANEL,17));a.pad(heart,13,13);
-        a.add(liked,heart,60,60,0);
-        LinearLayout labels=a.column();
-        a.add(labels,a.label(Playlist.LIKED,20,INK,true),FILL,32,0);
-        likedCount=a.label("",14,HERO_TEXT,false);
-        a.add(labels,likedCount,FILL,24,0);
-        a.add(liked,labels,0,WRAP,1);a.margin(labels,14,0,0,0);
-        ImageButton play=a.icon(R.drawable.play,"播放我喜欢的歌曲",v->play(Playlist.FAVORITES));
-        a.palette.icon(play,ON_PRIMARY);a.buttonBg(play,PRIMARY,24);
-        a.add(liked,play,48,48,0);
-        liked.setOnClickListener(v->a.openList(Playlist.FAVORITES,false));
-        a.add(top,liked,FILL,100,0);a.margin(liked,16,6,16,6);
         LinearLayout actions=a.row();a.pad(actions,17,0);
         heading=a.label("我的歌单",18,INK,true);
         a.add(actions,heading,0,52,1);
@@ -86,30 +62,16 @@ final class PlaylistView extends ListView {
         a.add(actions,create,WRAP,48,0);a.add(top,actions,FILL,56,0);
         addHeaderView(top,null,false);
         adapter=new BaseAdapter(){
-            public int getCount(){return boundary()+1+Math.max(1,bookmarks.size());}
-            public int getItemViewType(int i){
-                if(i<boundary())return items.isEmpty()?0:1;
-                return i==boundary()?2:bookmarks.isEmpty()?3:4;
-            }
-            public boolean areAllItemsEnabled(){return false;}
-            public boolean isEnabled(int i){return i!=boundary();}
-            public int getViewTypeCount(){return 5;}
+            public int getCount(){return Math.max(1,items.size()+bookmarks.size());}
+            public int getItemViewType(int i){return i<items.size()?0:bookmarks.isEmpty()?2:1;}
+            public int getViewTypeCount(){return 3;}
             public Object getItem(int i){
                 if(i<items.size())return items.get(i);
-                if(i>boundary() && !bookmarks.isEmpty())return bookmarks.get(i-boundary()-1);
-                return null;
+                return bookmarks.isEmpty()?null:bookmarks.get(i-items.size());
             }
             public long getItemId(int i){return i;}
             public View getView(int i,View recycled,ViewGroup parent){
-                if(i==boundary()){
-                    TextView title=a.label("固定的在线歌单  ·  "+bookmarks.size(),18,INK,true);
-                    title.setPadding(a.dp(17),a.dp(18),0,a.dp(10));return title;
-                }
-                if(i>boundary()){
-                    if(bookmarks.isEmpty()){
-                        TextView link=a.label("去发现挑选歌单  ›",15,ACCENT,false);
-                        link.setGravity(Gravity.CENTER);a.pad(link,10,22);return link;
-                    }
+                if(getItem(i) instanceof CloudMusic.Playlist){
                     CloudRow row=recycled instanceof CloudRow?(CloudRow)recycled:new CloudRow();
                     row.bind((CloudMusic.Playlist)getItem(i));return row;
                 }
@@ -124,11 +86,9 @@ final class PlaylistView extends ListView {
         setAdapter(adapter);
         setOnItemClickListener((p,v,i,id)->{
             int pos=i-getHeaderViewsCount();
-            if(pos<0 || pos==boundary())return;
-            if(pos>boundary()){
-                if(bookmarks.isEmpty())a.openDiscover();
-                else a.openCollection(bookmarks.get(pos-boundary()-1));
-            }else if(items.isEmpty())name(null,null);
+            if(pos<0)return;
+            if(items.isEmpty() && bookmarks.isEmpty())name(null,null);
+            else if(pos>=items.size())a.openCollection(bookmarks.get(pos-items.size()));
             else a.openList(items.get(pos).id,false);
         });
         setOnItemLongClickListener((p,v,i,id)->{
@@ -136,7 +96,23 @@ final class PlaylistView extends ListView {
             manage(items.get(i-1));return true;
         });
     }
-    private int boundary(){return Math.max(1,items.size());}
+    private TextView shortcut(LinearLayout parent,String title,int icon,Runnable click){
+        LinearLayout card=a.column();card.setGravity(Gravity.CENTER);
+        a.buttonBg(card,SOFT,18);
+        ImageView glyph=new ImageView(a);glyph.setImageResource(icon);a.palette.icon(glyph,ACCENT);
+        a.add(card,glyph,23,23,0);
+        TextView label=a.label(title,14,INK,true);label.setGravity(Gravity.CENTER);
+        a.add(card,label,FILL,24,0);a.margin(label,0,5,0,0);
+        TextView count=a.label("",12,MUTED,false);count.setGravity(Gravity.CENTER);
+        a.add(card,count,FILL,18,0);a.add(parent,card,0,92,1);
+        if(parent.getChildCount()>1)a.margin(card,9,0,0,0);
+        card.setOnClickListener(v->click.run());return count;
+    }
+    void count(MusicPlatform platform,long id,int n){
+        for(CloudMusic.Playlist list:bookmarks)if(list.platform==platform && list.id==id && list.count!=n){
+            list.count=n;persist(bookmarks);adapter.notifyDataSetChanged();break;
+        }
+    }
     boolean hasBookmark(MusicPlatform platform,long id){
         for(CloudMusic.Playlist p:bookmarks)if(p.platform==platform && p.id==id)return true;
         return false;
@@ -145,15 +121,19 @@ final class PlaylistView extends ListView {
         boolean removing=hasBookmark(p.platform,p.id);
         List<CloudMusic.Playlist> next=new ArrayList<>(bookmarks);
         if(removing)next.removeIf(item->item.platform==p.platform && item.id==p.id);else next.add(0,p);
+        if(!persist(next))return;
+        bookmarks.clear();bookmarks.addAll(next);adapter.notifyDataSetChanged();
+        a.notice(removing?"已取消固定":"已固定到「我的」");
+    }
+    private boolean persist(List<CloudMusic.Playlist> next){
         JSONArray data=new JSONArray();
         try{
             for(CloudMusic.Playlist item:next){
-                data.put(new JSONObject().put("platform",item.platform.name()).put("id",item.id).put("name",item.name).put("picUrl",item.cover));
+                data.put(new JSONObject().put("platform",item.platform.name()).put("id",item.id).put("name",item.name).put("picUrl",item.cover).put("count",item.count));
             }
-        }catch(JSONException error){a.notice("暂时无法保存歌单");return;}
+        }catch(JSONException error){a.notice("暂时无法保存歌单");return false;}
         saved.edit().putString("bookmarks",data.toString()).apply();
-        bookmarks.clear();bookmarks.addAll(next);adapter.notifyDataSetChanged();
-        a.notice(removing?"已取消固定":"已固定到「我的」");
+        return true;
     }
     private final class CloudRow extends LinearLayout {
         final ImageView art=a.image(13);
@@ -169,7 +149,9 @@ final class PlaylistView extends ListView {
             ImageView arrow=new ImageView(a);arrow.setImageResource(R.drawable.forward);a.palette.icon(arrow,MUTED);
             a.add(this,arrow,19,19,0);
         }
-        void bind(CloudMusic.Playlist p){provider.setText(p.platform.title);name.setText(p.name);a.catalog().artwork(art,p.cover,p.name);}
+        void bind(CloudMusic.Playlist p){
+            if(p.count<0)a.catalog().lookupCount(p);
+            provider.setText(p.platform.title+(p.count<0?"":"  ·  "+p.count+(p.platform==MusicPlatform.BILIBILI?" 个视频":" 首歌曲")));name.setText(p.name);a.catalog().artwork(art,p.cover,p.name);}
     }
     void save(Bundle b){b.putLong("selectedPlaylist",selected);b.putBoolean("listFromHome",fromHome);}
     void clearSelectionPage(){selected=Playlist.NONE;current=null;fromHome=false;}
@@ -178,9 +160,10 @@ final class PlaylistView extends ListView {
         current=service.playlist(selected);
         if(current==null)clearSelectionPage();
         items.clear();items.addAll(service.playlists());
-        libraryCount.setText("本地曲库  ·  "+service.library().size());
-        likedCount.setText(service.playlist(Playlist.FAVORITES).ids.size()+" 首歌曲");
-        heading.setText("我的歌单  ·  "+items.size());
+        libraryCount.setText(service.library().size()+" 首");
+        recent.setText(service.history().size()+" 首");
+        likedCount.setText(service.playlist(Playlist.FAVORITES).ids.size()+" 首");
+        heading.setText("我的歌单  ·  "+(items.size()+bookmarks.size()));
         adapter.notifyDataSetChanged();
     }
     private void play(long id){

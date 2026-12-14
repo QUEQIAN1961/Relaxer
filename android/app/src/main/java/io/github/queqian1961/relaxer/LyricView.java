@@ -96,7 +96,7 @@ final class LyricView extends FrameLayout {
     }
     void position(int ms){
         if(lyrics==null || !lyrics.timed)return;
-        int next=lyrics.indexAt(ms);
+        int next=lyrics.indexAt(ms-a.lyricDelay());
         if(next==playing)return;
         boolean animate=playing>=0 && Math.abs(next-playing)<5;
         playing=next;
@@ -128,7 +128,7 @@ final class LyricView extends FrameLayout {
         int index=list.getFirstVisiblePosition()+best;
         if(index>=lyrics.times.size())return;
         highlight(index);
-        stamp.setText(MainActivity.time(lyrics.times.get(index)));
+        stamp.setText(MainActivity.time(Math.max(0,lyrics.times.get(index)+a.lyricDelay())));
         marker.setTranslationY(Math.max(0,Math.min(getHeight()-a.dp(46),list.getChildAt(best).getBottom()-a.dp(23))));
     }
     void follow(boolean animate){
@@ -186,14 +186,15 @@ final class LyricView extends FrameLayout {
             int split=line.indexOf('\n');
             original.setText(split<0?line:line.substring(0,split));
             String translated=split<0?"":line.substring(split+1);
+            if(a.lyricMode()==2 && !translated.isEmpty())original.setText(translated);
             translation.setText(translated);
-            translation.setVisibility(translated.isEmpty()?GONE:VISIBLE);
+            translation.setVisibility(translated.isEmpty() || a.lyricMode()!=0?GONE:VISIBLE);
         }
     }
     private void commit(){
         if(!browsing || focus<0 || a.player()==null || a.player().lyrics()!=lyrics)return;
         list.smoothScrollBy(0,0);
-        int ms=(int)Math.min(Integer.MAX_VALUE,lyrics.times.get(focus));
+        int ms=(int)Math.max(0,Math.min(Integer.MAX_VALUE,lyrics.times.get(focus)+a.lyricDelay()));
         a.player().seek(ms);
         if(!a.player().active())a.player().toggle();
         playing=focus;follow(true);

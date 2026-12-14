@@ -22,11 +22,13 @@ final class CloudMusic {
         final String name, cover;
         final MusicPlatform platform;
         boolean subscribed;
+        int count=-1;
         Playlist(MusicPlatform platform,long id,String name,String cover){
             this.platform=platform;this.id=id;this.name=name;this.cover=platform.media(cover,false);
         }
         Playlist(JSONObject p){
             this(MusicPlatform.read(p.optString("platform")),p.optLong("id"),p.optString("name"),p.optString("picUrl"));
+            count=p.optInt("count",-1);
         }
     }
     private static String cdn(String value){return MusicPlatform.NETEASE.media(value,false);}
@@ -38,7 +40,20 @@ final class CloudMusic {
     }
 
     static List<Playlist> featured(MusicPlatform platform) throws IOException, JSONException {
+        if(platform==MusicPlatform.BILIBILI){
+            MusicAccount user=MusicAccount.current(platform);
+            return user==null?Collections.emptyList():Bilibili.folders(user);
+        }
         if(platform==MusicPlatform.QQ)return QQMusic.featured();
+        if(MusicAccount.current(platform)!=null)try{
+            JSONArray rows=json("discovery/recommend/resource","").getJSONArray("recommend");
+            List<Playlist> personal=new ArrayList<>();
+            for(int i=0;i<rows.length();i++){
+                Playlist list=new Playlist(rows.getJSONObject(i));
+                if(list.id>0 && !list.name.isEmpty())personal.add(list);
+            }
+            if(!personal.isEmpty())return personal;
+        }catch(IOException | JSONException unavailable){ /* Public recommendations below. */ }
         JSONArray result=json("personalized/playlist?limit=10",null).getJSONArray("result");
         List<Playlist> albums=new ArrayList<>();
         for (int i=0;i<Math.min(10,result.length());i++) {
@@ -49,6 +64,7 @@ final class CloudMusic {
     }
 
     static List<Playlist> mine(MusicAccount account)throws IOException,JSONException {
+        if(account.platform==MusicPlatform.BILIBILI)return Bilibili.folders(account);
         if(account.platform==MusicPlatform.QQ)return QQMusic.mine(account);
         List<Playlist> lists=new ArrayList<>();
         Set<Long> seen=new HashSet<>();
@@ -69,7 +85,24 @@ final class CloudMusic {
         }
         return lists;
     }
+    static int playlistSize(Playlist p)throws IOException,JSONException{
+        if(p.platform==MusicPlatform.BILIBILI)return Bilibili.size(p.id);
+        if(p.platform==MusicPlatform.QQ)return QQMusic.data("music.srfDissInfo.DissInfo","CgiGetDiss",
+                new JSONObject().put("disstid",p.id).put("dirid",0).put("song_begin",0).put("song_num",1),
+                MusicAccount.current(p.platform)).optInt("total_song_num",-1);
+        return json("v6/playlist/detail?id="+p.id+"&n=1&s=0",null).getJSONObject("playlist").optInt("trackCount",-1);
+    }
+    static List<Track> daily(android.content.Context context,MusicPlatform platform)throws IOException,JSONException{
+        MusicAccount account=MusicAccount.current(platform);
+        if(account==null || platform==MusicPlatform.BILIBILI)throw new IOException();
+        if(platform==MusicPlatform.QQ)return QQMusic.daily(account);
+        JSONObject root=new NeteaseApi(context).daily(account);
+        if(root.optInt("code")!=200)throw new IOException();
+        return parseSongs(root.getJSONObject("data").getJSONArray("dailySongs"),null,Integer.MAX_VALUE);
+    }
     static List<Track> songs(MusicPlatform platform,int feed,long collection,String query) throws IOException, JSONException {
+        if(platform==MusicPlatform.BILIBILI)return Bilibili.songs(feed,collection,query);
+        if(collection==-1)throw new IOException();
         if(platform==MusicPlatform.QQ)return QQMusic.songs(feed,collection,query);
         long playlist=collection!=0?collection:feed==1?HOT:feed==2?RISING:0;
         if (query.isEmpty()) return fetch(playlist, query, null);
@@ -177,14 +210,32 @@ final class CloudMusic {
         if(tracks.isEmpty())return Collections.emptyMap();
         MusicPlatform platform=tracks.get(0).platform;
         for(Track t:tracks)if(t.platform!=platform || t.cloudId<=0)throw new IOException("Mixed providers");
-        if(platform==MusicPlatform.QQ)return QQMusic.streams(tracks);
+        if(platform==MusicPlatform.BILIBILI){
+            Track t=tracks.get(0);
+            String url=Bilibili.stream(context,t,false);
+            return url==null?Collections.emptyMap():Collections.singletonMap(t.cloudId,url);
+        }
+        Map<Long,String> result=new HashMap<>();
+        for(int quality=Quality.audio(context);quality>=0;quality--){
+            List<Track> missing=new ArrayList<>();
+            for(Track t:tracks)if(!result.containsKey(t.cloudId))missing.add(t);
+            if(missing.isEmpty())break;
+            try{
+                result.putAll(platform==MusicPlatform.QQ?QQMusic.streams(missing,quality):
+                        neteaseStreams(context,missing,Quality.LEVEL[quality]));
+            }catch(IOException | JSONException e){if(quality==0 && result.isEmpty())throw e;}
+        }
+        return result;
+    }
+    private static Map<Long,String> neteaseStreams(android.content.Context context,List<Track> tracks,String level)throws IOException,JSONException{
+        MusicPlatform platform=MusicPlatform.NETEASE;
         MusicAccount account=MusicAccount.current(platform);
         StringJoiner ids=new StringJoiner(",","[","]");
         for(Track t:tracks) if(t.cloudId>0) ids.add(String.valueOf(t.cloudId));
         // Legacy player URLs can return HTTP 403 with an EAPI login, even for a successful metadata response.
-        JSONObject response=account!=null?new NeteaseApi(context).playback(ids.toString(),account):
+        JSONObject response=account!=null?new NeteaseApi(context).playback(ids.toString(),account,level):
                 MusicHttp.fetch(API+"song/enhance/player/url/v1","ids="+Uri.encode(ids.toString())+
-                        "&level=standard&encodeType=aac",null,MusicHttp.MAX_JSON).json();
+                        "&level="+level+"&encodeType=aac",null,MusicHttp.MAX_JSON).json();
         return neteaseUrls(response);
     }
     static Map<Long,String> neteaseUrls(JSONObject response) throws IOException,JSONException {
@@ -250,6 +301,7 @@ final class CloudMusic {
     static Lyrics lyrics(Track track) {
         long id=track.cloudId;
         try {
+            if(track.isBili())return Lyrics.parse(null);
             if(track.platform==MusicPlatform.QQ)return QQMusic.lyrics(track);
             JSONObject data=json("song/lyric?id="+id+"&lv=-1&tv=-1",null);
             JSONObject lrc=data.optJSONObject("lrc"),tr=data.optJSONObject("tlyric");
@@ -263,9 +315,11 @@ final class CloudMusic {
 
     static Bitmap image(String path,int size) {
         boolean qq=!MusicPlatform.QQ.media(path,false).isEmpty();
-        if(!qq && cdn(path).isEmpty())return null;
+        boolean bili=!MusicPlatform.BILIBILI.media(path,false).isEmpty();
+        if(!qq && !bili && cdn(path).isEmpty())return null;
+        if(qq && size>300)path=path.replace("T002R300x300","T002R800x800");
         try {
-            byte[] bytes=MusicHttp.fetch(qq?path:path+(path.contains("?")?"&":"?")+"param="+size+"y"+size,
+            byte[] bytes=MusicHttp.fetch(qq || bili?path:path+(path.contains("?")?"&":"?")+"param="+size+"y"+size,
                     null,null,2*1024*1024).bytes;
             BitmapFactory.Options opt=new BitmapFactory.Options();
             opt.inJustDecodeBounds=true;

@@ -19,6 +19,77 @@ public final class SessionProbe extends Instrumentation {
         if(token!=null)r.cookies.put("MUSIC_U",token);
         return r;
     }
+    private void catalogFixtures()throws Exception{
+        org.json.JSONArray items=new org.json.JSONArray("[{aid:8877665544332,bvid:'BV1234567890',duration:'2:04',title:'a',author:'UP'}]");
+        Track video=Bilibili.videos(items).get(0);
+        check(video.duration==124000 && video.id>QQ.trackId(999999999999L));
+        JSONObject data=new JSONObject("{aid:8877665544332,bvid:'BV1234567890',title:'a',pages:[{cid:101,part:'a',duration:80,page:1},{cid:102,part:'b',duration:44,page:2}]}");
+        java.util.List<Track> parts=Bilibili.parts(video,data);
+        check(parts.size()==2 && parts.get(0).id==video.id && parts.get(1).id!=video.id);
+        check(parts.get(1).mediaMid.equals("102") && parts.get(1).duration==44000);
+        check(BILIBILI.link(parts.get(1).cloudId,video.mid).endsWith("?p=2"));
+        JSONObject dash=new JSONObject("{video:[{id:64,baseUrl:'https://a.bilivideo.com/64'},{id:80,baseUrl:'https://b.bilivideo.com/80'}],audio:[{bandwidth:80,baseUrl:'https://a.bilivideo.com/lo'},{bandwidth:320,baseUrl:'https://a.bilivideo.com/hi'}]}");
+        check(Bilibili.choose(dash,0,64,true).endsWith("/64"));
+        check(Bilibili.choose(dash,0,80,true).endsWith("/80"));
+        check(Bilibili.choose(dash,1,80,false).endsWith("/hi"));
+        check(Bilibili.choose(dash,0,80,false).endsWith("/lo"));
+        check(QQMusic.dailyId(new JSONObject("{data:[{id:1,subtype:77},{subtype:510,tid:123456}]}"),0)==123456);
+        try(MusicLibrary db=new MusicLibrary(getTargetContext())){
+            db.queueSnapshot(parts);
+            check(db.savedCloud().size()==2);
+            db.onlineActivity(parts.get(1),false,44000);
+            db.onlineActivity(parts.get(1),true,0);
+            db.queueSnapshot(java.util.Collections.emptyList());
+            Track saved=db.savedCloud().get(parts.get(1).id);
+            check(db.savedCloud().size()==1 && saved.favorite && saved.playCount==1 && saved.lastPlayed>0);
+            db.register(saved,android.net.Uri.parse("content://test/audio/11"),44000);
+            long id=db.savedCloud().get(saved.id).sourceId;
+            check(id>0 && db.all().get(1).sourceId==saved.id);
+            db.remove(id);
+            check(db.savedCloud().get(saved.id).sourceId==0);
+        }
+    }
+    private void mediaFixtures()throws Exception{
+        android.content.Context c=getTargetContext();
+        java.io.File wav=new java.io.File(c.getCacheDir(),"probe.wav");
+        java.io.File aac=new java.io.File(c.getCacheDir(),"probe.m4a");
+        java.io.File copy=new java.io.File(c.getCacheDir(),"probe-copy.wav");
+        try(java.io.DataOutputStream o=new java.io.DataOutputStream(new java.io.BufferedOutputStream(new java.io.FileOutputStream(wav)))){
+            int n=44100;
+            o.writeBytes("RIFF");o.writeInt(Integer.reverseBytes(36+n*2));o.writeBytes("WAVEfmt ");
+            o.writeInt(Integer.reverseBytes(16));o.writeShort(256);o.writeShort(256);
+            o.writeInt(Integer.reverseBytes(n));o.writeInt(Integer.reverseBytes(n*2));o.writeShort(512);o.writeShort(4096);
+            o.writeBytes("data");o.writeInt(Integer.reverseBytes(n*2));
+            for(int i=0;i<n;i++)o.writeShort(Short.reverseBytes((short)(Math.sin(i/16.0)*8000)));
+        }
+        AudioConverter.convert(c,android.net.Uri.fromFile(wav),aac,false);
+        AudioConverter.convert(c,android.net.Uri.fromFile(aac),copy,true);
+        for(java.io.File f:new java.io.File[]{aac,copy}){
+            android.media.MediaMetadataRetriever meta=new android.media.MediaMetadataRetriever();
+            try{
+                meta.setDataSource(f.getAbsolutePath());
+                long ms=Long.parseLong(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
+                check(ms>880 && ms<1200);
+            }finally{meta.release();}
+        }
+        check(copy.length()>78000);
+        try(MusicLibrary db=new MusicLibrary(c)){
+            Track source=new Track(12,android.net.Uri.fromFile(wav),"Relaxer fixture 18","QA","",1000,false,0,false);
+            int size=db.all().size();
+            MusicFiles.save(c,source,false,db);
+            Track out=db.all().get(size);
+            try{
+                check(out.duration>900 && out.duration<1300 && out.artist.equals("QA"));
+                try(android.content.res.AssetFileDescriptor fd=c.getContentResolver().openAssetFileDescriptor(out.uri,"r")){
+                    check(fd!=null && fd.getLength()>0);
+                }
+            }finally{
+                if("content".equals(out.uri.getScheme()))c.getContentResolver().delete(out.uri,null,null);
+                else if("file".equals(out.uri.getScheme()))new java.io.File(out.uri.getPath()).delete();
+                db.remove(out.id);
+            }
+        }
+    }
     private void neteaseFixtures() throws Exception {
         String base="https://interfacepc.music.163.com/eapi/login/qrcode/";
         check(NeteaseApi.endpoint(base+"unikey") && NeteaseApi.endpoint(base+"client/login"));
@@ -183,6 +254,45 @@ public final class SessionProbe extends Instrumentation {
                         check(db.savedCloud().isEmpty() && db.all().size()==1);
                     }
                     break;
+                case "catalogFixtures":
+                    catalogFixtures();
+                    break;
+                case "mediaFixtures":
+                    mediaFixtures();
+                    break;
+                case "biliVideo":{
+                    report.putString("step","catalog");
+                    java.util.List<Track> videos=Bilibili.songs(0,0,"");
+                    check(!videos.isEmpty());
+                    report.putString("step","parts");
+                    Track first=Bilibili.parts(videos.get(0)).get(0);
+                    report.putString("step","audio");
+                    String audio=Bilibili.stream(getTargetContext(),first,false);
+                    check(audio!=null);
+                    report.putString("step","video");
+                    check(Bilibili.stream(getTargetContext(),first,true)!=null);
+                    break;
+                }
+                case "biliParts":{
+                    java.util.List<Track> videos=Bilibili.songs(0,0,"https://www.bilibili.com/video/BV1qW4y1a7fU/");
+                    java.util.List<Track> parts=Bilibili.parts(videos.get(0));
+                    check(parts.size()>1 && !parts.get(0).mediaMid.equals(parts.get(1).mediaMid));
+                    check(Bilibili.stream(getTargetContext(),parts.get(1),false)!=null);
+                    report.putInt("parts",parts.size());
+                    break;
+                }
+                case "biliSearch":
+                    check(!Bilibili.songs(0,0,"钢琴").isEmpty());
+                    break;
+                case "biliUsers":{
+                    report.putString("step","users");
+                    java.util.List<CatalogItem> users=Bilibili.users("哔哩哔哩");
+                    check(!users.isEmpty());
+                    report.putInt("users",users.size());break;
+                }
+                case "biliUploads":{
+                    check(!Bilibili.uploads(8047632L).isEmpty());break;
+                }
                 case "catalogNet":case "catalogQQ":
                     MusicPlatform source=phase.equals("catalogNet")?NETEASE:QQ;
                     for(int type=1;type<=3;type++){
@@ -210,7 +320,7 @@ public final class SessionProbe extends Instrumentation {
                     for(MusicPlatform p:values()){
                         MusicAccount account=MusicAccount.current(p);
                         check(account!=null && account.platform==p && account.token.equals("fixture-"+p.name()));
-                        check(account.cookies().contains(p==QQ?"qm_keyst=":"MUSIC_U="));
+                        check(account.cookies().contains(p==BILIBILI?"SESSDATA=":p==QQ?"qm_keyst=":"MUSIC_U="));
                         check(!account.cookies().contains(p.other().name()));
                     }
                     MusicAccount.forget(NETEASE);
@@ -220,12 +330,12 @@ public final class SessionProbe extends Instrumentation {
                     check(!MusicAccount.saved(NETEASE) && MusicAccount.current(QQ)!=null);
                     store.edit().putString("NETEASE",store.getString("QQ",null)).commit();
                     check(MusicAccount.current(NETEASE)==null);
-                    MusicAccount.forget(NETEASE);MusicAccount.forget(QQ);
+                    MusicAccount.forget(NETEASE);MusicAccount.forget(QQ);MusicAccount.forget(BILIBILI);
                     break;
                 case "clear":
                     for(MusicPlatform p:values())check(!MusicAccount.saved(p) && MusicAccount.current(p)==null);
                     break;
-                case "NETEASE":case "QQ":
+                case "BILIBILI":case "NETEASE":case "QQ":
                     MusicPlatform p=MusicPlatform.valueOf(phase);
                     check(!MusicAccount.saved(p));
                     ScanLogin login=new ScanLogin(p,getTargetContext());
@@ -251,6 +361,8 @@ public final class SessionProbe extends Instrumentation {
             for(StackTraceElement frame:error.getStackTrace())if(frame.getClassName().equals(getClass().getName())
                     && !frame.getMethodName().equals("check")){report.putInt("line",frame.getLineNumber());break;}
             report.putString("result","FAIL "+phase+" "+error.getClass().getSimpleName());
+            if(error instanceof CloudMusic.StreamError)report.putString("stage",error.getMessage());
+            if(error instanceof MusicHttp.HttpError)report.putInt("http",((MusicHttp.HttpError)error).status);
             if(error instanceof ScanLogin.Failure)report.putString("stage",error.getMessage());
             finish(0,report);
         }

@@ -35,7 +35,7 @@ public final class AppearanceTest {
             check((luminance(BG.resolve(night,source))<.1)==night,"surface brightness");
             for(Tone role:new Tone[]{PRIMARY,ACCENT,GLOW,HORIZON}){
                 int color=role.resolve(night,source);
-                check(((color>>16&255)>(color>>8&255))==(source==MusicPlatform.NETEASE),"platform "+role);
+                check(((color>>16&255)>(color>>8&255))==(source!=MusicPlatform.QQ),"platform "+role);
             }
             for(Tone role:new Tone[]{INK,MUTED})
                 contrast(night,source,role,4.5,BG,BAR,PANEL,SOFT,RAISED,SELECTED,HAZE,GLOW);

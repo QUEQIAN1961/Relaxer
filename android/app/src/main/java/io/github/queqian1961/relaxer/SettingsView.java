@@ -233,6 +233,22 @@ final class SettingsView extends LinearLayout {
             a.buttonBg(item,selected?SELECTED:CLEAR,16);
         }
     }
+    private void quality(LinearLayout parent,String key,String name,String[] labels,int fallback,int icon){
+        int selected=Quality.index(a,key,labels.length,fallback);
+        item(parent,icon,ACCENT,name,labels[selected],()->{
+            LinearLayout panel=a.sheetContent(name);
+            ScrollView area=new ScrollView(a);LinearLayout choices=a.column();area.addView(choices);
+            for(int i=0;i<labels.length;i++){
+                int n=i;
+                a.option(choices,icon,labels[i]+(n==Quality.index(a,key,labels.length,fallback)?"  ✓":""),()->{
+                    prefs.edit().putInt(key,n).apply();
+                    if(a.player()!=null)a.player().qualityChanged();
+                    int y=offset();show(ROOT,0);restoreScroll(ROOT,y);
+                });
+            }
+            a.add(panel,area,FILL,Math.min(Math.max(72,a.availableDp()-120),54*labels.length),0);a.presentSheet();
+        });
+    }
     private void overview(){
         LinearLayout hero=a.row();
         GradientDrawable bg=a.palette.gradient(GradientDrawable.Orientation.TL_BR,HERO,SELECTED,HERO_END);
@@ -251,6 +267,9 @@ final class SettingsView extends LinearLayout {
         LinearLayout sound=panel();
         eqSummary=item(sound,R.drawable.equalizer,ACCENT,"均衡器","",()->open(EQ));
         bankSummary=item(sound,R.drawable.piano,ACCENT,"MIDI 音色","",()->open(MIDI));
+        quality(sound,"audioQuality","歌曲音质",Quality.AUDIO,0,R.drawable.wave);
+        quality(sound,"videoQuality","视频画质",Quality.VIDEO,4,R.drawable.play);
+        note(sound,"从下一次加载起生效。按平台和账号可用的最高档位播放，超出权限时自动降档。");
         heading("播放与界面");
         LinearLayout app=panel();
         toggle(app,R.drawable.history,ACCENT,"记住播放进度","remember",true,()->{
@@ -261,7 +280,7 @@ final class SettingsView extends LinearLayout {
         toggle(app,R.drawable.lyrics,ACCENT,"歌词常亮","awake",false,a::keepLyricsAwake);
         heading("缓存");
         cacheSummary=item(panel(),R.drawable.reset,ACCENT,"封面缓存","",()->{
-            a.confirm("清除封面缓存？","仅清除可重新加载的封面缩略图，不会删除音乐、歌单、下载或登录状态。",
+            a.confirm("清除封面缓存？","仅清除内存和磁盘中的封面图片，不会删除音乐、歌单、下载或登录状态。",
                     "清除缓存",()->{
                         a.clearCoverCache();
                         tick();
@@ -394,7 +413,7 @@ final class SettingsView extends LinearLayout {
         try{version=a.getPackageManager().getPackageInfo(a.getPackageName(),0).versionName;}
         catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
         heading(version==null || version.isEmpty()?"Relaxer":"Relaxer  ·  "+version);
-        note(content,"本地歌曲和自建歌单保存在设备上。首页可用当前平台补充推荐，可在设置中关闭。在线搜索词在提交或切换搜索平台时发送。扫码登录信息经加密后仅保存在本机。在线播放队列只保存在当前会话中。");
+        note(content,"本地歌曲和自建歌单保存在设备上。首页可用当前平台补充推荐，可在设置中关闭。在线搜索词在提交或切换搜索平台时发送。扫码登录信息经加密后仅保存在本机。最近播放、手动加入队列的歌曲和下载文件保存在本机。");
         heading("音频组件");
         note(content,"FluidSynth 2.6.3 · GeneralUser GS 2.0.3\nAndroid DynamicsProcessing / Equalizer");
         heading("开源许可与署名");

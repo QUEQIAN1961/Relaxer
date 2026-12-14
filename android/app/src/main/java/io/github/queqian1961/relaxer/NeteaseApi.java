@@ -24,6 +24,8 @@ final class NeteaseApi {
     private static final String HOST="https://interfacepc.music.163.com";
     private static final String QR="/api/login/qrcode/";
     private static final String START=QR+"unikey", CHECK=QR+"client/login";
+    private static final String DOWNLOAD="/api/song/enhance/download/url/v1";
+    private static final String DAILY="/api/v3/discovery/recommend/songs";
     private static final String PLAYER="/api/song/enhance/player/url/v1";
     private static final String VERSION="3.1.29.205117";
     static final String AGENT="Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/"+VERSION;
@@ -50,7 +52,7 @@ final class NeteaseApi {
         return url.equals(endpointUrl(START)) || url.equals(endpointUrl(CHECK));
     }
     static boolean endpoint(String url){
-        return loginEndpoint(url) || url.equals(endpointUrl(PLAYER));
+        return loginEndpoint(url) || url.equals(endpointUrl(PLAYER)) || url.equals(endpointUrl(DAILY)) || url.equals(endpointUrl(DOWNLOAD));
     }
 
     private static String hex(byte[] bytes){
@@ -78,8 +80,17 @@ final class NeteaseApi {
         return post(key==null?START:CHECK,body,null);
     }
     JSONObject playback(String ids,MusicAccount account) throws IOException,JSONException {
+        return playback(ids,account,"standard");
+    }
+    JSONObject download(long id,MusicAccount account,String level)throws IOException,JSONException{
+        return post(DOWNLOAD,new JSONObject().put("id",Long.toString(id)).put("level",level).put("immerseType","c51"),account).json();
+    }
+    JSONObject daily(MusicAccount account)throws IOException,JSONException{
+        return post(DAILY,new JSONObject(),account).json();
+    }
+    JSONObject playback(String ids,MusicAccount account,String level)throws IOException,JSONException{
         if(account==null || account.platform!=MusicPlatform.NETEASE)throw new IOException("Missing NetEase session");
-        JSONObject data=new JSONObject().put("ids",ids).put("level","standard").put("encodeType","mp3");
+        JSONObject data=new JSONObject().put("ids",ids).put("level",level).put("encodeType","mp3");
         return post(PLAYER,data,account).json();
     }
     private MusicHttp.Reply post(String path,JSONObject body,MusicAccount account) throws IOException,JSONException {

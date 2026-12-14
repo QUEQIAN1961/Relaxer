@@ -24,6 +24,7 @@ public final class PlaybackProbe extends Instrumentation {
             String phase = arguments == null ? "" : arguments.getString("phase", "");
             if ("mixWrite".equals(phase)) mixWrite();
             else if ("mixRestore".equals(phase)) mixRestore();
+            else if ("localPriority".equals(phase)) localPriority();
             else if ("mixCleanup".equals(phase)) mixCleanup();
             else if ("onlineWrite".equals(phase)) onlineWrite();
             else if ("onlineRestore".equals(phase)) onlineRestore();
@@ -459,6 +460,35 @@ public final class PlaybackProbe extends Instrumentation {
         backup.delete();
         new File(context.getCacheDir(),MIX_BACKUP+".state").delete();
         new File(context.getCacheDir(),MIX_BACKUP+".online").delete();
+    }
+    private void localPriority()throws Exception{
+        bindAndLaunch();
+        Class<?> track=loader.loadClass(context.getPackageName()+".Track");
+        Object cloud=savedFixture(track,MIX_SONG);
+        long id=(Long)field(cloud,"id");
+        android.database.sqlite.SQLiteDatabase db=qaDb();
+        db.execSQL("UPDATE cloud_tracks SET local_id=? WHERE id=?",new Object[]{MIX_FIRST,id});
+        CountDownLatch updated=new CountDownLatch(1);
+        ui(()->{method(service.getClass(),"refresh",Runnable.class).invoke(service,(Runnable)updated::countDown);return null;});
+        require(updated.await(6,TimeUnit.SECONDS),"fixture library linked");
+        ui(()->{
+            Object match=method(service.getClass(),"match",track).invoke(service,cloud);
+            require(match!=null && ((Long)field(match,"id"))==MIX_FIRST,"exact provider ID match");
+            method(service.getClass(),"playCatalog",List.class,track,boolean.class).invoke(service,Collections.singletonList(cloud),cloud,false);
+            return null;
+        });
+        await(()->currentId()==id && (Boolean)field(service,"playing"),"actually playing linked local data with online metadata");
+        await(()->{
+            Object saved=((Map<?,?>)field(service,"savedCloud")).get(id);
+            return saved!=null && (long)field(saved,"lastPlayed")>0 && (int)field(saved,"playCount")>0;
+        },"online recent activity committed");
+        ui(()->{
+            List<Object> batch=new ArrayList<>();
+            for(long key:new long[]{MIX_LAST,MIX_FIRST,MIX_LAST})batch.add(((Map<?,?>)field(service,"tracks")).get(key));
+            method(service.getClass(),"enqueueSongs",List.class,boolean.class).invoke(service,batch,true);
+            require(Arrays.asList(id,MIX_LAST,MIX_FIRST).equals(method(service.getClass(),"queueItems").invoke(service)),"batch queue order and duplicate removal");
+            return null;
+        });
     }
     private android.database.sqlite.SQLiteDatabase qaDb() throws Exception {
         Object db=field(service,"db");

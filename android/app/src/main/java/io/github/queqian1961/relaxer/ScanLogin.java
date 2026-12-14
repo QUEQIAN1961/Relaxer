@@ -32,10 +32,18 @@ final class ScanLogin {
         net=p==MusicPlatform.NETEASE?new NeteaseApi(context):null;
     }
     Bitmap start() throws IOException,JSONException {
-        if(platform==MusicPlatform.NETEASE){
-            key=net.start();
+        if(platform!=MusicPlatform.QQ){
+            String link;
+            if(platform==MusicPlatform.BILIBILI){
+                JSONObject data=fetch(Bilibili.QR+"generate",null,null,MAX_JSON).json().getJSONObject("data");
+                key=data.getString("qrcode_key");link=data.getString("url");
+                if(!link.startsWith("https://passport.bilibili.com/") &&
+                        !link.startsWith("https://account.bilibili.com/h5/account-h5/auth/scan-web?"))throw new IOException();
+            }else{
+                key=net.start();link=NET+"/login?codekey="+key;
+            }
             System.loadLibrary("relaxerqr");
-            int[] pixels=encode(NET+"/login?codekey="+key);
+            int[] pixels=encode(link);
             if(pixels==null)throw new IOException();
             int n=(int)Math.sqrt(pixels.length);
             Bitmap qr=Bitmap.createBitmap(pixels,n,n,Bitmap.Config.ARGB_8888);
@@ -63,6 +71,18 @@ final class ScanLogin {
         }
     }
     State poll() throws IOException,JSONException {
+        if(platform==MusicPlatform.BILIBILI){
+            Reply reply=fetch(Bilibili.QR+"poll?qrcode_key="+Uri.encode(key),null,null,MAX_JSON);
+            switch(reply.json().getJSONObject("data").getInt("code")){
+                case 86101:return State.WAIT;
+                case 86090:return State.SCANNED;
+                case 86038:return State.EXPIRED;
+                case 0:
+                    account=new MusicAccount(platform,reply.cookies.get("SESSDATA"),"0","",0);
+                    return State.APPROVED;
+                default:throw new Failure("哔哩哔哩扫码未完成，请刷新重试");
+            }
+        }
         if(platform==MusicPlatform.NETEASE)return neteaseState(net.poll(key));
         Reply reply=fetch(QR+"ptqrlogin?u1="+Uri.encode("https://graph.qq.com/oauth2.0/login_jump")
                 +"&ptqrtoken="+QQMusic.hash(key,0)+"&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-"
@@ -91,7 +111,7 @@ final class ScanLogin {
     }
     // A missed poll does not invalidate a live QQ challenge. Never poll again after approval.
     State waitForStatus(long expires,Runnable reconnecting) throws Failure,InterruptedException {
-        if(platform==MusicPlatform.NETEASE)return withRetry(this::poll,"无法查询扫码状态，请检查网络后刷新");
+        if(platform!=MusicPlatform.QQ)return withRetry(this::poll,"无法查询扫码状态，请检查网络后刷新");
         return waitForQQ(this::poll,expires,reconnecting);
     }
     State waitForQQ(Step<State> query,long expires,Runnable reconnecting) throws Failure,InterruptedException {

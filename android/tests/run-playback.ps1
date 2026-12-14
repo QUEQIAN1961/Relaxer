@@ -55,6 +55,7 @@ try {
         try {
             $phases=@('mixWrite','mixRestore')
             if($OnlineResume){$phases+=@('onlineWrite','onlineRestore')}
+            $phases+='localPriority'
             foreach($phase in $phases){
                 OnTest shell am force-stop io.github.queqian1961.relaxer
                 $report = OnTest shell am instrument -w -e phase $phase "$probe/$probe.PlaybackProbe"

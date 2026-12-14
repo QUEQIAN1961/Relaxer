@@ -29,7 +29,7 @@ public final class DailyPlatformTest {
             try{Playlist.clean(bad);check(false);}catch(IllegalArgumentException expected){check(true);}
         }
         check(read("")==NETEASE && read("QQ")==QQ && read("NETEASE")==NETEASE);
-        check(QQ.other()==NETEASE && NETEASE.other()==QQ);
+        check(QQ.other()==BILIBILI && BILIBILI.other()==NETEASE && NETEASE.other()==QQ);
         check(QQ.trackId(5)!=NETEASE.trackId(5));
         check(QQ.link(5,"abc").endsWith("/abc") && NETEASE.link(5,"").endsWith("id=5"));
         check(QQ.media("http://aqqmusic.tc.qq.com/a",true).equals("https://aqqmusic.tc.qq.com/a"));

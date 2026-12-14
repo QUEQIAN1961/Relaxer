@@ -1,0 +1,130 @@
+package io.github.queqian1961.relaxer;
+
+import android.content.*;
+import android.media.MediaMetadataRetriever;
+import android.net.Uri;
+import android.os.*;
+import android.provider.MediaStore;
+import java.io.*;
+import java.net.URL;
+import java.util.*;
+import javax.net.ssl.HttpsURLConnection;
+import org.json.*;
+
+/** Publish a complete, validated file. Keep partial transfers out of both music libraries. */
+final class MusicFiles {
+    private static final long LIMIT=1024L*1024*1024;
+    private static String address(Context c,Track t)throws IOException,JSONException{
+        if(t.platform==MusicPlatform.NETEASE){
+            MusicAccount user=MusicAccount.current(t.platform);
+            if(user==null)throw new CloudMusic.StreamError("请先登录网易云音乐再下载");
+            NeteaseApi api=new NeteaseApi(c);
+            for(int n=Quality.audio(c);n>=0;n--){
+                JSONObject root=api.download(t.cloudId,user,Quality.LEVEL[n]);
+                JSONObject data=root.optJSONObject("data");
+                if(root.optInt("code")!=200 || data==null || data.optInt("code",200)!=200 || !data.isNull("freeTrialInfo"))continue;
+                String location=t.platform.media(data.optString("url"),true);
+                if(!location.isEmpty())return location;
+            }
+            return null;
+        }
+        return CloudMusic.streams(c,Collections.singletonList(t)).get(t.cloudId);
+    }
+    private static long copy(InputStream input,OutputStream output,long limit)throws IOException{
+        byte[] data=new byte[65536];int n;long total=0;
+        while((n=input.read(data))!=-1){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+            if((total+=n)>limit)throw new IOException();
+            output.write(data,0,n);
+        }
+        return total;
+    }
+    private static void transfer(Context c,Track t,File file)throws Exception{
+        String url=address(c,t);
+        if(url==null || t.platform.media(url,true).isEmpty())throw new CloudMusic.StreamError("平台未提供可下载的完整音源");
+        HttpsURLConnection conn=(HttpsURLConnection)new URL(url).openConnection();
+        try{
+            conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(10000);conn.setReadTimeout(20000);
+            Map<String,String> headers=t.isBili()?Bilibili.headers():CloudMusic.audioHeaders();
+            if(t.platform==MusicPlatform.QQ)headers.put("Referer",MusicHttp.QQ+"/");
+            for(Map.Entry<String,String> h:headers.entrySet())conn.setRequestProperty(h.getKey(),h.getValue());
+            if(conn.getResponseCode()!=200)throw new IOException();
+            long length=conn.getContentLengthLong();
+            if(length>LIMIT || length>file.getParentFile().getUsableSpace()/2)throw new IOException();
+            try(InputStream input=conn.getInputStream();FileOutputStream out=new FileOutputStream(file)){
+                long actual=copy(input,out,LIMIT);
+                if(actual<=0 || length>0 && length!=actual)throw new EOFException();
+            }
+        }finally{conn.disconnect();}
+    }
+    private static final class Info {
+        final long ms;
+        final String ext;
+        Info(File file)throws IOException{
+            MediaMetadataRetriever meta=new MediaMetadataRetriever();
+            try{
+                meta.setDataSource(file.getAbsolutePath());
+                if(!"yes".equals(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)))throw new IOException();
+                ms=Long.parseLong(meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+                if(ms<=0)throw new IOException();
+                String mime=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE);
+                ext="audio/mpeg".equals(mime)?"mp3":"audio/flac".equals(mime)?"flac":
+                        "audio/mp4".equals(mime)?"m4a":"audio/x-wav".equals(mime) || "audio/wav".equals(mime)?"wav":"";
+            }finally{meta.release();}
+        }
+    }
+    static void save(Context c,Track item,boolean wav,MusicLibrary db)throws Exception{
+        File temp=File.createTempFile("audio-",".part",c.getCacheDir());
+        File converted=null;
+        try{
+            boolean download=item.cloudId>0;
+            if(item.isBili() && item.mediaMid.isEmpty())item=Bilibili.parts(item).get(0);
+            if(download)transfer(c,item,temp);
+            Info info=download?new Info(temp):null;
+            if(!download || info.ext.isEmpty()){
+                converted=File.createTempFile("export-",wav?".wav":".m4a",c.getCacheDir());
+                AudioConverter.convert(c,download?Uri.fromFile(temp):item.uri,converted,wav);
+                info=new Info(converted);
+            }
+            if(info.ext.isEmpty() || item.duration>0 && Math.abs(item.duration-info.ms)>Math.max(4000,item.duration/20))
+                throw new CloudMusic.StreamError("音频时长或格式不符，未导入本地音乐");
+            File source=converted==null?temp:converted;
+            String name=(item.artist+" - "+item.title).replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_").trim();
+            if(name.length()>60)name=name.substring(0,60);
+            name+="."+info.ext;
+            String mime=info.ext.equals("mp3")?"audio/mpeg":info.ext.equals("m4a")?"audio/mp4":"audio/"+info.ext;
+            ContentResolver resolver=c.getContentResolver();
+            Uri uri;
+            if(Build.VERSION.SDK_INT>=29){
+                ContentValues values=new ContentValues();
+                values.put(MediaStore.Audio.Media.DISPLAY_NAME,name);
+                values.put(MediaStore.Audio.Media.MIME_TYPE,mime);
+                values.put(MediaStore.Audio.Media.RELATIVE_PATH,Environment.DIRECTORY_MUSIC+"/Relaxer");
+                values.put(MediaStore.Audio.Media.IS_PENDING,1);
+                uri=resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,values);
+                if(uri==null)throw new IOException();
+            }else{
+                File dir=c.getExternalFilesDir(Environment.DIRECTORY_MUSIC);
+                if(dir==null)throw new IOException();
+                uri=Uri.fromFile(File.createTempFile("Relaxer-","-"+name,dir));
+            }
+            boolean saved=false;
+            try{
+                try(InputStream in=new FileInputStream(source);OutputStream out=resolver.openOutputStream(uri)){
+                    if(out==null || copy(in,out,source.length())!=source.length())throw new IOException();
+                }
+                if(Build.VERSION.SDK_INT>=29){
+                    ContentValues complete=new ContentValues();complete.put(MediaStore.Audio.Media.IS_PENDING,0);
+                    if(resolver.update(uri,complete,null,null)!=1)throw new IOException();
+                }
+                db.register(item,uri,info.ms);saved=true;
+            }finally{
+                if(!saved){
+                    if(Build.VERSION.SDK_INT>=29)resolver.delete(uri,null,null);
+                    else new File(uri.getPath()).delete();
+                }
+            }
+        }finally{temp.delete();if(converted!=null)converted.delete();}
+    }
+}

@@ -141,6 +141,7 @@ public final class PlayerService extends Service {
             Track item = new Track(platform, song, info.getString("title"), info.optString("artist"),
                     info.optString("album"), Math.max(0,info.optLong("duration")), "",
                     info.optString("mid"), info.optString("media"), info.optInt("kind"));
+            item=savedCloud.getOrDefault(item.id,item);
             online.put(item.id, item);
             queue.setMode(info.optInt("mode", PlayQueue.LIST_LOOP));
             queue.set(Collections.singletonList(item.id), item.id);
@@ -186,11 +187,13 @@ public final class PlayerService extends Service {
                 prefs.edit().remove("online_resume").apply();
         } catch (JSONException invalid) {prefs.edit().remove("online_resume").apply();}
         Track track=current();
+        streams.clear();
         if(track==null || track.platform!=platform)return;
         confirmedOnlineId = 0;
         stopPlayback();releasePlayer();
         online.clear();streams.clear();
         restoreLocal(savedIds("queue"));
+        persistQueued();
         recovery.begin(false);
         save(true);
         readDetails();publish();
@@ -203,12 +206,38 @@ public final class PlayerService extends Service {
         releasePlayer();
         online.clear();streams.clear();
         restoreLocal(ids);
+        persistQueued();
         recovery.begin(false);
         save(true);
         direction=-1;
         readDetails();
         resume();
     }
+    private final Set<Long> saving=new HashSet<>();
+    private final ExecutorService transfers=Executors.newSingleThreadExecutor();
+    void download(Track track){saveMusic(track,false);}
+    void convert(Track track,boolean wav){saveMusic(track,wav);}
+    private void saveMusic(Track track,boolean wav){
+        if(!saving.add(track.id)){message("该歌曲已在处理中");return;}
+        boolean online=track.cloudId>0;
+        message(online?"正在下载到本地音乐…":"正在转换，原文件会保留…");
+        transfers.submit(()->{
+            String failure=null;
+            try(MusicLibrary writer=new MusicLibrary(this)){
+                MusicFiles.save(this,track,wav,writer);
+            }catch(CloudMusic.StreamError error){failure=error.getMessage();}
+            catch(Exception error){failure=online?"下载未完成，请检查歌曲权限、网络和存储空间":"转换未完成，请检查音频格式和可用空间";}
+            String result=failure;
+            main.post(()->{
+                saving.remove(track.id);
+                if(destroyed)return;
+                if(result!=null)message(result);
+                else refresh(()->message(online?"下载完成，已加入本地音乐":"转换完成，已加入本地音乐"));
+            });
+        });
+    }
+    boolean running(){return playing;}
+    void qualityChanged(){streams.clear();resolvedAt=0;}
     void updateRemember(){
         if(!sound().getBoolean("remember",true))prefs.edit().remove("position").remove("mix_position").remove("online_resume").apply();
         else save(false);
@@ -249,6 +278,35 @@ public final class PlayerService extends Service {
     }
     boolean ready() { return ready; }
     Collection<Track> library() { return Collections.unmodifiableCollection(tracks.values()); }
+    private boolean counted;
+    private final Map<String,List<Track>> byCredit=new HashMap<>();
+    private static String creditKey(Track t){
+        return (t.title.trim()+"\n"+t.artist.trim()).toLowerCase(Locale.ROOT);
+    }
+    Track match(Track song){
+        if(song.cloudId==0)return song;
+        Track known=savedCloud.get(song.id);
+        if(known!=null && tracks.containsKey(known.sourceId))return tracks.get(known.sourceId);
+        if(song.isBili() || song.duration<=0 || song.artist.isEmpty() || song.artist.equals("未知歌手"))return null;
+        List<Track> candidates=byCredit.get(creditKey(song));
+        Track found=null;
+        if(candidates!=null)for(Track t:candidates){
+            if(t.duration<=0 || Math.abs(t.duration-song.duration)>2000 || t.midi)continue;
+            if(!song.album.isEmpty() && !t.album.isEmpty() && !song.album.equalsIgnoreCase(t.album))continue;
+            if(found!=null)return null;
+            found=t;
+        }
+        return found;
+    }
+    Track origin(Track t){return t.cloudId==0 && t.sourceId>0?savedCloud.get(t.sourceId):t;}
+    Collection<Track> history(){
+        List<Track> result=new ArrayList<>();
+        for(Track t:tracks.values())if(t.lastPlayed>0)result.add(t);
+        for(Track t:savedCloud.values())if(t.lastPlayed>0)result.add(t);
+        result.sort((x,y)->Long.compare(y.lastPlayed,x.lastPlayed));
+        return result;
+    }
+    boolean liked(Track t){Track item=local(t.id);return item!=null && item.favorite;}
     private Map<Long,Track> savedCloud=Collections.emptyMap();
     Track local(long id){return tracks.containsKey(id)?tracks.get(id):savedCloud.get(id);}
     void appendSongs(long playlist,String name,List<Track> additions){
@@ -260,6 +318,7 @@ public final class PlayerService extends Service {
         if(id==Playlist.FAVORITES){
             List<Long> ids=new ArrayList<>();
             for(Track t:tracks.values())if(t.favorite)ids.add(t.id);
+            for(Track t:savedCloud.values())if(t.favorite)ids.add(t.id);
             return new Playlist(id,Playlist.LIKED,ids);
         }
         for(Playlist list:lists)if(list.id==id)return list;
@@ -315,6 +374,7 @@ public final class PlayerService extends Service {
     }
     private void refresh(Runnable callback) {
         background(() -> {
+            CoverStore.trim(this);
             List<Track> snapshot = db.all();
             List<Playlist> savedLists=db.playlists();
             Map<Long,Track> cloud=db.savedCloud();
@@ -322,7 +382,11 @@ public final class PlayerService extends Service {
                 if (destroyed) return;
                 savedCloud=cloud;
                 tracks.clear();
-                for (Track t : snapshot) tracks.put(t.id, t);
+                byCredit.clear();
+                for (Track t : snapshot){
+                    tracks.put(t.id,t);
+                    byCredit.computeIfAbsent(creditKey(t),key->new ArrayList<>()).add(t);
+                }
                 lists=savedLists;
                 libraryVersion++;
                 if (callback != null) callback.run();
@@ -340,15 +404,27 @@ public final class PlayerService extends Service {
         });
     }
     void setFavorite(Track track) {
-        if (track.cloudId != 0) return;
+        if(track.cloudId!=0){recordCloud(track,true,0);return;}
         background(() -> {
             db.toggleFavorite(track.id);
             main.post(()->{
                 Track t=tracks.get(track.id);
                 if(destroyed || t==null)return;
-                tracks.put(t.id,new Track(t.id,t.uri,t.title,t.artist,t.album,t.duration,!t.favorite,t.lastPlayed,t.midi));
+                Track updated=new Track(t.id,t.uri,t.title,t.artist,t.album,t.duration,!t.favorite,t.lastPlayed,t.midi);
+                updated.sourceId=t.sourceId;updated.playCount=t.playCount;
+                tracks.put(t.id,updated);
                 libraryVersion++;
                 changed();
+            });
+        });
+    }
+    private void recordCloud(Track t,boolean favorite,int length){
+        background(()->{
+            db.onlineActivity(t,favorite,length);
+            Map<Long,Track> cloud=db.savedCloud();
+            main.post(()->{
+                if(destroyed)return;
+                savedCloud=cloud;libraryVersion++;changed();
             });
         });
     }
@@ -358,7 +434,11 @@ public final class PlayerService extends Service {
             List<Playlist> savedLists=db.playlists();
             main.post(() -> {
                 if (destroyed) return;
-                tracks.remove(id);
+                Track removed=tracks.remove(id);
+                if(removed!=null){
+                    List<Track> matches=byCredit.get(creditKey(removed));
+                    if(matches!=null)matches.removeIf(item->item.id==id);
+                }
                 lists=savedLists;
                 libraryVersion++;
                 if (queue.items().contains(id)) {
@@ -403,42 +483,82 @@ public final class PlayerService extends Service {
             }
         });
     }
+    private int artRevision;
+    private boolean coverReady;
+    boolean coverReady(){return coverReady;}
     private void readDetails() {
         if(artRequest!=null)artRequest.cancel(true);
         if(lyricsRequest!=null)lyricsRequest.cancel(true);
         Track t = current();
         lyrics = Lyrics.parse(new byte[0]);
-        cover = null;
-        if (t == null) return;
-        if (t.cloudId != 0) {
-            artRequest=details.submit(() -> {
-                Bitmap image = CloudMusic.image(t.artworkUrl, 640);
-                main.post(() -> {
-                    if (!destroyed && current() == t) { cover = image; publish(); }
-                });
+        counted=false;
+        int revision=++artRevision;
+        coverReady=false;
+        if(t==null){cover=null;return;}
+        Track original=origin(t);
+        Track art=original==null?t:original;
+        cover=CoverStore.peek(art);
+        List<Long> ahead=queue.upcoming(2);
+        if(queue.mode()!=PlayQueue.SHUFFLE && queue.items().size()>1){
+            int index=queue.items().indexOf(t.id);
+            if(index>0 || queue.mode()!=PlayQueue.SEQUENTIAL)
+                ahead.add(queue.items().get(index<=0?queue.items().size()-1:index-1));
+        }
+        List<Track> nearby=new ArrayList<>();
+        for(long id:ahead){
+            Track next=lookup(id);
+            if(next!=null && next.id!=t.id && origin(next)!=null)nearby.add(origin(next));
+        }
+        boolean preview=cover==null;
+        artRequest=details.submit(()->{
+            Bitmap low=preview?CoverStore.load(this,art,256):null;
+            if(low!=null)main.post(()->{
+                if(!destroyed && revision==artRevision){cover=low;publish();}
             });
-            lyricsRequest=details.submit(() -> {
-                Lyrics parsed = CloudMusic.lyrics(t);
-                main.post(() -> {
-                    if (!destroyed && current() == t) { lyrics = parsed; changed(); }
-                });
+            Bitmap high=CoverStore.load(this,art,768);
+            main.post(()->{
+                if(destroyed || revision!=artRevision)return;
+                if(high!=null)cover=high;
+                coverReady=true;publish();
             });
-            return;
+            for(Track n:nearby)if(!Thread.currentThread().isInterrupted())CoverStore.load(this,n,256);
+        });
+        if(t.cloudId!=0 || original!=null && original.cloudId!=0){
+            lyricsRequest=details.submit(()->{
+                Lyrics parsed=CloudMusic.lyrics(art);
+                main.post(()->{if(!destroyed && revision==artRevision && lyrics.lines.isEmpty()){lyrics=parsed;changed();}});
+            });
+            if(t.cloudId!=0)return;
         }
         background(() -> {
             Lyrics parsed = Lyrics.parse(db.lyrics(t.id));
-            Bitmap image = t.midi ? null : MusicLibrary.cover(this, t.uri, 768);
+
             main.post(() -> {
                 if (destroyed || queue.current() != t.id) return;
-                cover = image;
-                lyrics = parsed;
+                if(!parsed.lines.isEmpty())lyrics=parsed;
                 publish();
             });
         });
     }
 
+    void playCatalog(List<Track> songs,Track selected,boolean all){
+        if(!ready || songs.isEmpty())return;
+        save(true);online.clear();streams.clear();
+        List<Long> ids=new ArrayList<>();
+        for(Track t:songs){
+            if(t.cloudId>0)online.put(t.id,t);
+            ids.add(t.id);
+        }
+        if(all && (queue.mode()==PlayQueue.SHUFFLE || queue.mode()==PlayQueue.SINGLE_LOOP))queue.setMode(PlayQueue.LIST_LOOP);
+        boolean sequence=selected.isBili() && songs.size()>1 && !selected.album.isEmpty();
+        durableMix=online.size()!=ids.size() || sequence;
+        transientQueue=!durableMix;confirmedOnlineId=0;
+        queue.set(ids,selected.id);
+        if(durableMix)persistQueued();
+        loadCurrent();
+    }
     void playOnline(List<Track> songs, Map<Long,String> urls, Track selected,List<Track> requested) {
-        if (!ready || !urls.containsKey(selected.cloudId) || !songs.contains(selected)) return;
+        if (!ready || (!urls.containsKey(selected.cloudId) && match(selected)==null) || !songs.contains(selected)) return;
         save(true);
         online.clear();
         streams.clear();
@@ -448,7 +568,7 @@ public final class PlayerService extends Service {
         List<Long> ids = new ArrayList<>();
         for (Track t : songs) {
             String url = urls.get(t.cloudId);
-            if (url == null && requested.contains(t)) continue;
+            if (url == null && requested.contains(t) && match(t)==null) continue;
             online.put(t.id, t);
             if(url!=null)streams.put(t.id, url);
             ids.add(t.id);
@@ -472,6 +592,7 @@ public final class PlayerService extends Service {
         durableMix = !online.isEmpty();
         transientQueue = false;
         queue.set(valid, id);
+        persistQueued();
         loadCurrent();
     }
     void playAll(List<Long> ids) {
@@ -489,26 +610,45 @@ public final class PlayerService extends Service {
         queue.setMode(PlayQueue.SHUFFLE);
         play(ids, ids.get(start));
     }
+    void enqueueSongs(List<Track> songs,boolean next){
+        if(!ready || songs.isEmpty())return;
+        boolean empty=current()==null;
+        List<Long> ids=new ArrayList<>();
+        for(Track t:songs)if(t.id!=queue.current() && (t.cloudId>0 || tracks.containsKey(t.id)))ids.add(t.id);
+        if(ids.isEmpty()){message("当前正在播放这首歌");return;}
+        save(true);
+        if(!queue.enqueue(ids,next))return;
+        for(Track t:songs)if(t.cloudId>0)online.putIfAbsent(t.id,t);
+        transientQueue=false;durableMix=!online.isEmpty();
+        persistQueued();
+        if(empty)readDetails();
+        save(true);changed();
+        message((next?"已安排下一首播放":"已加入队尾")+" · "+ids.size()+" 首");
+    }
+    private void persistQueued(){
+        List<Track> snapshot=new ArrayList<>();
+        if(durableMix)for(long key:queue.items())if(online.containsKey(key))snapshot.add(online.get(key));
+        background(()->db.queueSnapshot(snapshot));
+    }
     void enqueue(long id, boolean next) {
-        if(!online.containsKey(id) && savedCloud.containsKey(id)){
-            save(true);
-            online.put(id,savedCloud.get(id));
-            if (!transientQueue) durableMix = true;
-        }
-        if (lookup(id)==null) return;
-        boolean empty = current() == null;
-        if (queue.enqueue(Collections.singletonList(id), next)) {
-            if (empty) readDetails();
-            save(true);
-            changed();
-            message(next ? "已设为下一首" : "已加入队尾");
-        } else message("当前正在播放这首歌");
+        Track song=lookup(id);
+        if(song==null)song=savedCloud.get(id);
+        if(song!=null)enqueueSongs(Collections.singletonList(song),next);
     }
     void cycleMode() {
         queue.setMode((queue.mode() + 1) % MODES.length);
         save(false);
         changed();
         message(MODES[queue.mode()]);
+    }
+    List<Track> catalogQueue(Track t){
+        if(current()==null || !t.isBili() || current().id!=t.id)return Collections.emptyList();
+        List<Track> result=new ArrayList<>();
+        for(long id:queue.items()){
+            Track entry=lookup(id);
+            if(entry!=null)result.add(entry);
+        }
+        return result;
     }
     List<Long> queueItems() { return queue.items(); }
     List<Track> upcoming() {
@@ -518,6 +658,11 @@ public final class PlayerService extends Service {
     }
     void removeUpcoming(Collection<Long> ids) {
         if (queue.removeUpcoming(ids)==0) return;
+        for(long id:ids)if(!queue.items().contains(id)){online.remove(id);streams.remove(id);}
+        if(durableMix){
+            persistQueued();
+            if(online.isEmpty())durableMix=false;
+        }
         save(true);
         changed();
     }
@@ -620,10 +765,26 @@ public final class PlayerService extends Service {
             return true;
         });
         if (t.cloudId != 0) {
+            Track localFile=fresh?null:match(t);
             String cached=!fresh && SystemClock.elapsedRealtime()-resolvedAt<300_000?streams.get(t.id):null;
             armStreamDeadline(p, () -> onlineFailed("获取音源超时，请检查网络后重试"), 18000);
             streamRequest=playbackNet.submit(()->{
                 try {
+                    if(localFile!=null){
+                        try{
+                            android.content.res.AssetFileDescriptor fd=getContentResolver().openAssetFileDescriptor(localFile.uri,"r");
+                            if(fd!=null){
+                                main.post(()->{
+                                    try{
+                                        if(player!=p || destroyed)return;
+                                        p.setDataSource(fd);p.prepareAsync();
+                                    }catch(IOException | RuntimeException error){recoverStream(t,"本地文件不可用");}
+                                    finally{try{fd.close();}catch(IOException ignored){}}
+                                });
+                                return;
+                            }
+                        }catch(IOException | RuntimeException missing){ /* Resolve its online source below. */ }
+                    }
                     String url=CloudMusic.playableUrl(this,t,cached);
                     main.post(()->stream(p,t,url));
                 } catch (CloudMusic.StreamError error) {
@@ -721,8 +882,9 @@ public final class PlayerService extends Service {
         if (url == null) { onlineFailed("平台未提供可播放音源，请检查登录状态或歌曲权限"); return; }
         armStreamDeadline(target, () -> recoverStream(track, "连接音源超时，请检查网络后重试"), 12000);
         try {
-            if (track.platform == MusicPlatform.NETEASE)
-                target.setDataSource(this, Uri.parse(url), CloudMusic.audioHeaders());
+            if(track.isBili())target.setDataSource(this,Uri.parse(url),Bilibili.headers());
+            else if (track.platform == MusicPlatform.NETEASE)
+                target.setDataSource(this,Uri.parse(url),CloudMusic.audioHeaders());
             else target.setDataSource(url);
             target.prepareAsync();
         } catch (IOException | RuntimeException error) {
@@ -764,19 +926,24 @@ public final class PlayerService extends Service {
             if (transientQueue && current() != null && current().cloudId > 0)
                 confirmedOnlineId = id;
             save(false);
-            if (!online.containsKey(id)) {
+            if(!counted && online.containsKey(id)){
+                recordCloud(current(),false,duration());
+            }else if(!counted){
                 final int length=duration();
                 background(() -> {
                     long time=db.played(id);
                     main.post(()->{
                         Track t=tracks.get(id);
                         if(destroyed || t==null)return;
-                        tracks.put(id,new Track(id,t.uri,t.title,t.artist,t.album,t.midi?length:t.duration,t.favorite,time,t.midi));
+                        Track updated=new Track(id,t.uri,t.title,t.artist,t.album,t.midi?length:t.duration,t.favorite,time,t.midi);
+                        updated.sourceId=t.sourceId;updated.playCount=t.playCount+1;
+                        tracks.put(id,updated);
                         libraryVersion++;
                         changed();
                     });
                 });
             }
+            counted=true;
             main.removeCallbacks(checkpoint);
             main.postDelayed(checkpoint, 5000);
             publish();
@@ -953,6 +1120,7 @@ public final class PlayerService extends Service {
         listener = null;
         tips=null;
         cancelDeadline();
+        transfers.shutdownNow();
         synth.shutdownNow();
         main.removeCallbacks(retire);
         unregisterReceiver(noisy);

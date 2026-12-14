@@ -14,6 +14,9 @@ public final class Track {
     final int songType;
     final String artworkUrl;
     final boolean midi;
+    int playCount;
+    long sourceId;
+    boolean isBili(){return platform==MusicPlatform.BILIBILI;}
 
     Track(long id, Uri uri, String title, String artist, String album,
           long duration, boolean favorite, long lastPlayed, boolean midi) {
@@ -39,6 +42,10 @@ public final class Track {
     }
     Track(MusicPlatform platform,long cloudId,String title,String artist,String album,long duration,
           String artworkUrl,String mid,String mediaMid,int songType) {
+        this(platform,cloudId,title,artist,album,duration,artworkUrl,mid,mediaMid,songType,false,0);
+    }
+    Track(MusicPlatform platform,long cloudId,String title,String artist,String album,long duration,
+          String artworkUrl,String mid,String mediaMid,int songType,boolean liked,long played) {
         this.midi = false;
         this.platform=platform;
         this.id=platform.trackId(cloudId);
@@ -52,7 +59,7 @@ public final class Track {
         this.duration = duration;
         this.artworkUrl = artworkUrl == null ? "" : artworkUrl;
         this.uri = null;
-        this.favorite = false;
-        this.lastPlayed = 0;
+        this.favorite = liked;
+        this.lastPlayed = played;
     }
 }

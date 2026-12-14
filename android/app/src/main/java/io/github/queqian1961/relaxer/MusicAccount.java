@@ -70,10 +70,17 @@ final class MusicAccount {
         vault.edit().putString(account.platform.name(),sealed).apply();
     }
     String cookies(){
+        if(platform==MusicPlatform.BILIBILI)return "SESSDATA="+token;
         return platform==MusicPlatform.NETEASE?"MUSIC_U="+token:
                 "uin="+uid+"; qqmusic_uin="+uid+"; qm_keyst="+token+"; qqmusic_key="+token+"; tmeLoginType="+type;
     }
     MusicAccount verified() throws IOException,JSONException {
+        if(platform==MusicPlatform.BILIBILI){
+            JSONObject data=Bilibili.nav(this);
+            String id=data.optString("mid");
+            if(!data.optBoolean("isLogin") || data.optLong("mid")<=0 || !uid.equals("0") && !uid.equals(id))return null;
+            return new MusicAccount(platform,token,id,data.optString("uname"),0);
+        }
         if(platform==MusicPlatform.NETEASE){
             JSONObject reply=MusicHttp.fetch(MusicHttp.NET+"/api/w/nuser/account/get","",cookies(),MusicHttp.MAX_JSON).json();
             return verifiedNetease(reply);

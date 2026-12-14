@@ -120,12 +120,35 @@ final class QQMusic {
         }
         return songs;
     }
-    static Map<Long,String> streams(List<Track> songs)throws IOException,JSONException {
+    static long dailyId(Object node,int depth){
+        if(depth>16)return 0;
+        if(node instanceof JSONObject){
+            JSONObject o=(JSONObject)node;
+            if(o.optInt("subtype")==510)for(String key:new String[]{"id","tid","disstid"})
+                if(o.optLong(key)>0)return o.optLong(key);
+            for(Iterator<String> keys=o.keys();keys.hasNext();){
+                long id=dailyId(o.opt(keys.next()),depth+1);if(id>0)return id;
+            }
+        }else if(node instanceof JSONArray){
+            JSONArray rows=(JSONArray)node;
+            for(int i=0;i<rows.length();i++){long id=dailyId(rows.opt(i),depth+1);if(id>0)return id;}
+        }
+        return 0;
+    }
+    static List<Track> daily(MusicAccount account)throws IOException,JSONException{
+        JSONObject feed=data("music.recommend.RecommendFeed","get_recommend_feed",
+                new JSONObject().put("direction",0).put("page",1).put("s_num",0).put("v_cache",new JSONArray()),account);
+        long id=dailyId(feed,0);
+        if(id<=0)throw new IOException();
+        return songs(0,id,"");
+    }
+    static Map<Long,String> streams(List<Track> songs,int quality)throws IOException,JSONException {
         MusicAccount account=MusicAccount.current(QQ);
         JSONArray mids=new JSONArray(),types=new JSONArray(),files=new JSONArray();
         Map<String,Long> ids=new HashMap<>();
         for(Track song:songs){
-            mids.put(song.mid);types.put(song.songType);files.put("M500"+song.mediaMid+".mp3");
+            mids.put(song.mid);types.put(song.songType);String prefix=new String[]{"M500","M800","F000","RS01"}[quality];
+            files.put(prefix+song.mediaMid+(quality>=2?".flac":".mp3"));
             ids.put(song.mid,song.cloudId);
         }
         JSONObject reply=data("music.vkey.GetVkey","UrlGetVkey",new JSONObject().put("guid",String.valueOf(new Random().nextInt()&0xffffffffL))
@@ -140,7 +163,7 @@ final class QQMusic {
             if(id==null || path.isEmpty() || item.optInt("result")!=0 || item.optBoolean("is_try") ||
                     item.optBoolean("is_preview") || item.optInt("is_try")!=0 || item.optInt("is_preview")!=0)continue;
             String url=QQ.media(path,true);
-            if(servers!=null && path.startsWith("M500")){
+            if(servers!=null && path.matches("^(M500|M800|F000|RS01)[a-zA-Z0-9].*")){
                 for(int j=0;j<servers.length() && url.isEmpty();j++)url=QQ.media(servers.optString(j)+path,true);
             }
             if(!url.isEmpty())found.put(id,url);
