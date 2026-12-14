@@ -113,9 +113,44 @@ public final class PlaybackProbe extends Instrumentation {
         });
     }
 
+    private void dailyCover() throws Exception {
+        ui(()->{
+            Object home=field(activity,"home");
+            android.widget.ImageView art=(android.widget.ImageView)field(home,"landscape");
+            android.view.View card=(android.view.View)art.getParent();
+            android.graphics.drawable.Drawable saved=art.getDrawable();
+            try{
+                // In a ScrollView the card receives an exact width and an unbounded height.
+                for(int dp:new int[]{288,380}){
+                    int width=Math.round(dp*context.getResources().getDisplayMetrics().density);
+                    int w=android.view.View.MeasureSpec.makeMeasureSpec(width,android.view.View.MeasureSpec.EXACTLY);
+                    art.setImageDrawable(null);
+                    card.measure(w,0);
+                    int height=card.getMeasuredHeight();
+                    require(height>0,"daily text sets a nonzero height");
+                    for(int[] size:new int[][]{{768,768},{384,1024},{1536,256}}){
+                        art.setImageBitmap(android.graphics.Bitmap.createBitmap(size[0],size[1],android.graphics.Bitmap.Config.RGB_565));
+                        card.measure(w,0);
+                        require(card.getMeasuredHeight()==height,"cover changed daily card height from "+height+" to "+card.getMeasuredHeight());
+                        card.layout(0,0,width,height);
+                        require(art.getWidth()==width && art.getHeight()==height,"cover fills card");
+                        android.graphics.RectF rect=new android.graphics.RectF(art.getDrawable().getBounds());
+                        art.getImageMatrix().mapRect(rect);
+                        require(Math.abs(rect.centerX()-width*.5f)<=1 && Math.abs(rect.centerY()-height*.5f)<=1,"centered crop");
+                        require(rect.width()>=width-1 && rect.height()>=height-1 &&
+                                (Math.abs(rect.width()-width)<=1 || Math.abs(rect.height()-height)<=1),"full bleed without extra zoom");
+                        require(Math.abs(rect.width()/rect.height()-(float)size[0]/size[1])<.01f,"original aspect ratio");
+                    }
+                }
+            }finally{art.setImageDrawable(saved);card.requestLayout();}
+            return null;
+        });
+    }
+
     @SuppressWarnings("unchecked")
     private void uiPolish() throws Exception {
         bindAndLaunch();
+        dailyCover();
         String pkg=context.getPackageName();
         Class<?> tc=loader.loadClass(pkg+".Lyrics");
         Class<?> lc=loader.loadClass(pkg+".LyricView");

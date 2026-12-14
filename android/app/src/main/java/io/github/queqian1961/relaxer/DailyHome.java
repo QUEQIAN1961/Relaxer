@@ -42,13 +42,23 @@ final class DailyHome extends ScrollView {
             a.add(columns,left,0,WRAP,1);a.add(columns,right,0,WRAP,1);
         }else{a.add(content,left,FILL,WRAP,0);a.add(content,right,FILL,WRAP,0);}
         content.setPadding(0,0,0,a.dp(16));
-        FrameLayout page=new FrameLayout(a);
+        LinearLayout story=a.column();
+        landscape=new ImageView(a);
+        landscape.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        FrameLayout page=new FrameLayout(a){
+            @Override protected void onMeasure(int widthSpec,int heightSpec){
+                // A MATCH_PARENT cover can otherwise expand a wrap-content card to the bitmap height.
+                measureChild(story,widthSpec,heightSpec);
+                int width=story.getMeasuredWidth(),height=story.getMeasuredHeight();
+                landscape.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(height,MeasureSpec.EXACTLY));
+                setMeasuredDimension(width,height);
+            }
+        };
         page.setBackground(a.rounded(SOFT,24));page.setClipToOutline(true);
         a.add(left,page,FILL,WRAP,0);a.margin(page,16,5,16,6);
-        landscape=new ImageView(a);landscape.setScaleType(ImageView.ScaleType.CENTER_CROP);
         landscape.setImageDrawable(MusicArtwork.panorama(a.palette,0));
         page.addView(landscape,new FrameLayout.LayoutParams(FILL,FILL));
-        LinearLayout story=a.column();
         boolean compact=getResources().getConfiguration().screenWidthDp<360
                 || getResources().getConfiguration().screenHeightDp<600;
         story.setPadding(a.dp(compact?16:20),a.dp(compact?9:14),a.dp(16),a.dp(compact?14:20));
