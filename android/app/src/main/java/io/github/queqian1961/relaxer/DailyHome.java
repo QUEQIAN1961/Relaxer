@@ -271,7 +271,7 @@ final class DailyHome extends ScrollView {
         }
         void showCloud(CloudMusic.Playlist p){
             clearStyle();
-            a.catalog().artwork(art,p.cover,p.name);
+            a.catalog().playlistArtwork(art,p);
             name.setText(p.name);origin.setText(p.platform.title);
             setOnClickListener(v->a.openCollection(p));
         }

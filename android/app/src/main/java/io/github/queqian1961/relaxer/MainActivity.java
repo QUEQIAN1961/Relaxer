@@ -92,6 +92,7 @@ public final class MainActivity extends Activity {
     private long currentId = -1;
     private Dialog sheet;
     private QueuePanel queuePanel;
+    private VideoPartsPanel partsPanel;
     private final SwipeRow.Group songActions=new SwipeRow.Group();
 
     @Override protected void onCreate(Bundle state) {
@@ -1323,11 +1324,13 @@ public final class MainActivity extends Activity {
         return content;
     }
     void dismissSheet(){if(sheet!=null)sheet.dismiss();}
-    Dialog presentEditor(LinearLayout content){
+    Dialog presentEditor(LinearLayout content){return presentEditor(content,true);}
+    Dialog presentEditor(LinearLayout content,boolean showKeyboard){
         Dialog dialog=sheet;
         Window window=dialog.getWindow();
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+                | (showKeyboard?WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE:
+                        WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN));
         // Use the full height so IME insets are not clipped to the original dialog height.
         FrameLayout outside=(FrameLayout)content.getParent();
         ((FrameLayout.LayoutParams)content.getLayoutParams()).gravity=Gravity.BOTTOM;
@@ -1412,50 +1415,9 @@ public final class MainActivity extends Activity {
         presentSheet();
     }
     void partOptions(Track video,List<Track> parts,List<Track> original){
-        LinearLayout panel=sheetContent("选集 · "+parts.size()+" P");
-        ListView list=new ListView(this);list.setDivider(null);
-        LinearLayout entries=column();list.addHeaderView(entries,null,false);
-        option(entries,R.drawable.play,"连续播放全部分P",()->service.playCatalog(parts,parts.get(0),true));
-        option(entries,R.drawable.add_next,"全部分P下一首播放",()->service.enqueueSongs(parts,true));
-        option(entries,R.drawable.playlists,"全部分P加入歌单",()->addToList(parts,video.title));
-        list.setAdapter(new BaseAdapter(){
-            public int getCount(){return parts.size();}
-            public Track getItem(int index){return parts.get(index);}
-            public long getItemId(int index){return getItem(index).id;}
-            public View getView(int index,View recycled,ViewGroup parent){
-                Track part=getItem(index);
-                LinearLayout row=(LinearLayout)recycled;
-                if(row==null){
-                    row=row();pad(row,16,0);
-                    add(row,label("",15,INK,true),0,54,1);
-                    add(row,label("",12,MUTED,false),WRAP,54,0);
-                    ImageButton more=icon(R.drawable.more,"分P操作",v->options((Track)v.getTag()));
-                    more.setFocusable(false);add(row,more,48,48,0);
-                    buttonBg(row,CLEAR,14);
-                }
-                TextView title=(TextView)row.getChildAt(0);title.setText(part.title);
-                palette.text(title,service!=null && service.current()!=null && service.current().id==part.id?ACCENT:INK);
-                ((TextView)row.getChildAt(1)).setText(time(part.duration));row.getChildAt(2).setTag(part);
-                return row;
-            }
-        });
-        list.setOnItemClickListener((parent,v,position,id)->{
-            if(position<1 || service==null)return;
-            Track part=parts.get(position-1);
-            dismissSheet();
-            List<Track> play=new ArrayList<>();
-            boolean inserted=false;
-            for(Track item:original){
-                if(item.isBili() && item.mid.equals(video.mid)){
-                    if(!inserted)play.addAll(parts);
-                    inserted=true;
-                }else play.add(item);
-            }
-            if(!inserted)play.addAll(parts);
-            service.playCatalog(play,part,true);
-        });
-        add(panel,list,FILL,Math.min((parts.size()+3)*54,Math.max(64,availableDp()-145)),0);
-        presentSheet();
+        VideoPartsPanel next=new VideoPartsPanel(this,video,parts,original);
+        partsPanel=next;
+        next.show().setOnDismissListener(d->{if(partsPanel==next)partsPanel=null;});
     }
     void options(Track t) {
         LinearLayout content=sheetContent(t.title);
@@ -1866,6 +1828,7 @@ public final class MainActivity extends Activity {
         if(service==null || !service.ready()) return;
         if(menu.showing())menu.refresh();
         if(queuePanel!=null)queuePanel.refresh();
+        if(partsPanel!=null)partsPanel.refresh();
         if(!selected.isEmpty() || selectedFolder!=null) {
             if(selectedFolder!=null || selected.size()>1)
                 notice(selectedFolder!=null?"正在扫描文件夹和子文件夹…":"正在导入 "+selected.size()+" 首歌曲…");

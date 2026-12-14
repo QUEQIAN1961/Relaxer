@@ -22,12 +22,21 @@ public final class SessionProbe extends Instrumentation {
     private void catalogFixtures()throws Exception{
         org.json.JSONArray items=new org.json.JSONArray("[{aid:8877665544332,bvid:'BV1234567890',duration:'2:04',title:'a',author:'UP'}]");
         Track video=Bilibili.videos(items).get(0);
+        JSONObject folder=new JSONObject("{info:{},medias:[{cover:'//i0.hdslb.com/first.jpg'}]}");
+        check(Bilibili.folderCover(folder).equals("https://i0.hdslb.com/first.jpg"));
+        folder.getJSONObject("info").put("cover","https://i1.hdslb.com/own.jpg");
+        check(Bilibili.folderCover(folder).endsWith("/own.jpg"));
+        check(Bilibili.folderCover(new JSONObject()).isEmpty());
         check(video.duration==124000 && video.id>QQ.trackId(999999999999L));
         JSONObject data=new JSONObject("{aid:8877665544332,bvid:'BV1234567890',title:'a',pages:[{cid:101,part:'a',duration:80,page:1},{cid:102,part:'b',duration:44,page:2}]}");
         java.util.List<Track> parts=Bilibili.parts(video,data);
         check(parts.size()==2 && parts.get(0).id==video.id && parts.get(1).id!=video.id);
         check(parts.get(1).mediaMid.equals("102") && parts.get(1).duration==44000);
         check(BILIBILI.link(parts.get(1).cloudId,video.mid).endsWith("?p=2"));
+        check(Bilibili.filterParts(parts,"  ").size()==2);
+        check(Bilibili.filterParts(parts," P02 ").equals(java.util.Collections.singletonList(parts.get(1))));
+        check(Bilibili.filterParts(parts,"B").equals(java.util.Collections.singletonList(parts.get(1))));
+        check(Bilibili.filterParts(parts,"P3").isEmpty());
         JSONObject dash=new JSONObject("{video:[{id:64,baseUrl:'https://a.bilivideo.com/64'},{id:80,baseUrl:'https://b.bilivideo.com/80'}],audio:[{bandwidth:80,baseUrl:'https://a.bilivideo.com/lo'},{bandwidth:320,baseUrl:'https://a.bilivideo.com/hi'}]}");
         check(Bilibili.choose(dash,0,64,true).endsWith("/64"));
         check(Bilibili.choose(dash,0,80,true).endsWith("/80"));

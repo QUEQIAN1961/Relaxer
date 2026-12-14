@@ -70,6 +70,19 @@ final class Bilibili {
             return get(path+"?"+args+"&w_rid="+value);
         }catch(java.security.NoSuchAlgorithmException invalid){throw new IOException(invalid);}
     }
+    static String folderCover(JSONObject data){
+        JSONObject info=data.optJSONObject("info");
+        String cover=info==null?"":BILIBILI.media(info.optString("cover"),false);
+        JSONArray videos=data.optJSONArray("medias");
+        for(int i=0;cover.isEmpty() && videos!=null && i<videos.length();i++){
+            JSONObject item=videos.optJSONObject(i);
+            if(item!=null)cover=BILIBILI.media(item.optString("cover"),false);
+        }
+        return cover;
+    }
+    static String folderCover(long id)throws IOException,JSONException{
+        return folderCover(get("v3/fav/resource/list?media_id="+id+"&pn=1&ps=1&order=mtime&platform=web"));
+    }
     static int size(long id)throws IOException,JSONException{
         return get("v3/fav/resource/list?media_id="+id+"&pn=1&ps=1&platform=web").getJSONObject("info").optInt("media_count",-1);
     }
@@ -174,6 +187,18 @@ final class Bilibili {
                     video.mid,page.getString("cid"),n));
         }
         if(result.isEmpty())throw new IOException();
+        return result;
+    }
+    static List<Track> filterParts(List<Track> parts,String input){
+        String query=input.trim().toLowerCase(Locale.ROOT);
+        if(query.isEmpty())return parts;
+        boolean page=query.matches("p\\s*[0-9]+");
+        String number=page?query.substring(1).trim().replaceFirst("^0+(?!$)",""):query;
+        List<Track> result=new ArrayList<>();
+        for(Track item:parts){
+            if(page?Integer.toString(item.songType).equals(number):
+                    item.title.toLowerCase(Locale.ROOT).contains(query))result.add(item);
+        }
         return result;
     }
     private static List<String> mirrors(JSONObject stream){

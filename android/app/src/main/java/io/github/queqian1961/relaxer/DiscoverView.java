@@ -418,7 +418,9 @@ final class DiscoverView extends LinearLayout {
         void bind(CatalogItem item){
             setTag(item);title.setText(item.title);info.setText(item.subtitle);
             art.setBackground(a.rounded(SOFT,item.type==CatalogItem.ARTIST?28:12));
-            artwork(art,item.cover,item.title);
+            if(item.type==CatalogItem.LIST && bili() && item.cover.isEmpty())
+                folderArtwork(art,item.id,item.title);
+            else artwork(art,item.cover,item.title);
             boolean saved=a.isBookmarked(item.id);
             pin.setVisibility(item.type==CatalogItem.LIST?VISIBLE:GONE);
             pin.setImageResource(saved?R.drawable.heart:R.drawable.outline);
@@ -581,13 +583,17 @@ final class DiscoverView extends LinearLayout {
         setChartLoading(false);
         top.setMinimumHeight(sameHeader && result.isEmpty() && offset<0?list.getHeight()-offset:0);
         songs=result;
-        if(collection>0)a.playlistCount(a.platform(),collection,result.size());
+        if(collection>0){
+            a.playlistCount(a.platform(),collection,result.size());
+            if(bili() && collectionCover.isEmpty() && !result.isEmpty())collectionCover=result.get(0).artworkUrl;
+        }
         playList.setEnabled(!result.isEmpty());copyList.setEnabled(!result.isEmpty());
         if(collection>0 || detail!=null)copyList.setContentDescription("歌单操作，共"+result.size()+"首");
         playList.setAlpha(result.isEmpty()?.45f:1);
         if(!query.isEmpty())section.setText("搜索结果  ·  "+result.size()+(bili()?" 个视频":" 首"));
         if(!result.isEmpty() && collection!=0)section.setText(collectionName+" · "+result.size());
-        status.setText(query.isEmpty()?"暂无歌曲":"没有找到歌曲，试试其他关键词");
+        status.setText(bili()?(query.isEmpty()?"暂无视频":"没有找到视频，试试其他关键词"):
+                query.isEmpty()?"暂无歌曲":"没有找到歌曲，试试其他关键词");
         status.setVisibility(songs.isEmpty()?VISIBLE:GONE);
         adapter.notifyDataSetChanged();
         if(sameHeader){
@@ -689,7 +695,7 @@ final class DiscoverView extends LinearLayout {
                     for(CloudMusic.Playlist p:result){
                         LinearLayout card=a.column();
                         ImageView art=a.image(14);
-                        artwork(art,p.cover,p.name);
+                        playlistArtwork(art,p);
                         int width=shortPage?88:a.landscape()?94:114;
                         a.add(card,art,width,a.landscape()?(shortPage?60:76):width,0);
                         TextView name=a.label(p.name,13,INK,false);
@@ -713,16 +719,27 @@ final class DiscoverView extends LinearLayout {
         cache.evictAll();
         waiting.clear();
     }
+    void playlistArtwork(ImageView view,CloudMusic.Playlist playlist){
+        if(playlist.platform==MusicPlatform.BILIBILI && playlist.cover.isEmpty() && playlist.count!=0)
+            folderArtwork(view,playlist.id,playlist.name);
+        else artwork(view,playlist.cover,playlist.name);
+    }
+    private void folderArtwork(ImageView view,long id,String title){
+        artwork(view,"",title,256,id);
+    }
     void artwork(ImageView view,String url,String seed){
         artwork(view,url,seed,256);
     }
     void artwork(ImageView view,String url,String seed,int size){
-        String key=url.isEmpty()?seed:size+":"+url;
+        artwork(view,url,seed,size,0);
+    }
+    private void artwork(ImageView view,String url,String seed,int size,long folder){
+        String key=folder>0?"bili-folder:"+folder:url.isEmpty()?seed:size+":"+url;
         if(!Objects.equals(view.getTag(),key)){
             view.setTag(key);
             view.setImageDrawable(new MusicArtwork(MusicArtwork.COVER,seed.hashCode()));
         }
-        if(url.isEmpty() || closed)return;
+        if(closed || folder==0 && url.isEmpty())return;
         Bitmap image=cache.get(key);
         if(image!=null){view.setImageBitmap(image);return;}
         Set<ImageView> targets=waiting.get(key);
@@ -731,7 +748,10 @@ final class DiscoverView extends LinearLayout {
         pending.add(view);
         waiting.put(key,pending);
         images.execute(()->{
-            Bitmap loaded=CoverStore.load(a,url,size);
+            String source=url;
+            if(folder>0)try{source=Bilibili.folderCover(folder);}
+            catch(Exception unavailable){ /* Keep the placeholder for an empty or inaccessible folder. */ }
+            Bitmap loaded=CoverStore.load(a,source,size);
             main.post(()->{
                 // Clearing the cache detaches old requests, including same-URL replacements.
                 if(waiting.get(key)!=pending)return;
