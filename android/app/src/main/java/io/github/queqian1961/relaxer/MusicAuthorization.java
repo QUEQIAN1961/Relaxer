@@ -1,5 +1,6 @@
 package io.github.queqian1961.relaxer;
 
+import static io.github.queqian1961.relaxer.Tone.*;
 import android.app.Dialog;
 import android.graphics.Bitmap;
 import android.net.Uri;
@@ -43,23 +44,23 @@ final class MusicAuthorization {
         a.add(panel,modes,-1,42,0);a.margin(modes,16,0,16,6);
         for(int i=0;i<2;i++){
             boolean active=(i==1)==wechat;
-            TextView option=a.label(i==0?"QQ登录":"微信登录",15,active?RED:MUTED,true);
+            TextView option=a.label(i==0?"QQ登录":"微信登录",15,active?ACCENT:MUTED,true);
             option.setGravity(Gravity.CENTER);
-            a.buttonBg(option,active?0xff422838:0,16);
+            a.buttonBg(option,active?SELECTED:CLEAR,16);
             option.setSelected(active);
             if(!active)option.setOnClickListener(v->other.run());
             a.add(modes,option,0,40,1);
         }
         FrameLayout frame=new FrameLayout(a);
-        frame.setBackground(a.rounded(0xffffffff,18));frame.setClipToOutline(true);
+        frame.setBackground(a.rounded(WHITE,18));frame.setClipToOutline(true);
         a.add(panel,frame,-1,Math.max(106,Math.min(440,a.availableDp()-(compact?188:226))),0);
         a.margin(frame,14,0,14,0);
         status=a.label("正在打开官方授权页…",13,INK,false);
         status.setSingleLine(false);status.setMaxLines(2);status.setGravity(Gravity.CENTER);
         a.add(panel,status,-1,compact?34:46,0);a.margin(status,12,0,12,0);
         LinearLayout controls=a.row();a.add(panel,controls,-1,42,0);a.margin(controls,16,0,16,0);
-        TextView reload=a.label("重新加载",14,RED,true);
-        reload.setGravity(Gravity.CENTER);a.buttonBg(reload,0xff402938,18);
+        TextView reload=a.label("重新加载",14,ACCENT,true);
+        reload.setGravity(Gravity.CENTER);a.buttonBg(reload,SELECTED,18);
         reload.setOnClickListener(v->refresh.run());a.add(controls,reload,0,40,1);
         if(!wechat){
             TextView qr=a.label("切换到独立二维码",14,INK,false);

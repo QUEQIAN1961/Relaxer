@@ -1,7 +1,10 @@
 package io.github.queqian1961.relaxer;
 
+import static io.github.queqian1961.relaxer.Tone.*;
 import android.animation.*;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.*;
@@ -15,6 +18,8 @@ final class SideMenu extends FrameLayout {
     private final MainActivity a;
     private final ViewGroup content;
     private final View shade;
+    private final Paint navigation=new Paint();
+    private int navLeft,navRight,navBottom;
     private final LinearLayout panel;
     private final ScrollView scroll;
     private final ImageButton close;
@@ -40,8 +45,7 @@ final class SideMenu extends FrameLayout {
         panel=a.column();
         panel.setClickable(true);
         panel.setElevation(a.dp(12));
-        GradientDrawable background=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xff211923,0xff15151c,0xff13131a});
+        GradientDrawable background=a.palette.gradient(GradientDrawable.Orientation.TOP_BOTTOM,SELECTED,BG,BG);
         float r=a.dp(26);
         background.setCornerRadii(new float[]{0,0,r,r,r,r,0,0});
         panel.setBackground(background);
@@ -49,7 +53,7 @@ final class SideMenu extends FrameLayout {
         addView(panel,new LayoutParams(0,FILL,Gravity.LEFT));
         LinearLayout header=a.row();
         header.setPadding(a.dp(20),0,a.dp(8),0);
-        ImageView mark=icon(R.drawable.mark,RED);
+        ImageView mark=icon(R.drawable.mark,ACCENT);
         a.add(header,mark,28,28,0);
         TextView name=a.label("Relaxer",23,INK,true);
         a.add(header,name,0,FILL,1);a.margin(name,10,0,0,0);
@@ -66,15 +70,15 @@ final class SideMenu extends FrameLayout {
         card.setBackground(a.rounded(SOFT,20));card.setClipToOutline(true);
         ImageView sky=new ImageView(a);
         sky.setScaleType(ImageView.ScaleType.FIT_XY);
-        sky.setImageDrawable(new MusicArtwork(MusicArtwork.PANORAMA,4));
+        sky.setImageDrawable(MusicArtwork.panorama(a.palette,4));
         card.addView(sky,new LayoutParams(FILL,FILL));
         LinearLayout info=a.column();
         info.setGravity(Gravity.CENTER_VERTICAL);
         info.setPadding(a.dp(16),0,a.dp(8),0);
         info.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0xc3291028,0x80291028,0x00291028}));
-        a.add(info,a.label("我的音乐",19,INK,true),FILL,32,0);
-        count=a.label("本地曲库",13,0xffffdeeb,false);
+                new int[]{0x880c1723,0x430c1723,0x000c1723}));
+        a.add(info,a.label("我的音乐",19,WHITE,true),FILL,32,0);
+        count=a.label("本地曲库",13,WHITE,false);
         a.add(info,count,FILL,24,0);
         card.addView(info,new LayoutParams(FILL,FILL));
         card.setOnClickListener(v->run(a::openLibrary));
@@ -97,26 +101,38 @@ final class SideMenu extends FrameLayout {
         reveal(opened?1:0);
         if(opened)scroll.post(()->scroll.scrollTo(0,state.getInt("menuOffset")));
     }
+    void navigationArea(int left,int right,int bottom){
+        navLeft=left;navRight=right;navBottom=bottom;
+        setWillNotDraw(left==0 && right==0 && bottom==0);
+        invalidate();
+    }
+    @Override public void onDrawForeground(Canvas canvas){
+        super.onDrawForeground(canvas);
+        navigation.setColor(a.palette.navigationColor());
+        if(navBottom>0)canvas.drawRect(0,getHeight()-navBottom,getWidth(),getHeight(),navigation);
+        if(navLeft>0)canvas.drawRect(0,0,navLeft,getHeight(),navigation);
+        if(navRight>0)canvas.drawRect(getWidth()-navRight,0,getWidth(),getHeight(),navigation);
+    }
     void safeArea(int left,int top,int bottom){panel.setPadding(left,top,0,bottom);}
-    private ImageView icon(int image,int tint){
-        ImageView v=new ImageView(a);v.setImageResource(image);v.setColorFilter(tint);return v;
+    private ImageView icon(int image,Tone tint){
+        ImageView v=new ImageView(a);v.setImageResource(image);a.palette.icon(v,tint);return v;
     }
     private LinearLayout group(LinearLayout parent){
         LinearLayout box=a.column();
-        box.setBackground(a.rounded(0xff24232d,18));box.setClipToOutline(true);
+        box.setBackground(a.rounded(PANEL,18));box.setClipToOutline(true);
         a.add(parent,box,FILL,WRAP,0);a.margin(box,0,16,0,0);return box;
     }
     private TextView row(LinearLayout box,int glyph,String title,Runnable action){
         LinearLayout line=a.row();
         line.setPadding(a.dp(15),0,a.dp(12),0);
-        a.buttonBg(line,0,12);
-        a.add(line,icon(glyph,0xffe4dfea),22,22,0);
+        a.buttonBg(line,CLEAR,12);
+        a.add(line,icon(glyph,INK),22,22,0);
         TextView name=a.label(title,16,INK,true);
         a.add(line,name,WRAP,FILL,0);a.margin(name,13,0,8,0);
         TextView value=a.label("",13,MUTED,false);
         value.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         a.add(line,value,0,FILL,1);
-        ImageView arrow=icon(R.drawable.forward,0xff918b9c);
+        ImageView arrow=icon(R.drawable.forward,MUTED);
         a.add(line,arrow,17,17,0);a.margin(arrow,5,0,0,0);
         a.add(box,line,FILL,56,0);
         line.setOnClickListener(v->run(action));

@@ -1,5 +1,6 @@
 package io.github.queqian1961.relaxer;
 
+import static io.github.queqian1961.relaxer.Tone.*;
 import android.app.Dialog;
 import android.content.SharedPreferences;
 import org.json.JSONArray;
@@ -51,7 +52,7 @@ final class PlaylistView extends ListView {
         libraryCount=a.label("本地曲库",16,INK,true);
         TextView recent=a.label("最近播放",16,INK,true);
         for(TextView button:new TextView[]{libraryCount,recent}){
-            button.setGravity(Gravity.CENTER);a.buttonBg(button,0xff302d39,17);
+            button.setGravity(Gravity.CENTER);a.buttonBg(button,SOFT,17);
             a.add(shortcuts,button,0,56,1);
         }
         a.margin(recent,10,0,0,0);
@@ -60,28 +61,27 @@ final class PlaylistView extends ListView {
         a.add(top,shortcuts,FILL,WRAP,0);a.margin(shortcuts,0,5,0,8);
         LinearLayout liked=a.row();
         liked.setPadding(a.dp(18),0,a.dp(16),0);
-        GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xff813554,0xff532c49,0xff2b233a});
+        GradientDrawable bg=a.palette.gradient(GradientDrawable.Orientation.TL_BR,HERO,SELECTED,HERO_END);
         bg.setCornerRadius(a.dp(22));liked.setBackground(bg);
         ImageView heart=new ImageView(a);
-        heart.setImageResource(R.drawable.heart);heart.setColorFilter(0xffffafc1);
-        heart.setBackground(a.rounded(0x22ffffff,17));a.pad(heart,13,13);
+        heart.setImageResource(R.drawable.heart);a.palette.icon(heart,HERO_TEXT);
+        heart.setBackground(a.rounded(PANEL,17));a.pad(heart,13,13);
         a.add(liked,heart,60,60,0);
         LinearLayout labels=a.column();
         a.add(labels,a.label(Playlist.LIKED,20,INK,true),FILL,32,0);
-        likedCount=a.label("",14,0xffffcad8,false);
+        likedCount=a.label("",14,HERO_TEXT,false);
         a.add(labels,likedCount,FILL,24,0);
         a.add(liked,labels,0,WRAP,1);a.margin(labels,14,0,0,0);
         ImageButton play=a.icon(R.drawable.play,"播放我喜欢的歌曲",v->play(Playlist.FAVORITES));
-        play.setColorFilter(0xff542337);a.buttonBg(play,0xffffe2e9,24);
+        a.palette.icon(play,ON_PRIMARY);a.buttonBg(play,PRIMARY,24);
         a.add(liked,play,48,48,0);
         liked.setOnClickListener(v->a.openList(Playlist.FAVORITES,false));
         a.add(top,liked,FILL,100,0);a.margin(liked,16,6,16,6);
         LinearLayout actions=a.row();a.pad(actions,17,0);
         heading=a.label("我的歌单",18,INK,true);
         a.add(actions,heading,0,52,1);
-        TextView create=a.label("＋ 新建歌单",14,RED,true);
-        a.buttonBg(create,0,18);a.pad(create,6,0);
+        TextView create=a.label("＋ 新建歌单",14,ACCENT,true);
+        a.buttonBg(create,CLEAR,18);a.pad(create,6,0);
         create.setOnClickListener(v->name(null,null));
         a.add(actions,create,WRAP,48,0);a.add(top,actions,FILL,56,0);
         addHeaderView(top,null,false);
@@ -107,7 +107,7 @@ final class PlaylistView extends ListView {
                 }
                 if(i>boundary()){
                     if(bookmarks.isEmpty()){
-                        TextView link=a.label("去发现挑选歌单  ›",15,RED,false);
+                        TextView link=a.label("去发现挑选歌单  ›",15,ACCENT,false);
                         link.setGravity(Gravity.CENTER);a.pad(link,10,22);return link;
                     }
                     CloudRow row=recycled instanceof CloudRow?(CloudRow)recycled:new CloudRow();
@@ -166,7 +166,7 @@ final class PlaylistView extends ListView {
             a.add(words,name,FILL,26,0);
             a.add(words,provider,FILL,22,0);
             a.add(this,words,0,WRAP,1);a.margin(words,13,0,12,0);
-            ImageView arrow=new ImageView(a);arrow.setImageResource(R.drawable.forward);arrow.setColorFilter(MUTED);
+            ImageView arrow=new ImageView(a);arrow.setImageResource(R.drawable.forward);a.palette.icon(arrow,MUTED);
             a.add(this,arrow,19,19,0);
         }
         void bind(CloudMusic.Playlist p){provider.setText(p.platform.title);name.setText(p.name);a.catalog().artwork(art,p.cover,p.name);}
@@ -207,7 +207,7 @@ final class PlaylistView extends ListView {
             a.add(this,words,0,WRAP,1);a.margin(words,13,0,0,0);
             ImageButton play=a.icon(R.drawable.play,"播放歌单",v->play(list.id));
             ImageButton more=a.icon(R.drawable.more,"管理歌单",v->manage(list));
-            more.setColorFilter(MUTED);play.setFocusable(false);more.setFocusable(false);
+            a.palette.icon(more,MUTED);play.setFocusable(false);more.setFocusable(false);
             a.add(this,play,46,48,0);a.add(this,more,46,48,0);
         }
         void bind(Playlist p){
@@ -221,7 +221,7 @@ final class PlaylistView extends ListView {
         LinearLayout panel=a.sheetContent(p.name);
         a.option(panel,R.drawable.add,"选择歌曲",()->pickTracks(p,p.name));
         a.option(panel,R.drawable.edit,"重命名",()->name(p,null));
-        a.option(panel,R.drawable.trash,"删除歌单",()->a.confirm("删除这张歌单？","删除《"+p.name+"》后，曲库和手机里的歌曲都会保留。","删除",()->{
+        a.option(panel,R.drawable.trash,"删除歌单",()->a.confirmRemoval("删除这张歌单？","删除《"+p.name+"》后，曲库和手机里的歌曲都会保留。","删除",()->{
             if(a.player()!=null)a.player().changeList(p.id,null,null,false,"已删除歌单");
         }));
         a.presentSheet();
@@ -248,17 +248,17 @@ final class PlaylistView extends ListView {
         a.presentSheet();
     }
     private TextView primary(String title){
-        TextView action=a.label(title,16,INK,true);
+        TextView action=a.label(title,16,ON_PRIMARY,true);
         action.setGravity(Gravity.CENTER);
-        a.buttonBg(action,0xffc93658,24);return action;
+        a.buttonBg(action,PRIMARY,24);return action;
     }
     private void name(Playlist p,List<Track> songs){name(p,songs,"");}
     private void name(Playlist p,List<Track> songs,String source){
         if(a.player()==null)return;
         LinearLayout panel=a.sheetContent(p==null?"新建歌单":"重命名歌单");
         EditText input=new EditText(a);input.setSingleLine();input.setHint("给歌单取个名字");
-        input.setTextSize(16);input.setHintTextColor(MUTED);input.setTextColor(INK);
-        input.setBackground(a.rounded(0xff32303d,16));a.pad(input,14,0);
+        input.setTextSize(16);a.palette.input(input);
+        input.setBackground(a.rounded(SOFT,16));a.pad(input,14,0);
         input.setImeOptions(EditorInfo.IME_ACTION_DONE|EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
         if(!source.isEmpty())input.setText(source);
@@ -272,7 +272,7 @@ final class PlaylistView extends ListView {
         }
         a.add(entry,input,compact?0:FILL,compact?46:50,compact?1:0);
         if(!compact)a.margin(input,16,0,16,0);
-        TextView hint=a.label("",13,RED,false);
+        TextView hint=a.label("",13,ACCENT,false);
         a.add(panel,hint,FILL,compact?21:26,0);a.margin(hint,compact?8:20,0,20,0);
         if(compact)hint.setText(p==null?"新建歌单":"重命名歌单");
         boolean choose=p==null && songs==null && !a.player().library().isEmpty();
@@ -344,7 +344,8 @@ final class PlaylistView extends ListView {
                     boolean on=chosen.contains(track.id);
                     mark.setText(on?"✓":"＋");
                     mark.setContentDescription(on?"已选中":"未选中");
-                    mark.setBackground(a.rounded(on?0xffcd385b:0xff393746,15));
+                    a.palette.text(mark,on?ON_PRIMARY:INK);
+                    mark.setBackground(a.rounded(on?PRIMARY:RAISED,15));
                 };
                 check.run();
                 row.setOnClickListener(v->{

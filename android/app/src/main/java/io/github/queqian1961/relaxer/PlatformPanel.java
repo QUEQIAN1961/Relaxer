@@ -1,5 +1,6 @@
 package io.github.queqian1961.relaxer;
 
+import static io.github.queqian1961.relaxer.Tone.*;
 import android.app.Dialog;
 import android.graphics.*;
 import android.os.*;
@@ -34,7 +35,7 @@ final class PlatformPanel {
     }
     ImageButton button(){
         ImageButton v=a.icon(icon(selected),"音乐平台",view->show());
-        v.clearColorFilter();a.pad(v,11,11);update(v);
+        a.palette.icon(v,null);a.pad(v,11,11);update(v);
         v.setOnLongClickListener(view->{select(selected.other());return true;});
         icons.add(v);return v;
     }
@@ -56,16 +57,16 @@ final class PlatformPanel {
         a.add(panel,scroll,FILL,Math.min(compact?160:202,Math.max(96,a.availableDp()-116)),0);
         for(MusicPlatform p:MusicPlatform.values()){
             boolean on=p==selected;
-            LinearLayout row=a.row();a.buttonBg(row,on?0xff3b2735:0xff2c2a35,18);
+            LinearLayout row=a.row();a.buttonBg(row,on?SELECTED:SOFT,18);
             row.setSelected(on);a.pad(row,12,0);a.add(rows,row,FILL,72,0);a.margin(row,14,4,14,4);
             ImageView icon=new ImageView(a);icon.setImageResource(icon(p));a.add(row,icon,34,34,0);
             LinearLayout info=a.column();
             a.add(info,a.label(p.title,16,INK,true),FILL,26,0);
-            TextView status=a.label(on?"当前使用":"点击切换",13,on?RED:MUTED,false);
+            TextView status=a.label(on?"当前使用":"点击切换",13,on?ACCENT:MUTED,false);
             a.add(info,status,FILL,21,0);a.add(row,info,0,WRAP,1);a.margin(info,11,0,5,0);
             boolean saved=MusicAccount.saved(p);
-            TextView login=a.label(saved?"账号":"登录",14,on?0xffffa7ba:INK,true);
-            login.setGravity(Gravity.CENTER);a.buttonBg(login,on?0xff573245:0xff403e4b,22);
+            TextView login=a.label(saved?"账号":"登录",14,on?ACCENT:INK,true);
+            login.setGravity(Gravity.CENTER);a.buttonBg(login,on?EMPHASIS:RAISED,22);
             login.setContentDescription((saved?"管理":"登录")+p.title+(saved?"账号":""));
             a.add(row,login,64,44,0);
             row.setOnClickListener(v->{a.dismissSheet();select(p);});
@@ -162,7 +163,7 @@ final class PlatformPanel {
         int size=Math.max(124,Math.min(wide?178:212,a.availableDp()-(wide?120:245)));
         LinearLayout body=wide?a.row():a.column();body.setGravity(Gravity.CENTER);
         a.add(panel,body,FILL,WRAP,0);a.margin(body,12,6,12,4);
-        ImageView image=new ImageView(a);image.setBackground(a.rounded(Color.WHITE,18));a.pad(image,10,10);
+        ImageView image=new ImageView(a);image.setBackground(a.rounded(WHITE,18));a.pad(image,10,10);
         image.setContentDescription(p.title+"登录二维码");a.add(body,image,size,size,0);image.setVisibility(View.INVISIBLE);
         LinearLayout detail=a.column();detail.setGravity(Gravity.CENTER);
         a.add(body,detail,wide?0:FILL,WRAP,wide?1:0);
@@ -172,13 +173,13 @@ final class PlatformPanel {
         TextView note=a.label(notice+"同一台手机可截图后从扫一扫的相册识别\n请勿分享登录二维码",13,MUTED,false);
         note.setGravity(Gravity.CENTER);note.setSingleLine(false);
         a.add(detail,note,FILL,WRAP,0);
-        TextView retry=a.label("刷新二维码",15,RED,true);retry.setGravity(Gravity.CENTER);a.buttonBg(retry,0xff402938,22);
+        TextView retry=a.label("刷新二维码",15,ACCENT,true);retry.setGravity(Gravity.CENTER);a.buttonBg(retry,SELECTED,22);
         if(p==MusicPlatform.QQ){
             LinearLayout actions=a.row();
             a.add(detail,actions,FILL,44,0);a.margin(actions,0,10,0,0);
             a.add(actions,retry,0,44,1);
             TextView official=a.label("返回官方登录",14,INK,true);
-            official.setGravity(Gravity.CENTER);a.buttonBg(official,0xff403e4b,22);
+            official.setGravity(Gravity.CENTER);a.buttonBg(official,RAISED,22);
             official.setOnClickListener(v->webLogin(false));
             a.add(actions,official,0,44,1);a.margin(official,8,0,0,0);
         }else{
@@ -242,7 +243,7 @@ final class PlatformPanel {
         ui.post(()->{
             if(!alive(dialog))return;
             image.setImageDrawable(null);image.setBackground(a.rounded(SOFT,18));
-            image.setVisibility(View.VISIBLE);image.setImageResource(R.drawable.refresh);image.setColorFilter(MUTED);
+            image.setVisibility(View.VISIBLE);image.setImageResource(R.drawable.refresh);a.palette.icon(image,MUTED);
             a.pad(image,48,48);status.setText(text);
         });
     }

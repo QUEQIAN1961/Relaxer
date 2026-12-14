@@ -1,5 +1,6 @@
 package io.github.queqian1961.relaxer;
 
+import static io.github.queqian1961.relaxer.Tone.*;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -43,23 +44,23 @@ final class DailyHome extends ScrollView {
         page.setBackground(a.rounded(SOFT,24));page.setClipToOutline(true);
         a.add(left,page,FILL,WRAP,0);a.margin(page,16,5,16,6);
         landscape=new ImageView(a);landscape.setScaleType(ImageView.ScaleType.FIT_XY);
-        landscape.setImageDrawable(new MusicArtwork(MusicArtwork.PANORAMA,0));
+        landscape.setImageDrawable(MusicArtwork.panorama(a.palette,0));
         page.addView(landscape,new FrameLayout.LayoutParams(FILL,FILL));
         LinearLayout story=a.column();
         boolean compact=getResources().getConfiguration().screenWidthDp<360
                 || getResources().getConfiguration().screenHeightDp<600;
         story.setPadding(a.dp(compact?16:20),a.dp(compact?9:14),a.dp(16),a.dp(compact?14:20));
         story.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x00170d25,0x10170d25,0xc5141020}));
+                new int[]{0x00141b23,0x10141b23,0x9c10121c}));
         LinearLayout stamp=a.row();
-        date=a.label("",48,Color.WHITE,true);date.setIncludeFontPadding(false);
+        date=a.label("",48,WHITE,true);date.setIncludeFontPadding(false);
         a.add(stamp,date,WRAP,61,0);
-        weekday=a.label("",14,0xffffeaf1,true);weekday.setSingleLine(false);weekday.setMaxLines(2);
+        weekday=a.label("",14,WHITE,true);weekday.setSingleLine(false);weekday.setMaxLines(2);
         weekday.setLineSpacing(a.dp(2),1);
         a.add(stamp,weekday,0,FILL,1);a.margin(weekday,12,0,0,0);
         a.add(story,stamp,FILL,61,0);
-        zh=a.label("",compact?15:18,Color.WHITE,true);zh.setSingleLine(false);
-        en=a.label("",13,0xfff4dce9,false);en.setSingleLine(false);en.setLineSpacing(a.dp(2),1);
+        zh=a.label("",compact?15:18,WHITE,true);zh.setSingleLine(false);
+        en=a.label("",13,WHITE,false);en.setSingleLine(false);en.setLineSpacing(a.dp(2),1);
         a.add(story,zh,FILL,WRAP,0);a.margin(zh,0,compact?12:23,0,0);
         a.add(story,en,FILL,WRAP,0);a.margin(en,0,5,0,0);
         page.addView(story,new FrameLayout.LayoutParams(FILL,WRAP));
@@ -70,7 +71,7 @@ final class DailyHome extends ScrollView {
         bindDate();
         LinearLayout heading=section(right,"今日随听");
         play=a.icon(R.drawable.play,"播放今日随听",v->startMix());
-        ((ImageButton)play).setColorFilter(RED);
+        a.palette.icon((ImageButton)play,ACCENT);
         a.add(heading,play,46,48,0);
         source=a.label("",12,MUTED,false);
         a.add(heading,source,0,FILL,1);
@@ -112,9 +113,9 @@ final class DailyHome extends ScrollView {
     private TextView change(LinearLayout row,Runnable action){
         TextView button=a.label("换一批",13,MUTED,true);
         android.graphics.drawable.Drawable icon=a.getDrawable(R.drawable.refresh).mutate();
-        icon.setBounds(0,0,a.dp(16),a.dp(16));icon.setTint(MUTED);
+        icon.setBounds(0,0,a.dp(16),a.dp(16));a.palette.tint(icon,MUTED);
         button.setCompoundDrawables(icon,null,null,null);button.setCompoundDrawablePadding(a.dp(5));
-        a.buttonBg(button,0,18);a.pad(button,7,0);
+        a.buttonBg(button,CLEAR,18);a.pad(button,7,0);
         button.setOnClickListener(v->{a.bounce(v);action.run();});
         a.add(row,button,WRAP,44,0);return button;
     }
@@ -229,17 +230,16 @@ final class DailyHome extends ScrollView {
             a.add(this,origin,FILL,19,0);
         }
         private void clearStyle(){
-            art.clearColorFilter();a.pad(art,0,0);art.setBackground(a.rounded(SOFT,16));
+            a.palette.icon(art,null);a.pad(art,0,0);art.setBackground(a.rounded(SOFT,16));
         }
         void showLocal(Playlist p){
             Track first=a.player().local(p.ids.get(0));
             clearStyle();
             if(p.id==Playlist.FAVORITES){
-                GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                        new int[]{0xffb44c73,0xff742d56,0xff3e284d});
+                GradientDrawable bg=a.palette.gradient(GradientDrawable.Orientation.TL_BR,HERO,SELECTED,HERO_END);
                 bg.setCornerRadius(a.dp(16));art.setBackground(bg);
                 art.setTag(null);art.setImageResource(R.drawable.heart);
-                art.setColorFilter(0xffffcddd);a.pad(art,width/4,width/4);
+                a.palette.icon(art,HERO_TEXT);a.pad(art,width/4,width/4);
             }else if(first!=null)a.thumbnail(art,first);
             name.setText(p.name);origin.setText("本地 · "+p.ids.size()+"首");
             setOnClickListener(v->a.openList(p.id,true));

@@ -1,10 +1,10 @@
 <resources>
     <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#FF6685</item>
-        <item name="android:windowBackground">#101015</item>
-        <item name="android:statusBarColor">#17131C</item>
-        <item name="android:navigationBarColor">#15151B</item>
+        <item name="android:colorAccent">#C51840</item>
+        <item name="android:windowBackground">@color/launch_surface</item>
+        <item name="android:statusBarColor">@color/launch_surface</item>
+        <item name="android:navigationBarColor">@color/launch_surface</item>
         <item name="android:windowNoTitle">true</item>
     </style>
     <style name="RelaxerSheetMotion">

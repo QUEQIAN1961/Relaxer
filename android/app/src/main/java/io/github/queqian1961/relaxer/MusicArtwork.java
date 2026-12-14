@@ -17,6 +17,20 @@ final class MusicArtwork extends Drawable {
         {0xff192e60,0xff628dea,0xffeefaff,0xff394da1,0xff262456,0xff0b1122}
     };
     private final int type, seed;
+    private int[] panorama;
+
+    static MusicArtwork panorama(Appearance palette,int seed){
+        MusicArtwork sky=new MusicArtwork(PANORAMA,seed);
+        sky.panorama=new int[6];
+        palette.bind(sky,view->{
+            int[] colors=view.panorama;
+            colors[0]=palette.color(Tone.SKY);colors[1]=palette.color(Tone.HORIZON);
+            colors[2]=palette.color(Tone.SUN);colors[3]=palette.color(Tone.RIDGE);
+            colors[4]=palette.color(Tone.FOREST);colors[5]=palette.color(Tone.LAKE);
+            view.invalidateSelf();
+        });
+        return sky;
+    }
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private static final Shader.TileMode CLAMP = Shader.TileMode.CLAMP;
@@ -85,7 +99,7 @@ final class MusicArtwork extends Drawable {
 
     private void landscape(Canvas c, float width) {
         boolean wide = type == PANORAMA;
-        int[] colors = PALETTES[Math.floorMod(seed, PALETTES.length)];
+        int[] colors = panorama!=null?panorama:PALETTES[Math.floorMod(seed, PALETTES.length)];
         float x = width * (wide ? .75f : .42f + Math.floorMod(seed, 22) / 100f);
         float y = wide ? 40 : 38;
         float r = wide ? 17 : 14;
@@ -155,7 +169,8 @@ final class MusicArtwork extends Drawable {
             c.restore();
         }
         if(wide){
-            grad(0,0,width*.8f,0,0xe529142e,0x8a431638,0x00210d24);
+            int shadow=colors[5]&0xffffff;
+            grad(0,0,width*.8f,0,0xe5000000|shadow,0x92000000|shadow,shadow);
             c.drawPaint(p);
         }
     }

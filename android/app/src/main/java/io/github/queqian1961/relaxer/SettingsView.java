@@ -1,7 +1,7 @@
 package io.github.queqian1961.relaxer;
 
+import static io.github.queqian1961.relaxer.Tone.*;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -14,7 +14,7 @@ import static io.github.queqian1961.relaxer.MainActivity.*;
 /** Settings share the same navigation stack, mini player, and audio service as the library. */
 final class SettingsView extends LinearLayout {
     static final int ROOT=0, EQ=1, MIDI=2, ABOUT=3;
-    private static final int FILL=-1, WRAP=-2, PANEL=0xff201e28;
+    private static final int FILL=-1, WRAP=-2;
     private static final String[] TITLES={"设置","均衡器","MIDI 音色","关于 Relaxer"};
     private final MainActivity a;
     private final SharedPreferences prefs;
@@ -127,23 +127,23 @@ final class SettingsView extends LinearLayout {
         a.add(target,note,FILL,WRAP,0);
         return note;
     }
-    private ImageView badge(int glyph,int tint){
+    private ImageView badge(int glyph,Tone tint){
         ImageView image=new ImageView(a);image.setImageResource(glyph);
-        image.setColorFilter(tint);image.setBackground(a.rounded(MusicArtwork.blend(PANEL,tint,.16f),12));
+        a.palette.icon(image,tint);image.setBackground(a.rounded(SELECTED,12));
         int pad=a.dp(8);image.setPadding(pad,pad,pad,pad);
         return image;
     }
-    private TextView item(LinearLayout target,int glyph,int tint,String name,String hint,Runnable action){
+    private TextView item(LinearLayout target,int glyph,Tone tint,String name,String hint,Runnable action){
         LinearLayout line=a.row();
         line.setPadding(a.dp(14),0,a.dp(14),0);
-        a.buttonBg(line,0,16);
+        a.buttonBg(line,CLEAR,16);
         a.add(line,badge(glyph,tint),36,36,0);
         TextView label=a.label(name,16,INK,true);
         a.add(line,label,WRAP,44,0);a.margin(label,12,0,6,0);
         TextView value=a.label(hint,13,MUTED,false);
         value.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
         a.add(line,value,0,44,1);
-        ImageView arrow=new ImageView(a);arrow.setImageResource(R.drawable.forward);arrow.setColorFilter(MUTED);
+        ImageView arrow=new ImageView(a);arrow.setImageResource(R.drawable.forward);a.palette.icon(arrow,MUTED);
         a.add(line,arrow,17,17,0);a.margin(arrow,6,0,0,0);
         line.setOnClickListener(v->action.run());
         a.add(target,line,FILL,56,0);
@@ -153,7 +153,7 @@ final class SettingsView extends LinearLayout {
         private final Paint brush=new Paint(Paint.ANTI_ALIAS_FLAG);
         private android.animation.ValueAnimator animator;
         private float position;
-        PillSwitch(){super(a);setButtonDrawable(null);setBackground(null);}
+        PillSwitch(){super(a);setButtonDrawable(null);setBackground(null);a.palette.bind(this,View::invalidate);}
         @Override public CharSequence getAccessibilityClassName(){return Switch.class.getName();}
         @Override public void setChecked(boolean checked){
             super.setChecked(checked);
@@ -167,13 +167,13 @@ final class SettingsView extends LinearLayout {
         }
         @Override protected void onDraw(Canvas c){
             float mid=getHeight()/2f,x=getWidth()/2f;
-            brush.setColor(MusicArtwork.blend(0xff54525f,RED,position));
+            brush.setColor(MusicArtwork.blend(a.palette.color(TRACK),a.palette.color(PRIMARY),position));
             c.drawRoundRect(x-a.dp(22),mid-a.dp(13),x+a.dp(22),mid+a.dp(13),a.dp(13),a.dp(13),brush);
-            brush.setColor(INK);
+            brush.setColor(MusicArtwork.blend(Color.WHITE,a.palette.color(ON_PRIMARY),position));
             c.drawCircle(x+(2*position-1)*a.dp(9),mid,a.dp(10),brush);
         }
     }
-    private void toggle(LinearLayout target,int icon,int tint,String text,String key,boolean fallback,Runnable changed){
+    private void toggle(LinearLayout target,int icon,Tone tint,String text,String key,boolean fallback,Runnable changed){
         LinearLayout row=a.row();
         row.setPadding(a.dp(14),0,a.dp(14),0);
         a.add(row,badge(icon,tint),36,36,0);
@@ -187,37 +187,80 @@ final class SettingsView extends LinearLayout {
             changed.run();tick();
         });
         a.add(row,toggle,48,48,0);
-        a.buttonBg(row,0,16);row.setOnClickListener(v->toggle.toggle());
+        a.buttonBg(row,CLEAR,16);row.setOnClickListener(v->toggle.toggle());
         a.add(target,row,FILL,56,0);
+    }
+    private void appearanceSelector(){
+        heading("外观");
+        LinearLayout group=a.row();
+        group.setBackground(a.rounded(PANEL,21));
+        a.pad(group,5,5);
+        a.add(content,group,FILL,60,0);
+        int[] icons={R.drawable.automatic,R.drawable.sun,R.drawable.moon};
+        for(AppearanceMode mode:AppearanceMode.values()){
+            LinearLayout option=a.row();
+            option.setGravity(Gravity.CENTER);
+            option.setContentDescription(mode.title);
+            option.setFocusable(true);
+            ImageView image=new ImageView(a);
+            image.setImageResource(icons[mode.ordinal()]);
+            a.add(option,image,18,18,0);
+            a.margin(image,0,0,6,0);
+            TextView text=a.label(mode.title,14,MUTED,true);
+            text.setGravity(Gravity.CENTER);
+            text.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            a.add(option,text,WRAP,FILL,0);
+            int width=getResources().getConfiguration().screenWidthDp;
+            if(width<355 || getResources().getConfiguration().fontScale>1.15f)image.setVisibility(GONE);
+            a.add(group,option,0,FILL,mode==AppearanceMode.SYSTEM?1.28f:1);
+            option.setOnClickListener(v->{
+                if(a.appearance()==mode)return;
+                a.appearance(mode);
+                markAppearance(group);
+                a.bounce(v);
+            });
+        }
+        markAppearance(group);
+    }
+    private void markAppearance(LinearLayout group){
+        for(int i=0;i<group.getChildCount();i++){
+            LinearLayout item=(LinearLayout)group.getChildAt(i);
+            boolean selected=i==a.appearance().ordinal();
+            item.setSelected(selected);
+            Tone tint=selected?ACCENT:MUTED;
+            a.palette.text((TextView)item.getChildAt(1),tint);
+            a.palette.icon((ImageView)item.getChildAt(0),tint);
+            a.buttonBg(item,selected?SELECTED:CLEAR,16);
+        }
     }
     private void overview(){
         LinearLayout hero=a.row();
-        GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xff673049,0xff41304e,0xff2e253e});
+        GradientDrawable bg=a.palette.gradient(GradientDrawable.Orientation.TL_BR,HERO,SELECTED,HERO_END);
         bg.setCornerRadius(a.dp(21));hero.setBackground(bg);
         hero.setPadding(a.dp(18),0,a.dp(18),0);
         LinearLayout text=a.column();
         a.add(text,a.label("定时关闭",19,INK,true),FILL,32,0);
-        timer=a.label("未开启",14,0xffffc5d6,false);
+        timer=a.label("未开启",14,HERO_TEXT,false);
         a.add(text,timer,FILL,23,0);
         a.add(hero,text,0,WRAP,1);
-        a.add(hero,badge(R.drawable.moon,0xffffabc4),46,46,0);
+        a.add(hero,badge(R.drawable.moon,ACCENT),46,46,0);
         hero.setOnClickListener(v->a.timeSheet());
         a.add(content,hero,FILL,82,0);
+        appearanceSelector();
         heading("音频");
         LinearLayout sound=panel();
-        eqSummary=item(sound,R.drawable.equalizer,RED,"均衡器","",()->open(EQ));
-        bankSummary=item(sound,R.drawable.piano,0xffc1a1ff,"MIDI 音色","",()->open(MIDI));
+        eqSummary=item(sound,R.drawable.equalizer,ACCENT,"均衡器","",()->open(EQ));
+        bankSummary=item(sound,R.drawable.piano,ACCENT,"MIDI 音色","",()->open(MIDI));
         heading("播放与界面");
         LinearLayout app=panel();
-        toggle(app,R.drawable.history,0xff83c6ff,"记住播放进度","remember",true,()->{
+        toggle(app,R.drawable.history,ACCENT,"记住播放进度","remember",true,()->{
             if(a.player()!=null)a.player().updateRemember();
         });
-        toggle(app,R.drawable.spark,0xffffb76d,"界面动效","motion",true,()->{});
-        toggle(app,R.drawable.discover,RED,"首页在线推荐","recommend",true,a::refreshHome);
-        toggle(app,R.drawable.lyrics,0xff72d6c0,"歌词常亮","awake",false,a::keepLyricsAwake);
+        toggle(app,R.drawable.spark,ACCENT,"界面动效","motion",true,()->{});
+        toggle(app,R.drawable.discover,ACCENT,"首页在线推荐","recommend",true,a::refreshHome);
+        toggle(app,R.drawable.lyrics,ACCENT,"歌词常亮","awake",false,a::keepLyricsAwake);
         heading("缓存");
-        cacheSummary=item(panel(),R.drawable.reset,0xff8eddd0,"封面缓存","",()->{
+        cacheSummary=item(panel(),R.drawable.reset,ACCENT,"封面缓存","",()->{
             a.confirm("清除封面缓存？","仅清除可重新加载的封面缩略图，不会删除音乐、歌单、下载或登录状态。",
                     "清除缓存",()->{
                         a.clearCoverCache();
@@ -226,7 +269,7 @@ final class SettingsView extends LinearLayout {
                     });
         });
         heading("更多");
-        item(panel(),R.drawable.info,0xffa2aaff,"关于 Relaxer","0.2.7 · 安卓预览",()->open(ABOUT));
+        item(panel(),R.drawable.info,ACCENT,"关于 Relaxer","0.2.7 · 安卓预览",()->open(ABOUT));
     }
     private final Runnable applyWhenReady=this::applyTone;
     private void applyTone(){
@@ -239,13 +282,13 @@ final class SettingsView extends LinearLayout {
         selected(v,on);return v;
     }
     private void selected(TextView v,boolean on){
-        v.setSelected(on);v.setTextColor(on?0xffff9fb4:INK);
-        a.buttonBg(v,on?0xff59273f:0xff2c2a36,18);
+        v.setSelected(on);a.palette.text(v,on?ACCENT:INK);
+        a.buttonBg(v,on?SELECTED:SOFT,18);
     }
     private void equalizer(){
         LinearLayout controls=panel();
-        toggle(controls,R.drawable.equalizer,RED,"启用均衡器","eq",false,this::applyTone);
-        toggle(controls,R.drawable.wave,0xffa1c5ff,"自动预留余量","headroom",true,this::applyTone);
+        toggle(controls,R.drawable.equalizer,ACCENT,"启用均衡器","eq",false,this::applyTone);
+        toggle(controls,R.drawable.wave,ACCENT,"自动预留余量","headroom",true,this::applyTone);
         engine=a.label("播放时生效",13,MUTED,false);
         a.add(content,engine,FILL,34,0);a.margin(engine,6,2,0,0);
         curve=new Curve();
@@ -300,7 +343,7 @@ final class SettingsView extends LinearLayout {
         value.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
         SeekBar bar=new SeekBar(a);
         bar.setContentDescription(name);bar.setMax(max-min);bar.setProgress(now-min);
-        bar.setProgressTintList(ColorStateList.valueOf(RED));bar.setThumbTintList(ColorStateList.valueOf(INK));
+        a.palette.progress(bar);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar b){}
             public void onStopTrackingTouch(SeekBar b){}
@@ -316,14 +359,14 @@ final class SettingsView extends LinearLayout {
     }
     private void midi(){
         LinearLayout sounds=panel();
-        bankSummary=item(sounds,R.drawable.piano,0xffbc9eff,"当前音色","",()->{
+        bankSummary=item(sounds,R.drawable.piano,ACCENT,"当前音色","",()->{
             if(!prefs.contains("bankName")){a.importBank();return;}
             boolean custom=prefs.getBoolean("custom",false);
             a.confirm("切换音色库",custom?"恢复内置的GeneralUser GS音色库？":"切换到"+prefs.getString("bankName","自定义音色库")+"？",
                     "切换",()->{prefs.edit().putBoolean("custom",!custom).apply();tick();});
         });
-        item(sounds,R.drawable.add,RED,"导入音色库","SF2 / SF3",a::importBank);
-        item(sounds,R.drawable.library,0xff80d5ca,"导入MIDI歌曲","MID / MIDI",a::importMidi);
+        item(sounds,R.drawable.add,ACCENT,"导入音色库","SF2 / SF3",a::importBank);
+        item(sounds,R.drawable.library,ACCENT,"导入MIDI歌曲","MID / MIDI",a::importMidi);
         heading("合成参数");
         LinearLayout options=panel();
         slider(options,"混响","reverb",0,100,70,"%",i->{});
@@ -395,7 +438,7 @@ final class SettingsView extends LinearLayout {
             float[] gains=levels;
             float mid=getHeight()/2f, left=a.dp(20), dx=(getWidth()-2*left)/9;
             Path line=new Path();
-            p.setColor(0x25ffffff);p.setStrokeWidth(a.dp(1));
+            p.setColor(a.palette.color(LINE));p.setStrokeWidth(a.dp(1));
             c.drawLine(left,mid,getWidth()-left,mid,p);
             float last=0;
             for(int i=0;i<10;i++){
@@ -406,10 +449,10 @@ final class SettingsView extends LinearLayout {
             }
             Path fill=new Path(line);
             fill.lineTo(getWidth()-left,getHeight());fill.lineTo(left,getHeight());fill.close();
-            p.setShader(new LinearGradient(0,0,0,getHeight(),0xaaff547c,0x00ff547c,Shader.TileMode.CLAMP));
+            p.setShader(new LinearGradient(0,0,0,getHeight(),(a.palette.color(PRIMARY)&0xffffff)|0x99000000,a.palette.color(PRIMARY)&0xffffff,Shader.TileMode.CLAMP));
             c.drawPath(fill,p);p.setShader(null);
-            p.setColor(RED);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(a.dp(2));c.drawPath(line,p);
-            p.setStyle(Paint.Style.FILL);p.setColor(0xffffccdc);
+            p.setColor(a.palette.color(ACCENT));p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(a.dp(2));c.drawPath(line,p);
+            p.setStyle(Paint.Style.FILL);p.setColor(a.palette.color(ACCENT));
             for(int i=0;i<10;i++)c.drawCircle(left+i*dx,mid-gains[i]*(mid-a.dp(13))/12,a.dp(3),p);
         }
     }

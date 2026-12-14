@@ -1,8 +1,10 @@
 package io.github.queqian1961.relaxer;
 
+import static io.github.queqian1961.relaxer.Tone.*;
 import android.app.*;
 import android.content.*;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.net.Uri;
@@ -19,8 +21,6 @@ import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final int MUSIC = 10, LRC = 11, BANK = 12, MIDI = 13, FOLDER = 14, FILL = -1, WRAP = -2;
-    static final int BG = 0xff101015, BAR = 0xff15151b, SOFT = 0xff25252f;
-    static final int INK = 0xfffaf9fc, MUTED = 0xffaaa9b9, RED = 0xffff6685;
     private static final int HOME = 0, DISCOVER = 1, LIBRARY = 2, PLAYLISTS = 3, SEARCH = 5;
     private static final int TRACKS = 0, ALBUMS = 1, ARTISTS = 2;
     private static final String[] CATEGORIES = {"歌曲", "专辑", "歌手"};
@@ -79,7 +79,11 @@ public final class MainActivity extends Activity {
     private TextView lyricLink;
     private View addFirst, clearSearch;
     private LinearLayout playAll;
-    private Drawable browseBackground, playerBackground, playerInsets;
+    Appearance palette;
+    private AppearanceMode appearance;
+    private ThemeBackdrop browseBackground,settingsBackground;
+    private GradientDrawable playerBackground,playerInsets;
+    private int coverTone;
     private ProgressBar miniProgress;
     private EditText search;
     private SeekBar seek;
@@ -114,11 +118,15 @@ public final class MainActivity extends Activity {
             groupTop=state.getInt("groupTop");
             groupOffset=state.getInt("groupOffset");
         }
+        platforms=new PlatformPanel(this);
+        appearance=AppearanceMode.read(preferences.getString("appearance",""));
+        palette=new Appearance(appearance,getResources().getConfiguration(),platform());
+        palette.systemBars(getWindow());
         root = new FrameLayout(this);
         browser=column();
         root.addView(browser,new FrameLayout.LayoutParams(FILL,FILL));
-        browseBackground = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xff211722, BG, BG});
+        browseBackground=new ThemeBackdrop(palette,dp(252));
+        settingsBackground=new ThemeBackdrop(palette,dp(252));
         root.setBackground(browseBackground);
         FrameLayout pages=new FrameLayout(this);
         add(browser,pages,FILL,0,1);
@@ -126,7 +134,6 @@ public final class MainActivity extends Activity {
             collectionOrigin=state.getInt("collectionOrigin",DISCOVER);
             historyOrigin=state.getInt("historyOrigin",HOME);
         }
-        platforms=new PlatformPanel(this);
         buildLibrary();
         home=new DailyHome(this,state);
         add(library,home,FILL,0,1);
@@ -136,12 +143,12 @@ public final class MainActivity extends Activity {
         discover = new DiscoverView(this, state,playlists.profileEntry);
         add(library, discover, FILL, 0, 1);
         settings=new SettingsView(this,state);
-        settings.setBackground(browseBackground.getConstantState().newDrawable());
+        settings.setBackground(settingsBackground);
         settings.setClickable(true);
         pages.addView(settings,new FrameLayout.LayoutParams(FILL,FILL));
         settings.setVisibility(settingsActive()?View.VISIBLE:View.GONE);
         bottomBar = landscape() ? row() : column();
-        if (landscape()) bottomBar.setBackgroundColor(BAR);
+        bottomBar.setBackground(rounded(BAR,0));
         add(browser, bottomBar, FILL, WRAP, 0);
         buildMini();
         buildDock();
@@ -155,6 +162,14 @@ public final class MainActivity extends Activity {
                         | WindowInsets.Type.ime());
                 v.setPadding(b.left, b.top, b.right, b.bottom);
                 menu.safeArea(b.left,b.top,b.bottom);
+                if(Build.VERSION.SDK_INT>=35){
+                    Insets taps=insets.getInsets(WindowInsets.Type.tappableElement());
+                    Insets nav=Insets.min(taps,insets.getInsets(WindowInsets.Type.navigationBars()));
+                    palette.buttonNavigation(getWindow(),!nav.equals(Insets.NONE));
+                    menu.navigationArea(nav.left,nav.right,nav.bottom);
+                }
+                browseBackground.insets(0,b.bottom);
+                settingsBackground.insets(b.top,0);
                 boolean oldKeyboard = keyboard;
                 keyboard = insets.isVisible(WindowInsets.Type.ime());
                 updateChrome();
@@ -206,6 +221,10 @@ public final class MainActivity extends Activity {
         }
         @Override public void onServiceDisconnected(ComponentName name) { service = null; }
     };
+    @Override public void onWindowFocusChanged(boolean focused){
+        super.onWindowFocusChanged(focused);
+        if(focused && palette!=null)palette.systemBars(getWindow());
+    }
     @Override protected void onStart() {
         super.onStart();
         bound = bindService(new Intent(this, PlayerService.class), connection, BIND_AUTO_CREATE);
@@ -221,6 +240,7 @@ public final class MainActivity extends Activity {
         super.onStop();
     }
     @Override protected void onDestroy() {
+        palette.dispose();
         menu.dispose();
         if (sheet != null) sheet.dismiss();
         platforms.close();
@@ -303,7 +323,25 @@ public final class MainActivity extends Activity {
     void refreshHome(){home.bind();}
     PlatformPanel platforms(){return platforms;}
     MusicPlatform platform(){return platforms.current();}
+    AppearanceMode appearance(){return appearance;}
+    void appearance(AppearanceMode mode){
+        if(mode==appearance)return;
+        appearance=mode;
+        preferences.edit().putString("appearance",mode.name()).apply();
+        updateAppearance(getResources().getConfiguration());
+    }
+    @Override public void onConfigurationChanged(Configuration config){
+        super.onConfigurationChanged(config);
+        if(palette!=null)updateAppearance(config);
+    }
+    private void updateAppearance(Configuration config){
+        palette.change(appearance,config,platform(),motion() && root.isShown());
+        palette.systemBars(getWindow());
+        menu.invalidate();
+        if(sheet!=null && sheet.isShowing())palette.systemBars(sheet.getWindow());
+    }
     void platformChanged(boolean switching){
+        if(switching)updateAppearance(getResources().getConfiguration());
         boolean exitProfile=page==DISCOVER && discover.inProfile() && (switching || !MusicAccount.saved(platform()));
         if(exitProfile){
             discover.resetCollection();
@@ -456,7 +494,7 @@ public final class MainActivity extends Activity {
         TextView msg=tip;
         msg.setSingleLine(false);msg.setMaxLines(3);msg.setGravity(Gravity.CENTER);
         msg.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        msg.setBackground(rounded(0xfa393642,21));pad(msg,19,13);msg.setElevation(dp(12));
+        msg.setBackground(rounded(PANEL,21));pad(msg,19,13);msg.setElevation(dp(12));
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM);
         lp.setMargins(dp(20),0,dp(20),root.getPaddingBottom()+dp(10)+(bottomBar.isShown()?bottomBar.getHeight():0));
         parent.addView(msg,lp);enter(msg,0,10);
@@ -490,7 +528,7 @@ public final class MainActivity extends Activity {
                     public long getItemId(int i){return i;}
                     public View getView(int i,View view,ViewGroup parent){
                         TextView label=view==null?new TextView(MainActivity.this):(TextView)view;
-                        label.setTextColor(INK);label.setTextSize(13);label.setText(getItem(i));pad(label,18,0);
+                        palette.text(label,INK);label.setTextSize(13);label.setText(getItem(i));pad(label,18,0);
                         return label;
                     }
                 });
@@ -628,21 +666,31 @@ public final class MainActivity extends Activity {
         p.addView(v, new LinearLayout.LayoutParams(w > 0 ? dp(w) : w, h > 0 ? dp(h) : h, weight));
     }
     void pad(View v, int x, int y) { v.setPadding(dp(x), dp(y), dp(x), dp(y)); }
-    GradientDrawable rounded(int color, int radius) {
+    GradientDrawable rounded(Tone color, int radius) {
         GradientDrawable g = new GradientDrawable();
-        g.setColor(color);
+        if(color==WHITE || color==CLEAR)g.setColor(palette.color(color));
+        else palette.bind(g,d->d.setColor(palette.color(color)));
         g.setCornerRadius(dp(radius));
         return g;
     }
-    void buttonBg(View v, int color, int radius) {
-        v.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30ffffff), rounded(color, radius),
-                rounded(Color.WHITE, radius)));
+    GradientDrawable searchField(){
+        GradientDrawable fill=palette.gradient(GradientDrawable.Orientation.LEFT_RIGHT,SOFT,SELECTED);
+        fill.setCornerRadius(dp(22));
+        return fill;
     }
-    TextView label(String s, int size, int color, boolean bold) {
+    void buttonBg(View v, Tone color, int radius) {
+        ripple(v,rounded(color,radius),radius);
+    }
+    void ripple(View view,Drawable fill,int radius){
+        RippleDrawable ripple=new RippleDrawable(ColorStateList.valueOf(palette.color(RIPPLE)),fill,rounded(WHITE,radius));
+        palette.bind(ripple,d->d.setColor(ColorStateList.valueOf(palette.color(RIPPLE))));
+        view.setBackground(ripple);
+    }
+    TextView label(String s, int size, Tone color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(size);
-        t.setTextColor(color);
+        palette.text(t,color);
         t.setGravity(Gravity.CENTER_VERTICAL);
         t.setSingleLine();
         t.setEllipsize(TextUtils.TruncateAt.END);
@@ -652,11 +700,11 @@ public final class MainActivity extends Activity {
     ImageButton icon(int res, String desc, View.OnClickListener cb) {
         ImageButton v = new ImageButton(this);
         v.setImageResource(res);
-        v.setColorFilter(INK);
+        palette.icon(v,INK);
         v.setContentDescription(desc);
         v.setScaleType(ImageView.ScaleType.FIT_CENTER);
         pad(v, 12, 12);
-        buttonBg(v, Color.TRANSPARENT, 28);
+        buttonBg(v, CLEAR, 28);
         v.setOnClickListener(cb);
         return v;
     }
@@ -670,10 +718,10 @@ public final class MainActivity extends Activity {
     void margin(View v, int left, int top, int right, int bottom) {
         ((ViewGroup.MarginLayoutParams)v.getLayoutParams()).setMargins(dp(left),dp(top),dp(right),dp(bottom));
     }
-    private ImageView glyph(int resource, int tint) {
+    private ImageView glyph(int resource, Tone tint) {
         ImageView view = new ImageView(this);
         view.setImageResource(resource);
-        view.setColorFilter(tint);
+        palette.icon(view,tint);
         view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return view;
     }
@@ -711,7 +759,7 @@ public final class MainActivity extends Activity {
 
     private void buildDock() {
         dock = row();
-        dock.setBackgroundColor(BAR);
+        dock.setBackground(rounded(BAR,0));
         pad(dock, 6, 0);
         add(bottomBar, dock, landscape() ? 0 : FILL, shortScreen() ? 56 : 68, landscape() ? 1 : 0);
         for (int i = 0; i < destinations.length; i++) {
@@ -721,19 +769,34 @@ public final class MainActivity extends Activity {
             button.setOnClickListener(v -> {navigate(key==2?PLAYLISTS:key, TRACKS);bounce(navIcon[key]);});
             button.setContentDescription(DESTINATIONS[i]);
             button.setFocusable(true);
-            buttonBg(button, Color.TRANSPARENT, 20);
+            buttonBg(button, CLEAR, 20);
             navIcon[i] = glyph(NAV_ICONS[i], MUTED);
             navText[i] = label(DESTINATIONS[i], 12, MUTED, false);
             navText[i].setGravity(Gravity.CENTER);
-            add(button, navIcon[i], 24, 24, 0);
+            StateListDrawable indicator=new StateListDrawable();
+            indicator.addState(new int[]{android.R.attr.state_selected},rounded(SELECTED,16));
+            indicator.addState(new int[0],rounded(CLEAR,16));
+            navIcon[i].setBackground(indicator);
+            navIcon[i].setDuplicateParentStateEnabled(true);
+            navIcon[i].setScaleType(ImageView.ScaleType.FIT_CENTER);
+            pad(navIcon[i],0,4);
+            add(button, navIcon[i], 52, 32, 0);
             add(button, navText[i], FILL, 19, 0);
-            margin(navText[i], 0, 3, 0, 0);
+            margin(navText[i], 0, 1, 0, 0);
             add(dock, button, 0, FILL, 1);
         }
     }
+    private void updateMiniFill(GradientDrawable d){
+        d.setColors(new int[]{MusicArtwork.blend(palette.color(PANEL),coverTone,.1f),
+                palette.color(SOFT),palette.color(SELECTED)});
+    }
     private void buildMini() {
         mini = column();
-        mini.setBackground(rounded(SOFT,15));
+        GradientDrawable miniFill=new GradientDrawable();
+        miniFill.setCornerRadius(dp(17));
+        miniFill.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
+        palette.bind(miniFill,this::updateMiniFill);
+        mini.setBackground(miniFill);
         mini.setClipToOutline(true);
         add(bottomBar, mini, landscape() ? 0 : FILL, WRAP, landscape() ? (narrowLandscape() ? .92f : 1.1f) : 0);
         margin(mini, 12, 5, landscape() ? 0 : 12, 6);
@@ -744,7 +807,7 @@ public final class MainActivity extends Activity {
         open.setOnClickListener(v -> expand(true));
         open.setOnTouchListener(new PlayerGestures());
         open.setFocusable(true);
-        buttonBg(open, 0, 10);
+        buttonBg(open, CLEAR, 10);
         thumb = image(9);
         add(open, thumb, 44, 44, 0);
         LinearLayout meta = column();
@@ -757,14 +820,14 @@ public final class MainActivity extends Activity {
         add(strip,open,0,FILL,1);
         open.setContentDescription("展开播放器");
         miniPlay = icon(R.drawable.play,"播放",v -> toggle());
+        palette.icon(miniPlay,PRIMARY);
         pad(miniPlay,9,9);
         add(strip,miniPlay,48,48,0);
         if (!narrowLandscape())
             add(strip,icon(R.drawable.next,"下一首",v -> next()),48,48,0);
         add(strip,icon(R.drawable.queue,"播放队列",v -> upcoming()),48,48,0);
         miniProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        miniProgress.setProgressTintList(ColorStateList.valueOf(RED));
-        miniProgress.setProgressBackgroundTintList(ColorStateList.valueOf(0x23ffffff));
+        palette.progress(miniProgress);
         miniProgress.setPadding(0,0,0,0);
         add(mini,miniProgress,FILL,3,0);
     }
@@ -806,7 +869,7 @@ public final class MainActivity extends Activity {
         goBack = icon(R.drawable.back,"返回",v -> onBackPressed());
         add(header,goBack,48,48,0);
         margin(goBack,-14,0,0,0);
-        logo = glyph(R.drawable.mark, RED);
+        logo = glyph(R.drawable.mark, ACCENT);
         add(header,logo,30,30,0);
         margin(logo,0,0,10,0);
         heading = label("Relaxer",26,INK,true);
@@ -845,9 +908,9 @@ public final class MainActivity extends Activity {
         resultsHeader = row();
         resultsHeader.setPadding(dp(18),0,dp(8),0);
         playAll = row();
-        add(playAll,glyph(R.drawable.play,RED),24,24,0);
+        add(playAll,glyph(R.drawable.play,ACCENT),24,24,0);
         add(playAll,label("播放全部",15,INK,true),WRAP,48,0);
-        buttonBg(playAll,0,12);
+        buttonBg(playAll,CLEAR,12);
         playAll.setOnClickListener(v -> {
             if (service == null || rows.isEmpty()) return;
             dismissKeyboard();
@@ -889,7 +952,7 @@ public final class MainActivity extends Activity {
         empty = column();
         empty.setGravity(Gravity.CENTER);
         add(library,empty,FILL,0,1);
-        emptyArt = glyph(R.drawable.headphones,RED);
+        emptyArt = glyph(R.drawable.headphones,ACCENT);
         add(empty,emptyArt,42,42,0);
         emptyTitle = label("",19,INK,true);
         emptyTitle.setGravity(Gravity.CENTER);
@@ -898,9 +961,9 @@ public final class MainActivity extends Activity {
         emptyText = label("",14,MUTED,false);
         emptyText.setGravity(Gravity.CENTER);
         add(empty,emptyText,FILL,28,0);
-        TextView action = label("导入音乐",15,Color.WHITE,true);
+        TextView action = label("导入音乐",15,ON_PRIMARY,true);
         action.setGravity(Gravity.CENTER);
-        buttonBg(action,0xffcf395b,24);
+        buttonBg(action,PRIMARY,24);
         action.setOnClickListener(v -> importMusic());
         addFirst = action;
         add(empty,action,152,48,0);
@@ -916,7 +979,7 @@ public final class MainActivity extends Activity {
     }
     private void buildSearch() {
         searchBar = row();
-        searchBar.setBackground(rounded(SOFT,16));
+        searchBar.setBackground(searchField());
         searchBar.setPadding(0,0,0,0);
         add(library,searchBar,FILL,50,0);
         margin(searchBar,16,6,16,8);
@@ -928,8 +991,7 @@ public final class MainActivity extends Activity {
         search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
                 | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         search.setOnEditorActionListener((v, action, event) -> { dismissKeyboard(); return true; });
-        search.setTextColor(INK);
-        search.setHintTextColor(MUTED);
+        palette.input(search);
         search.setBackground(null);
         pad(search,2,0);
         add(searchBar,search,0,FILL,1);
@@ -983,10 +1045,10 @@ public final class MainActivity extends Activity {
         if(page==DISCOVER && collectionOrigin==PLAYLISTS)origin=PLAYLISTS;
         for(int i=0;i<destinations.length;i++) {
             boolean on = (origin==PLAYLISTS?2:origin)==i;
-            int tint = on ? RED : MUTED;
+            Tone tint = on ? ACCENT : MUTED;
             destinations[i].setSelected(on);
-            navText[i].setTextColor(tint);
-            navIcon[i].setColorFilter(tint);
+            palette.text(navText[i],tint);
+            palette.icon(navIcon[i],on?PRIMARY:MUTED);
         }
         discover.display(page == DISCOVER, service);
         if(landing)home.bind();
@@ -999,8 +1061,8 @@ public final class MainActivity extends Activity {
         for(int i=0;i<tabs.length;i++) {
             boolean on = category==i;
             tabs[i].setSelected(on);
-            tabs[i].setTextColor(on?RED:MUTED);
-            buttonBg(tabs[i],on?0xff39232f:0,14);
+            palette.text(tabs[i],on?ACCENT:MUTED);
+            buttonBg(tabs[i],on?SELECTED:CLEAR,14);
         }
         if (service==null || !service.ready()) {
             visible(songs,false);
@@ -1032,7 +1094,7 @@ public final class MainActivity extends Activity {
         boolean none=rows.isEmpty();
         visible(resultsHeader,!landing && !none && !(keyboard && landscape()));
         visible(sort,!showGroups() && !history && !listPage);
-        sort.setColorFilter(alphabetical ? RED : MUTED);
+        palette.icon(sort,alphabetical ? ACCENT : MUTED);
         visible(playAll,!showGroups());
         counter.setText(showGroups() ? groupNames.size()+(category == ARTISTS ? " 位歌手" : " 张专辑") :
                 rows.size()+" 首   ·   "+time(ms));
@@ -1084,7 +1146,7 @@ public final class MainActivity extends Activity {
             add(this,text,0,WRAP,1);
             like.setFocusable(false);
             menu.setFocusable(false);
-            menu.setColorFilter(MUTED);
+            palette.icon(menu,MUTED);
             add(this,like,48,48,0);
             add(this,menu,48,48,0);
             swipe=new SwipeRow(MainActivity.this,songActions,this,text);
@@ -1093,7 +1155,7 @@ public final class MainActivity extends Activity {
             removeAction=swipe.action(R.drawable.trash,"移除",true);
             swipe.onAction(next,()->service.enqueue(((Track)getTag()).id,true));
             swipe.onAction(addList,()->playlists.addSong((Track)getTag()));
-            buttonBg(this,0,12);
+            buttonBg(this,CLEAR,12);
             setOnLongClickListener(v->{options((Track)getTag());return true;});
         }
         void bind(Track t) {
@@ -1108,7 +1170,7 @@ public final class MainActivity extends Activity {
                 else if(t.favorite) service.setFavorite(t);
             });
             name.setText(t.title);
-            name.setTextColor(service!=null && service.current()!=null && service.current().id==t.id ? RED : INK);
+            palette.text(name,service!=null && service.current()!=null && service.current().id==t.id ? ACCENT : INK);
             by.setText(t.midi && t.duration==0?"MIDI  ·  首次播放时合成":(t.platform==null?"":t.platform.title+" · ")+credit(t)+"  ·  "+time(t.duration));
             menu.setTag(t);
             like.setTag(t);
@@ -1169,7 +1231,7 @@ public final class MainActivity extends Activity {
     }
     private void setHeart(ImageButton v, boolean on) {
         v.setImageResource(on ? R.drawable.heart : R.drawable.outline);
-        v.setColorFilter(on ? RED : MUTED);
+        palette.icon(v,on ? ACCENT : MUTED);
         v.setContentDescription(on ? "取消收藏" : "收藏");
     }
 
@@ -1181,8 +1243,8 @@ public final class MainActivity extends Activity {
         sheet = new Dialog(this,android.R.style.Theme_Material_NoActionBar_TranslucentDecor);
         sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout content = column();
-        GradientDrawable panel = rounded(0xff211f29,26);
-        panel.setStroke(dp(1),0x18ffffff);
+        GradientDrawable panel = rounded(PANEL,26);
+        palette.bind(panel,d->{d.setColor(palette.color(PANEL));d.setStroke(dp(1),palette.color(LINE));});
         content.setBackground(panel);
         content.setClipToOutline(true);
         content.setPadding(0,dp(10),0,dp(13));
@@ -1197,7 +1259,7 @@ public final class MainActivity extends Activity {
             });
         }
         View handle = new View(this);
-        handle.setBackground(rounded(0xff5e5d6b,2));
+        handle.setBackground(rounded(TRACK,2));
         add(content,handle,36,4,0);
         ((LinearLayout.LayoutParams)handle.getLayoutParams()).gravity=Gravity.CENTER_HORIZONTAL;
         LinearLayout caption = row();
@@ -1236,6 +1298,7 @@ public final class MainActivity extends Activity {
         sheet.setContentView(outside);
         sheet.setCanceledOnTouchOutside(true);
         Window w = sheet.getWindow();
+        palette.systemBars(w);
         w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         w.setGravity(Gravity.BOTTOM);
         w.setWindowAnimations(motion()?R.style.RelaxerSheetMotion:0);
@@ -1273,8 +1336,14 @@ public final class MainActivity extends Activity {
         return sheet;
     }
     void confirm(String title,String text,String action,Runnable accept){
+        confirm(title,text,action,accept,false);
+    }
+    void confirmRemoval(String title,String text,String action,Runnable accept){
+        confirm(title,text,action,accept,true);
+    }
+    private void confirm(String title,String text,String action,Runnable accept,boolean destructive){
         LinearLayout panel=sheetContent(title);
-        TextView body=label(text,15,0xffc9c5d3,false);
+        TextView body=label(text,15,MUTED,false);
         body.setSingleLine(false);
         body.setMaxLines(5);
         body.setLineSpacing(dp(4),1);
@@ -1286,9 +1355,9 @@ public final class MainActivity extends Activity {
         pad(actions,14,4);
         add(panel,actions,FILL,60,0);
         TextView cancel=label("取消",15,INK,true);
-        TextView ok=label(action,15,Color.WHITE,true);
+        TextView ok=label(action,15,destructive?WHITE:ON_PRIMARY,true);
         cancel.setGravity(Gravity.CENTER);ok.setGravity(Gravity.CENTER);
-        buttonBg(cancel,0xff35333f,24);buttonBg(ok,0xffcd385b,24);
+        buttonBg(cancel,RAISED,24);buttonBg(ok,destructive?DELETE:PRIMARY,24);
         add(actions,cancel,0,48,1);add(actions,ok,0,48,1.28f);
         margin(ok,10,0,0,0);
         Dialog dialog=sheet;
@@ -1299,10 +1368,10 @@ public final class MainActivity extends Activity {
     void option(LinearLayout target,int icon,String text,Runnable cb) {
         LinearLayout button=row();
         pad(button,23,0);
-        buttonBg(button,0,12);
-        int color=icon==R.drawable.trash?RED:INK;
+        buttonBg(button,CLEAR,12);
+        Tone color=icon==R.drawable.trash?DANGER:INK;
         ImageView mark=glyph(icon,color);
-        if(icon==R.drawable.netease || icon==R.drawable.qq)mark.clearColorFilter();
+        if(icon==R.drawable.netease || icon==R.drawable.qq)palette.icon(mark,null);
         add(button,mark,22,22,0);
         TextView t=label(text,16,color,false);
         pad(t,16,0);
@@ -1341,7 +1410,7 @@ public final class MainActivity extends Activity {
         presentSheet();
     }
     private void confirmRemoval(Track t) {
-        confirm("移除《"+t.title+"》？",
+        confirmRemoval("移除《"+t.title+"》？",
                 "手机中的原文件会保留。收藏、歌单中的这首歌、播放记录和关联的歌词将一并移除。","移除",
                 ()->{if(service!=null)service.remove(t.id);});
     }
@@ -1354,12 +1423,17 @@ public final class MainActivity extends Activity {
         discover.cancelSelection();
         queuePanel=new QueuePanel();
     }
+    private GradientDrawable checkCircle(boolean checked){
+        GradientDrawable circle=rounded(checked?PRIMARY:CLEAR,12);
+        if(!checked)palette.bind(circle,d->d.setStroke(dp(1),palette.color(MUTED)));
+        return circle;
+    }
     private final class QueuePanel extends BaseAdapter {
         final SwipeRow.Group actions=new SwipeRow.Group();
         final ListView pending=new ListView(MainActivity.this);
         final Set<Long> checked=new HashSet<>();
-        final TextView edit=chip("多选",RED), all=chip("全选",INK), remove=chip("移除",RED);
-        final TextView now=label("",14,RED,false), count=label("",14,MUTED,false);
+        final TextView edit=chip("多选",ACCENT), all=chip("全选",INK), remove=chip("移除",DANGER);
+        final TextView now=label("",14,ACCENT,false), count=label("",14,MUTED,false);
         final TextView end=label("暂无待播歌曲",15,MUTED,false);
         final LinearLayout tools=row(), local=column();
         final Dialog dialog;
@@ -1413,10 +1487,10 @@ public final class MainActivity extends Activity {
             presentSheet();
         }
 
-        TextView chip(String title,int color) {
+        TextView chip(String title,Tone color) {
             TextView button=label(title,14,color,true);
             button.setGravity(Gravity.CENTER);
-            buttonBg(button,color==RED?0xff432834:0xff393844,19);
+            buttonBg(button,color==DANGER?DANGER_FILL:color==ACCENT?SELECTED:RAISED,19);
             return button;
         }
 
@@ -1520,20 +1594,27 @@ public final class MainActivity extends Activity {
                 boolean selected=checked.contains(t.id);
                 setSelected(selected);
                 number.setText(editing?(selected?"✓":""):String.valueOf(index+1));
-                number.setTextColor(selected?BG:MUTED);
-                GradientDrawable circle=rounded(selected?RED:0,12);
-                if(!selected)circle.setStroke(dp(1),MUTED);
-                number.setBackground(editing?circle:null);
+                palette.text(number,selected?ON_PRIMARY:MUTED);
+                number.setBackground(editing?checkCircle(selected):null);
                 number.setContentDescription(editing?(selected?"已选":"未选"):null);
                 name.setText(t.title);
-                name.setTextColor(selected?RED:INK);
+                palette.text(name,selected?ACCENT:INK);
                 by.setText(credit(t));
                 length.setText(time(t.duration));
                 thumbnail(cover,t);
             }
         }
     }
+    private void playerColors(GradientDrawable background){
+        int base=palette.color(BG);
+        background.setColors(new int[]{MusicArtwork.blend(palette.color(SELECTED),coverTone,.13f),
+                MusicArtwork.blend(base,coverTone,.08f),base});
+    }
     private void buildDetails() {
+        playerBackground=new GradientDrawable();
+        playerInsets=new GradientDrawable();
+        palette.bind(playerBackground,this::playerColors);
+        palette.bind(playerInsets,this::playerColors);
         details=column();
         root.addView(details,new FrameLayout.LayoutParams(FILL,FILL));
         details.setClickable(true);
@@ -1572,7 +1653,7 @@ public final class MainActivity extends Activity {
         stage.addView(lines,new FrameLayout.LayoutParams(FILL,FILL));
         TextView link=lyricLink=label("关联LRC或文本歌词",16,INK,true);
         link.setGravity(Gravity.CENTER);
-        buttonBg(link,0x16ffffff,25);
+        buttonBg(link,SOFT,25);
         link.setOnClickListener(v -> {
             if(service==null || service.current()==null) return;
             if(service.current().cloudId>0) { discover.openSong(service.current()); return; }
@@ -1603,9 +1684,7 @@ public final class MainActivity extends Activity {
         seek=new SeekBar(this);
         seek.setContentDescription("播放进度");
         seek.setPadding(dp(8),0,dp(8),0);
-        seek.setProgressTintList(ColorStateList.valueOf(INK));
-        seek.setProgressBackgroundTintList(ColorStateList.valueOf(0x4cffffff));
-        seek.setThumbTintList(ColorStateList.valueOf(INK));
+        palette.progress(seek);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onStartTrackingTouch(SeekBar s){dragging=true;}
             public void onStopTrackingTouch(SeekBar s){
@@ -1628,8 +1707,8 @@ public final class MainActivity extends Activity {
         LinearLayout buttons=row();
         mode=icon(MODES[1],"播放模式",v -> {if(service!=null)service.cycleMode();});
         transport=icon(R.drawable.play,"播放",v -> toggle());
-        transport.setColorFilter(0xff201a24);
-        buttonBg(transport,INK,40);
+        palette.icon(transport,ON_PRIMARY);
+        buttonBg(transport,PRIMARY,40);
         ImageButton prev=icon(R.drawable.previous,"上一首",v -> {if(service!=null) service.previous();});
         ImageButton next=icon(R.drawable.next,"下一首",v -> next());
         pad(prev,9,9);
@@ -1714,10 +1793,9 @@ public final class MainActivity extends Activity {
                 }
                 tint=Color.rgb(r/49,g/49,b/49);
             }
-            mini.setBackground(rounded(MusicArtwork.blend(SOFT,tint,.25f),15));
-            playerBackground = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{MusicArtwork.blend(BG,tint,.56f),MusicArtwork.blend(BG,tint,.27f),BG});
-            playerInsets=playerBackground.getConstantState().newDrawable();
+            coverTone=tint;
+            playerColors(playerBackground);playerColors(playerInsets);
+            updateMiniFill((GradientDrawable)mini.getBackground());
         }
         if(displayedLyrics!=service.lyrics()){
             displayedLyrics=service.lyrics();

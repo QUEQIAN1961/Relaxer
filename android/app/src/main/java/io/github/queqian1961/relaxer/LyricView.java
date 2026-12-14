@@ -1,5 +1,6 @@
 package io.github.queqian1961.relaxer;
 
+import static io.github.queqian1961.relaxer.Tone.*;
 import android.view.*;
 import android.widget.*;
 import android.text.Layout;
@@ -32,7 +33,7 @@ final class LyricView extends FrameLayout {
         stamp=a.label("",12,INK,true);
         stamp.setGravity(Gravity.CENTER);
         a.add(marker,stamp,52,44,0);
-        View rule=new View(a);rule.setBackgroundColor(0xccffffff);
+        View rule=new View(a);a.palette.bind(rule,v->v.setBackgroundColor((a.palette.color(INK)&0xffffff)|0xcc000000));
         a.add(marker,rule,0,1,1);
         ImageButton jump=a.icon(R.drawable.play,"从选中歌词播放",v->commit());
         a.add(marker,jump,46,46,0);
@@ -165,13 +166,13 @@ final class LyricView extends FrameLayout {
             setOrientation(VERTICAL);
             a.pad(this,22,14);
             original=line(22,INK,true);
-            translation=line(16,0xffd5cbd7,false);
+            translation=line(16,MUTED,false);
             addView(original,new LinearLayout.LayoutParams(-1,-2));
             LinearLayout.LayoutParams gap=new LinearLayout.LayoutParams(-1,-2);
             gap.topMargin=a.dp(5);
             addView(translation,gap);
         }
-        private TextView line(int sp,int color,boolean strong){
+        private TextView line(int sp,Tone color,boolean strong){
             TextView text=a.label("",sp,color,strong);
             text.setSingleLine(false);
             text.setEllipsize(null);

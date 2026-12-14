@@ -1,10 +1,9 @@
 package io.github.queqian1961.relaxer;
 
+import static io.github.queqian1961.relaxer.Tone.*;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
-import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
-import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.*;
@@ -110,15 +109,14 @@ final class DiscoverView extends LinearLayout {
         a.add(this,header,FILL,wide?56:62,0);
 
         search=a.row();
-        search.setBackground(a.rounded(SOFT,15));
+        search.setBackground(a.searchField());
         a.add(search,a.icon(R.drawable.back,"收起在线搜索",v->back()),48,48,0);
         a.add(search,a.platforms().button(),46,48,0);
         input=new EditText(a);
         input.setBackground(null);
         input.setSingleLine();
         input.setTextSize(15);
-        input.setTextColor(INK);
-        input.setHintTextColor(MUTED);
+        a.palette.input(input);
         input.setHint("搜索"+a.platform().title);
         input.setText(state==null?query:state.getString("draft",query));
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(80)});
@@ -195,9 +193,9 @@ final class DiscoverView extends LinearLayout {
             tab.setGravity(Gravity.CENTER);
             StateListDrawable fill=new StateListDrawable();
             tabFills[i]=fill;
-            fill.addState(new int[]{android.R.attr.state_selected},a.rounded(0xff39232f,14));
-            fill.addState(new int[0],a.rounded(0,14));
-            tab.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30ffffff),fill,a.rounded(0xffffffff,14)));
+            fill.addState(new int[]{android.R.attr.state_selected},a.rounded(SELECTED,14));
+            fill.addState(new int[0],a.rounded(CLEAR,14));
+            a.ripple(tab,fill,14);
             tab.setOnClickListener(v->{
                 if(feed==key && !failed)return;
                 feed=key;
@@ -210,7 +208,7 @@ final class DiscoverView extends LinearLayout {
         // The loader occupies the existing gap. Showing it must never move the header or rows.
         chartProgress=new ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal);
         chartProgress.setIndeterminate(true);
-        chartProgress.setIndeterminateTintList(ColorStateList.valueOf(RED));
+        a.palette.progress(chartProgress);
         chartProgress.setContentDescription("正在切换榜单");
         chartProgress.setVisibility(INVISIBLE);
         a.add(top,chartProgress,FILL,2,0);a.margin(chartProgress,18,3,18,3);
@@ -224,6 +222,7 @@ final class DiscoverView extends LinearLayout {
             updateHeart();a.bounce(v);
         });
         playList=a.icon(R.drawable.play,"播放歌单中的可用歌曲",v->playFirstAvailable(songs));
+        a.palette.icon(playList,ACCENT);
         copyList=a.icon(R.drawable.add,"添加歌曲到Relaxer歌单",v->{
             if(!songs.isEmpty())a.addToList(songs,detail==null?collectionName:detail.title);
         });
@@ -290,8 +289,8 @@ final class DiscoverView extends LinearLayout {
         filters.setVisibility(showFilters?VISIBLE:GONE);
         for(int i=0;i<filters.getChildCount();i++){
             TextView filter=(TextView)filters.getChildAt(i);
-            filter.setTextColor(i==searchType?RED:MUTED);
-            a.buttonBg(filter,i==searchType?0xff39232f:0,15);
+            a.palette.text(filter,i==searchType?ACCENT:MUTED);
+            a.buttonBg(filter,i==searchType?SELECTED:CLEAR,15);
         }
         profileHeader.setVisibility(profile?VISIBLE:GONE);
         if(profile)loadProfile(refresh);
@@ -350,7 +349,7 @@ final class DiscoverView extends LinearLayout {
             boolean saved=a.isBookmarked(item.id);
             pin.setVisibility(item.type==CatalogItem.LIST?VISIBLE:GONE);
             pin.setImageResource(saved?R.drawable.heart:R.drawable.outline);
-            pin.setColorFilter(saved?RED:MUTED);
+            a.palette.icon(pin,saved?ACCENT:MUTED);
             pin.setContentDescription(saved?"取消固定":"固定到我的");
         }
     }
@@ -556,7 +555,7 @@ final class DiscoverView extends LinearLayout {
         for(int i=0;i<tabs.getChildCount();i++){
             TextView t=(TextView)tabs.getChildAt(i);
             if(!sameHeader)t.setText((a.platform()==MusicPlatform.QQ?QQ_NAMES:NAMES)[i]);
-            t.setTextColor(i==feed?RED:MUTED);
+            a.palette.text(t,i==feed?ACCENT:MUTED);
             int duration=sameHeader && a.motion()?130:0;
             tabFills[i].setEnterFadeDuration(duration);tabFills[i].setExitFadeDuration(duration);
             t.setSelected(i==feed);
@@ -668,7 +667,7 @@ final class DiscoverView extends LinearLayout {
     private void updateHeart(){
         boolean on=a.isBookmarked(collection);
         saveList.setImageResource(on?R.drawable.heart:R.drawable.outline);
-        saveList.setColorFilter(on?RED:INK);
+        a.palette.icon(saveList,on?ACCENT:INK);
         saveList.setContentDescription(on?"取消固定":"固定到我的");
     }
     void openCollection(CloudMusic.Playlist p){
@@ -770,7 +769,7 @@ final class DiscoverView extends LinearLayout {
             a.add(meta,by,FILL,21,0);
             a.add(this,meta,0,WRAP,1);
             a.margin(meta,12,0,8,0);
-            external.setColorFilter(MUTED);
+            a.palette.icon(external,MUTED);
             external.setFocusable(false);
             a.add(this,external,48,48,0);
         }
@@ -782,7 +781,7 @@ final class DiscoverView extends LinearLayout {
             setPending(changingChart);
             artwork(art,song.artworkUrl,song.title);
             name.setText(song.title);
-            name.setTextColor(song.id==highlighted?RED:INK);
+            a.palette.text(name,song.id==highlighted?ACCENT:INK);
             by.setText(song.id==loading?"正在连接音源…":song.artist+(song.album.isEmpty()?"":" · "+song.album));
             external.setContentDescription("歌曲操作");
             external.setTag(song);

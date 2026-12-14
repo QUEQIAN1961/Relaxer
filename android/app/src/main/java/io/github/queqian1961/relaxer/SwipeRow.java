@@ -1,5 +1,6 @@
 package io.github.queqian1961.relaxer;
 
+import static io.github.queqian1961.relaxer.Tone.*;
 import android.animation.ValueAnimator;
 import android.graphics.Rect;
 import android.view.*;
@@ -63,12 +64,12 @@ final class SwipeRow extends FrameLayout {
     }
 
     TextView action(int icon,String title,boolean destructive) {
-        int tint=destructive?0xffff859b:MainActivity.INK;
+        Tone tint=destructive?DANGER:INK;
         TextView button=a.label(title,12,tint,true);
         button.setGravity(Gravity.CENTER);
-        a.buttonBg(button,destructive?0xff542737:0xff393844,13);
+        a.buttonBg(button,destructive?DANGER_FILL:RAISED,13);
         android.graphics.drawable.Drawable art=a.getDrawable(icon).mutate();
-        art.setTint(tint);
+        a.palette.tint(art,tint);
         art.setBounds(0,0,a.dp(20),a.dp(20));
         button.setCompoundDrawables(null,art,null,null);
         button.setCompoundDrawablePadding(a.dp(2));
