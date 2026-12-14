@@ -99,8 +99,12 @@ public final class PlayerService extends Service {
         MusicAccount.init(this);
         PlaybackCache.trim(this);
         db = new MusicLibrary(this);
-        videoHistory=new VideoHistory(this);
         prefs = getSharedPreferences("transport", MODE_PRIVATE);
+        // Earlier builds kept a separate seek point for every BV. Keep only the active transport.
+        if(!getSharedPreferences("video_progress",MODE_PRIVATE).getAll().isEmpty())deleteSharedPreferences("video_progress");
+        if(!sound().getBoolean("remember",true))clearPosition();
+        else if(prefs.contains("online_resume"))prefs.edit().remove("position").remove("mix_position").apply();
+        else prefs.edit().remove(prefs.getBoolean("resume_mixed",false)?"position":"mix_position").apply();
         audio = getSystemService(AudioManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(attrs).setWillPauseWhenDucked(true)
@@ -200,6 +204,7 @@ public final class PlayerService extends Service {
         stopPlayback();releasePlayer();
         online.clear();streams.clear();
         restoreLocal(savedIds("queue"));
+        pendingMs=0;
         persistQueued();
         recovery.begin(false);
         save(true);
@@ -213,6 +218,7 @@ public final class PlayerService extends Service {
         releasePlayer();
         online.clear();streams.clear();
         restoreLocal(ids);
+        pendingMs=0;
         persistQueued();
         recovery.begin(false);
         save(true);
@@ -266,11 +272,11 @@ public final class PlayerService extends Service {
                 (!playing || now-audioStarted>=180);
     }
     void qualityChanged(){streams.clear();resolvedAt=0;}
+    private void clearPosition(){
+        prefs.edit().remove("position").remove("mix_position").remove("online_resume").apply();
+    }
     void updateRemember(){
-        if(!sound().getBoolean("remember",true)){
-            prefs.edit().remove("position").remove("mix_position").remove("online_resume").apply();
-            videoHistory.clear();
-        }
+        if(!sound().getBoolean("remember",true))clearPosition();
         else save(false);
     }
     int trackDirection(){return direction;}
@@ -311,7 +317,11 @@ public final class PlayerService extends Service {
     Collection<Track> library() { return Collections.unmodifiableCollection(tracks.values()); }
     private boolean counted,finishedTrack;
     private final ListeningSession listening=new ListeningSession();
-    private VideoHistory videoHistory;
+    private List<Track> resolvedParts=Collections.emptyList();
+    List<Track> partsFor(Track video){
+        return !resolvedParts.isEmpty() && resolvedParts.get(0).mid.equals(video.mid)
+                ?resolvedParts:Collections.emptyList();
+    }
     private Track playingTrack;
     private int partRequest;
     private boolean resolvingParts;
@@ -727,7 +737,12 @@ public final class PlayerService extends Service {
     private void openCurrent(int step) {
         direction=step;
         releasePlayer();
-        pendingMs=videoHistory.position(current());
+        // A queue navigation is a new play. Only restoreQueue/restoreOnline can resume on launch.
+        pendingMs=0;
+        confirmedOnlineId=0;
+        // A transient request may take seconds or fail. Don't resurrect the skipped
+        // track in the meantime. Keep the fallback queue but discard its playhead.
+        if(transientQueue)clearPosition();
         readDetails();
         save(true);
         resume();
@@ -799,15 +814,16 @@ public final class PlayerService extends Service {
                 try{pages=Bilibili.parts(t);}
                 catch(Exception unavailable){
                     if(remembered.isEmpty() || Thread.currentThread().isInterrupted())throw unavailable;
-                    Track saved=videoHistory.select(remembered);
-                    if(!PlaybackCache.available(this,saved))throw unavailable;
+                    Track saved=remembered.get(0);
+                    if(saved.id!=t.id || !PlaybackCache.available(this,saved))throw unavailable;
                     pages=Collections.singletonList(saved);
                 }
                 List<Track> parts=pages;
                 main.post(()->{
                     if(ticket!=partRequest || destroyed || current()!=t)return;
                     resolvingParts=false;
-                    Track selected=videoHistory.select(parts);
+                    Track selected=parts.get(0);
+                    if(parts.size()>1 || selected.album.isEmpty())resolvedParts=parts;
                     List<Long> sequence=new ArrayList<>();
                     List<Long> priority=queue.pendingPriority();
                     for(long id:queue.items()){
@@ -820,7 +836,7 @@ public final class PlayerService extends Service {
                         durableMix=true;transientQueue=false;
                     }
                     if(durableMix)persistQueued();
-                    pendingMs=videoHistory.position(selected);
+                    if(selected.id!=t.id)pendingMs=0;
                     readDetails();save(true);publish();
                     if(wantsPlay)prepare(selected,false);
                 });
@@ -864,7 +880,6 @@ public final class PlayerService extends Service {
             if (player == mp && wantsPlay) {
                 sample(true);
                 finishedTrack=true;
-                videoHistory.store(playingTrack,0,true);
                 playing = false;
                 save(false);
                 if(stopAfterSong){sleep.run();seek(0);}
@@ -1083,7 +1098,6 @@ public final class PlayerService extends Service {
             if(finishedTrack){finishedTrack=false;counted=false;listening.reset(sound().getInt("threshold",80));}
             int startedAt=position();
             listening.start(startedAt);
-            videoHistory.store(playingTrack,startedAt,false);
             if(fadeIn)ramp(1,null);
             final long id = queue.current();
             if (transientQueue && current() != null && current().cloudId > 0)
@@ -1131,7 +1145,6 @@ public final class PlayerService extends Service {
         if (current() == null) return;
         if(!initialSeek){sample(false);listening.seek();}
         pendingMs = Math.max(0, Math.min(ms, Math.max(0, duration() - 1)));
-        if(!initialSeek && !finishedTrack)videoHistory.store(playingTrack,pendingMs,false);
         if (prepared) player.seekTo(pendingMs, MediaPlayer.SEEK_CLOSEST);
         if (sound().getBoolean("remember", true)) {
             if (transientQueue) saveOnline(pendingMs);
@@ -1157,7 +1170,6 @@ public final class PlayerService extends Service {
         int ms,length;
         try{ms=position();length=duration();}catch(IllegalStateException invalid){return;}
         Track owner=playingTrack;
-        videoHistory.store(owner,ms,false);
         if(listening.sample(ms,length,end)){
             background(()->{
                 db.increment(owner.id,owner.cloudId!=0);
@@ -1238,7 +1250,7 @@ public final class PlayerService extends Service {
                     .put("title", track.title).put("artist", track.artist).put("album", track.album)
                     .put("duration", track.duration).put("mid", track.mid).put("media", track.mediaMid)
                     .put("kind", track.songType).put("mode", queue.mode()).put("position", Math.max(0, ms));
-            writeCheckpoint(prefs.edit().putString("online_resume", info.toString()), flush);
+            writeCheckpoint(prefs.edit().remove("position").remove("mix_position").putString("online_resume", info.toString()), flush);
         } catch (JSONException ignored) { /* Keep the previous valid checkpoint. */ }
     }
     @Override public void onTaskRemoved(Intent rootIntent) {
@@ -1251,11 +1263,12 @@ public final class PlayerService extends Service {
         if (!ready) return;
         if (transientQueue) {
             if (current() != null && current().id == confirmedOnlineId) saveOnline(position(), flush);
-            else if(flush)prefs.edit().commit(); // Finish pending writes without replacing the last playable queue.
+            else if(flush)prefs.edit().commit(); // Flush pending writes without persisting an unresolved URL.
             return;
         }
         final String prefix = durableMix ? "mix_" : "";
-        SharedPreferences.Editor editor = prefs.edit().remove("online_resume").putBoolean("resume_mixed", durableMix)
+        SharedPreferences.Editor editor = prefs.edit().remove("online_resume").remove(durableMix?"position":"mix_position")
+                .putBoolean("resume_mixed", durableMix)
                 .putLong(prefix+"current", queue.current()).putInt(prefix+"mode", queue.mode());
         if (sound().getBoolean("remember", true))
             editor.putInt(prefix+"position", initialSeek ? pendingMs : position());

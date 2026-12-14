@@ -268,6 +268,7 @@ final class SettingsView extends LinearLayout {
         a.add(text,timer,FILL,23,0);
         a.add(hero,text,0,WRAP,1);
         a.add(hero,badge(R.drawable.moon,ACCENT),46,46,0);
+        a.touchFeedback(hero,21);
         hero.setOnClickListener(v->a.timeSheet());
         a.add(content,hero,FILL,82,0);
         heading("偏好设置");
@@ -345,7 +346,7 @@ final class SettingsView extends LinearLayout {
     private void playback(){
         heading("播放行为");
         LinearLayout behavior=panel();
-        toggle(behavior,R.drawable.history,ACCENT,"记住播放进度","remember",true,()->{
+        toggle(behavior,R.drawable.history,ACCENT,"记住退出时的播放进度","remember",true,()->{
             if(a.player()!=null)a.player().updateRemember();
         });
         toggle(behavior,R.drawable.wave,ACCENT,"播放淡入淡出","playbackFade",false,()->{});

@@ -1,6 +1,6 @@
 # Runs against the independently signed preview only on the RelaxerTest emulator.
 param([string]$JavaHome = 'C:\Software\Java17',
-      [switch]$Restart, [switch]$UiPolish, [switch]$VideoSync, [switch]$PlaybackCache, [switch]$LocalVideo, [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
+      [switch]$Restart, [switch]$UiPolish, [switch]$LyricStress, [switch]$PinnedSources, [switch]$VideoSync, [ValidatePattern('^BV[a-zA-Z0-9]{10}$')][string]$PortraitBv, [switch]$PlaybackCache, [switch]$LocalVideo, [ValidateSet('480x360','1080x1920','720x1280','rotated')][string]$VideoSize='480x360', [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
 $ErrorActionPreference = 'Stop'
 $sdk = Join-Path $Workspace 'tooling\sdk'
 $platform = "$sdk\platforms\android-35\android.jar"
@@ -35,10 +35,17 @@ $zip = [IO.Compression.ZipFile]::Open("$out\probe.apk",[IO.Compression.ZipArchiv
 try {
     [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$out\classes.dex",'classes.dex')
     if($LocalVideo){
-        Run 'ffmpeg.exe' @('-loglevel','error','-f','lavfi','-i','testsrc2=size=480x360:rate=24',
+        $size=if($VideoSize -eq 'rotated'){'1280x720'}else{$VideoSize}
+        Run 'ffmpeg.exe' @('-loglevel','error','-f','lavfi','-i',"testsrc2=size=${size}:rate=24",
             '-f','lavfi','-i','anullsrc=sample_rate=44100:channel_layout=stereo','-t','30',
             '-c:v','libx264','-preset','ultrafast','-crf','30','-c:a','aac',"$out\motion.mp4")
-        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$out\motion.mp4",'assets/motion.mp4')
+        if($VideoSize -eq 'rotated'){
+            Run 'ffmpeg.exe' @('-loglevel','error','-display_rotation:v:0','90','-i',"$out\motion.mp4",'-c','copy',"$out\portrait.mp4")
+            $angle=Run 'ffprobe.exe' @('-v','error','-select_streams','v','-show_entries','stream_side_data=rotation','-of','csv=p=0',"$out\portrait.mp4")
+            if([Math]::Abs([int]$angle) -ne 90){throw 'Rotation tag missing from fixture.'}
+        }
+        $clip=if($VideoSize -eq 'rotated'){"$out\portrait.mp4"}else{"$out\motion.mp4"}
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$clip,'assets/motion.mp4')
     }
 } finally { $zip.Dispose() }
 Run "$bt\zipalign.exe" @('4',"$out\probe.apk","$out\aligned.apk")
@@ -46,7 +53,7 @@ Run "$JavaHome\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'sign','--ks',"$Wo
 OnTest install "$out\aligned.apk"
 try {
     if($LocalVideo){
-        $report=OnTest shell am instrument -w -e phase localVideo "$probe/$probe.PlaybackProbe"
+        $report=OnTest shell am instrument -w -e phase localVideo -e size $VideoSize "$probe/$probe.PlaybackProbe"
         $report
         if(!($report -match 'result=PASS actual PlayerService localVideo')){throw 'Local video failed.'}
         return
@@ -75,10 +82,32 @@ try {
         }
         return
     }
+    if($PinnedSources){
+        $report = OnTest shell am instrument -w -e phase pins "$probe/$probe.PlaybackProbe"
+        $report
+        if(!($report -match 'result=PASS actual PlayerService pins')){throw 'Cross-platform playlist test failed.'}
+        return
+    }
+    if($LyricStress){
+        $report = OnTest shell am instrument -w -e phase lyricStress "$probe/$probe.PlaybackProbe"
+        $report
+        if(!($report -match 'result=PASS actual PlayerService lyricStress')){throw 'Lyric fling test failed.'}
+        return
+    }
+    if($PortraitBv){
+        $report = OnTest shell am instrument -w -e phase portrait -e bv $PortraitBv "$probe/$probe.PlaybackProbe"
+        $report
+        if(!($report -match 'result=PASS actual PlayerService portrait')){throw 'Portrait playback failed.'}
+        return
+    }
     if($VideoSync){
         $report = OnTest shell am instrument -w -e phase videoSync "$probe/$probe.PlaybackProbe"
         $report
         if(!($report -match 'result=PASS actual PlayerService videoSync')){throw 'Audio-first video probe failed.'}
+        OnTest shell am force-stop io.github.queqian1961.relaxer
+        $report = OnTest shell am instrument -w -e phase partRestore "$probe/$probe.PlaybackProbe"
+        $report
+        if(!($report -match 'result=PASS actual PlayerService partRestore')){throw 'Video exit resume probe failed.'}
         return
     }
     if($Restart){

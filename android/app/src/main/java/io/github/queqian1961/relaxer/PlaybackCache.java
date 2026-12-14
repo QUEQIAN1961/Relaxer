@@ -95,7 +95,7 @@ final class PlaybackCache {
     // For range-capable servers one reader feeds both MediaPlayer and the cache.
     // Unsupported responses / low disk space leave the system's network player in charge.
     static Stream open(Context c,Track t,Quality.Source source,int target){
-        if(!enabled(c) || t.platform.media(source.url,true).isEmpty())return null;
+        if(!enabled(c) || !CloudMusic.validSource(t,source.url))return null;
         int ticket=generation;
         String id=key(t,target);
         if(id==null)return null;

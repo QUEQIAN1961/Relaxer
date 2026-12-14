@@ -72,7 +72,7 @@ final class MusicAuthorization {
         reload.setOnClickListener(v->refresh.run());a.add(controls,reload,0,40,1);
         if(!wechat){
             TextView qr=a.label(bili?"返回扫码":"切换到独立二维码",14,INK,false);
-            qr.setGravity(Gravity.CENTER);qr.setOnClickListener(v->nativeQr.run());
+            a.touchFeedback(qr,16);qr.setGravity(Gravity.CENTER);qr.setOnClickListener(v->nativeQr.run());
             a.add(controls,qr,0,40,1);
         }
         if(bili){

@@ -270,17 +270,39 @@ final class Bilibili {
         urls.sort(Comparator.comparingInt(u->Uri.parse(u).getHost().startsWith("upos-")?0:1));
         return urls;
     }
-    private static boolean available(String address)throws IOException{
-        javax.net.ssl.HttpsURLConnection conn=(javax.net.ssl.HttpsURLConnection)new java.net.URL(address).openConnection();
+    // Accept a regional CDN only as the destination of a provider media redirect.
+    // Never forward account headers, and return the verified final URL to range readers.
+    static boolean resolvedMedia(String url){
+        if(url==null || !url.startsWith("https://"))return false;
+        if(!BILIBILI.media(url,true).isEmpty())return true;
         try{
-            conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(2600);conn.setReadTimeout(2600);
-            for(Map.Entry<String,String> h:headers().entrySet())conn.setRequestProperty(h.getKey(),h.getValue());
-            conn.setRequestProperty("Range","bytes=0-63");
-            int code=conn.getResponseCode();
-            if(code!=206 && code!=200)return false;
-            try(InputStream in=conn.getInputStream()){return in.read()!=-1;}
-        }finally{conn.disconnect();}
+            java.net.URI target=java.net.URI.create(url);
+            String host=target.getHost();
+            return target.getUserInfo()==null && target.getPort()==-1 && target.getFragment()==null
+                    && host!=null && host.matches("zz[0-9]+[.]yirujs[.]com");
+        }catch(IllegalArgumentException malformed){return false;}
+    }
+    private static String available(String address)throws IOException{
+        for(int redirects=0;redirects<=2 && resolvedMedia(address);redirects++){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+            javax.net.ssl.HttpsURLConnection conn=(javax.net.ssl.HttpsURLConnection)new java.net.URL(address).openConnection();
+            try{
+                conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(2600);conn.setReadTimeout(2600);
+                for(Map.Entry<String,String> h:headers().entrySet())conn.setRequestProperty(h.getKey(),h.getValue());
+                conn.setRequestProperty("Range","bytes=0-63");
+                int code=conn.getResponseCode();
+                if(code==301 || code==302 || code==303 || code==307 || code==308){
+                    String location=conn.getHeaderField("Location");
+                    if(location==null)return null;
+                    address=new java.net.URL(conn.getURL(),location).toExternalForm();
+                    continue;
+                }
+                if(code!=206 && code!=200)return null;
+                try(InputStream in=conn.getInputStream()){return in.read()!=-1?address:null;}
+            }finally{conn.disconnect();}
+        }
+        return null;
     }
     // DASH may omit tiers or offer multiple codecs and CDNs for the same tier.
     private static int audioTier(JSONObject stream){
@@ -340,7 +362,10 @@ final class Bilibili {
         if(urls.isEmpty())return null;
         for(Quality.Source candidate:urls){
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-            try{if(available(candidate.url))return candidate;}catch(IOException offline){ /* Try another CDN from the same response. */ }
+            try{
+                String playable=available(candidate.url);
+                if(playable!=null)return new Quality.Source(playable,candidate.level);
+            }catch(IOException offline){ /* Try another CDN from the same response. */ }
         }
         throw new CloudMusic.StreamError("哔哩哔哩媒体线路暂不可用，请稍后重试");
     }

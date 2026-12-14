@@ -74,6 +74,7 @@ final class DailyHome extends ScrollView {
         daily.setGravity(Gravity.CENTER);
         GradientDrawable badge=new GradientDrawable();badge.setCornerRadius(a.dp(18));badge.setColor(0x55131828);
         daily.setBackground(badge);a.add(stamp,daily,100,35,0);
+        a.touchFeedback(page,24);
         page.setOnClickListener(v->{
             if(!internet){a.notice("可在设置中开启首页在线推荐");return;}
             if(a.platform()==MusicPlatform.BILIBILI){a.openDiscover();return;}
@@ -260,7 +261,7 @@ final class DailyHome extends ScrollView {
         final ImageView art=a.image(16);
         final TextView name=a.label("",14,INK,true), origin=a.label("",12,MUTED,false);
         Card(){
-            super(a);setOrientation(VERTICAL);
+            super(a);setOrientation(VERTICAL);a.touchFeedback(this,16);
             a.add(this,art,FILL,width,0);a.add(this,name,FILL,24,0);a.margin(name,0,6,0,0);
             a.add(this,origin,FILL,19,0);
         }
@@ -276,13 +277,13 @@ final class DailyHome extends ScrollView {
                 art.setTag(null);art.setImageResource(R.drawable.heart);
                 a.palette.icon(art,HERO_TEXT);a.pad(art,width/4,width/4);
             }else if(first!=null)a.thumbnail(art,first);
-            name.setText(p.name);a.playlistMark(name,p,MainActivity.AREA_HOME);origin.setText("我的 · "+p.ids.size()+"首");
+            name.setText(p.name);a.playlistMark(origin,p,MainActivity.AREA_HOME);origin.setText("我的 · "+p.ids.size()+"首");
             setOnClickListener(v->a.openList(p.id,true));
         }
         void showCloud(CloudMusic.Playlist p){
             clearStyle();
             a.catalog().playlistArtwork(art,p);
-            name.setText(p.name);a.resourceMark(name,p.platform,MainActivity.AREA_HOME,true);origin.setText(p.platform.title);
+            name.setText(p.name);a.playlistCredit(origin,p,MainActivity.AREA_HOME);
             setOnClickListener(v->a.openCollection(p));
         }
     }

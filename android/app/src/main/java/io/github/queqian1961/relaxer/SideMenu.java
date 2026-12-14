@@ -81,6 +81,7 @@ final class SideMenu extends FrameLayout {
         count=a.label("本地曲库",13,WHITE,false);
         a.add(info,count,FILL,24,0);
         card.addView(info,new LayoutParams(FILL,FILL));
+        a.touchFeedback(card,20);
         card.setOnClickListener(v->run(a::openLibrary));
         a.add(body,card,FILL,100,0);
         LinearLayout audio=group(body);

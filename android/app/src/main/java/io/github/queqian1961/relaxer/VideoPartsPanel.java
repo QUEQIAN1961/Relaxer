@@ -12,20 +12,27 @@ import static io.github.queqian1961.relaxer.Tone.*;
 final class VideoPartsPanel extends BaseAdapter {
     private final MainActivity a;
     private final Track video;
-    private final List<Track> parts, context;
+    private final List<Track> parts;
     private List<Track> rows;
     private final ListView list;
     private final ImageButton previous, next;
     private final TextView empty;
     private int current=-2;
+    private Runnable close;
+    private boolean embedded;
+    private EditText query;
 
-    VideoPartsPanel(MainActivity owner, Track video, List<Track> parts, List<Track> context){
-        a=owner;this.video=video;this.parts=parts;this.context=context;
+    boolean matches(Track track){return track!=null && track.isBili() && video.mid.equals(track.mid);}
+
+    VideoPartsPanel(MainActivity owner, Track video, List<Track> parts){
+        a=owner;this.video=video;this.parts=parts;
         rows=parts;
         list=new ListView(a);
-        list.setDivider(null);
+        list.setDivider(null);list.setSelector(android.R.color.transparent);
         list.setAdapter(this);
-        list.setOnItemClickListener((p,v,position,id)->play(getItem(position)));
+        list.setOnItemClickListener((p,v,position,id)->{
+            if(position>=0 && position<rows.size() && getItemId(position)==id)play(getItem(position));
+        });
         previous=a.icon(R.drawable.previous,"上一P",v->step(-1));
         next=a.icon(R.drawable.next,"下一P",v->step(1));
         empty=a.label("没有匹配的分P，试试标题或P序号",14,MUTED,false);
@@ -33,10 +40,39 @@ final class VideoPartsPanel extends BaseAdapter {
         list.setEmptyView(empty);
     }
     Dialog show(){
-        LinearLayout panel=a.sheetContent("选集 · "+parts.size()+" P");
+        close=a::dismissSheet;
+        return a.presentEditor(content(a.sheetContent("选集 · "+parts.size()+" P")),false);
+    }
+    LinearLayout embed(Runnable back){
+        embedded=true;close=back;
+        LinearLayout panel=a.column();
+        LinearLayout bar=a.row();
+        a.add(bar,a.icon(R.drawable.back,"返回视频",v->back.run()),46,44,0);
+        TextView title=a.label("选集  ·  "+parts.size()+" P",16,INK,true);
+        a.add(bar,title,0,44,1);
+        a.add(panel,bar,-1,44,0);a.margin(bar,6,0,10,0);
+        a.touchFeedback(bar,16);
+        bar.setOnClickListener(v->back.run());
+        panel.setOnClickListener(v->back.run());
+        list.setOnTouchListener(new View.OnTouchListener(){
+            float downX,downY;
+            boolean blank;
+            final int slop=ViewConfiguration.get(a).getScaledTouchSlop();
+            @Override public boolean onTouch(View v,MotionEvent e){
+                float x=e.getX(),y=e.getY();
+                if(e.getActionMasked()==MotionEvent.ACTION_DOWN){
+                    downX=x;downY=y;blank=list.pointToPosition((int)x,(int)y)==AdapterView.INVALID_POSITION;
+                }else if(Math.abs(x-downX)>slop || Math.abs(y-downY)>slop)blank=false;
+                if(blank && e.getActionMasked()==MotionEvent.ACTION_UP)back.run();
+                return false;
+            }
+        });
+        return content(panel);
+    }
+    private LinearLayout content(LinearLayout panel){
         LinearLayout bar=a.row(), field=a.row();
         field.setBackground(a.searchField());
-        EditText query=new EditText(a);
+        query=new EditText(a);
         query.setHint("搜索标题或P序号");
         query.setTextSize(15);query.setSingleLine();query.setBackground(null);
         query.setPadding(a.dp(14),0,0,0);
@@ -62,7 +98,13 @@ final class VideoPartsPanel extends BaseAdapter {
         a.add(panel,actions,-1,48,0);a.margin(actions,10,0,10,2);
         FrameLayout results=new FrameLayout(a);
         results.addView(list);results.addView(empty);
-        a.add(panel,results,-1,Math.min(60*parts.size(),Math.max(60,a.availableDp()-216)),0);
+        if(embedded){
+            a.add(panel,results,-1,0,1);
+            a.margin(results,10,0,10,0);
+            panel.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->
+                    actions.setVisibility(rows==parts && b-t>=a.dp(300)?View.VISIBLE:View.GONE));
+            empty.setOnClickListener(v->query.setText(""));
+        }else a.add(panel,results,-1,Math.min(60*parts.size(),Math.max(60,a.availableDp()-216)),0);
         panel.setFocusableInTouchMode(true);
         panel.requestFocus();
         query.addTextChangedListener(new TextWatcher(){
@@ -71,13 +113,13 @@ final class VideoPartsPanel extends BaseAdapter {
             public void afterTextChanged(Editable text){
                 rows=Bilibili.filterParts(parts,text.toString());
                 clear.setVisibility(text.length()==0?View.GONE:View.VISIBLE);
-                actions.setVisibility(rows==parts?View.VISIBLE:View.GONE);
+                actions.setVisibility(rows==parts && (!embedded || panel.getHeight()>=a.dp(300))?View.VISIBLE:View.GONE);
                 notifyDataSetChanged();
                 list.setSelection(rows==parts?Math.max(0,current-1):0);
             }
         });
         refresh();
-        return a.presentEditor(panel,false);
+        return panel;
     }
     private void action(LinearLayout row,String label,Runnable perform){
         TextView button=a.label(label,14,ACCENT,true);
@@ -85,7 +127,7 @@ final class VideoPartsPanel extends BaseAdapter {
         button.setGravity(Gravity.CENTER);
         a.buttonBg(button,SELECTED,15);
         a.add(row,button,0,40,1);a.margin(button,3,0,3,0);
-        button.setOnClickListener(v->{a.dismissSheet();if(a.player()!=null)perform.run();});
+        button.setOnClickListener(v->{close.run();if(a.player()!=null)perform.run();});
     }
     void refresh(){
         Track now=a.player()==null?null:a.player().current();
@@ -108,10 +150,13 @@ final class VideoPartsPanel extends BaseAdapter {
         if(current>=0 && index>=0 && index<parts.size())play(parts.get(index));
     }
     private void play(Track part){
-        a.dismissSheet();
+        close.run();
         if(a.player()==null)return;
+        Track now=a.player().current();
+        if(now!=null && now.id==part.id && now.mediaMid.equals(part.mediaMid))return;
         List<Track> sequence=new ArrayList<>();
         boolean inserted=false;
+        List<Track> context=embedded && matches(now)?a.player().catalogQueue(now):Collections.emptyList();
         for(Track item:context){
             if(item.isBili() && item.mid.equals(video.mid)){
                 if(!inserted)sequence.addAll(parts);
@@ -142,7 +187,11 @@ final class VideoPartsPanel extends BaseAdapter {
         title.setText(part.title);a.palette.text(title,selected?ACCENT:INK);
         ((TextView)row.getChildAt(1)).setText(MainActivity.time(part.duration));
         row.getChildAt(2).setTag(part);
-        a.buttonBg(row,selected?SELECTED:CLEAR,14);
+        // ListView manages isSelected() for keyboard focus, independently of playback.
+        if(!Boolean.valueOf(selected).equals(row.getTag())){
+            row.setTag(selected);
+            a.buttonBg(row,selected?SELECTED:CLEAR,14);
+        }
         return row;
     }
 }

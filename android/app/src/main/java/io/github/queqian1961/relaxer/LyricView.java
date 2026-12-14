@@ -14,7 +14,8 @@ final class LyricView extends FrameLayout {
     private final TextView stamp;
     private final BaseAdapter adapter;
     private Lyrics lyrics;
-    private boolean browsing, fingerDown;
+    private boolean browsing, fingerDown,flinging;
+    private final Runnable recenter=()->{if(browsing)select();else if(!fingerDown)follow(false);};
     private int focus=-1,playing=-2;
     private final Runnable resume=()->follow(true);
 
@@ -26,8 +27,9 @@ final class LyricView extends FrameLayout {
         list.setSelector(android.R.color.transparent);
         list.setClipToPadding(false);
         list.setVerticalScrollBarEnabled(false);
-        list.setVerticalFadingEdgeEnabled(true);
-        list.setFadingEdgeLength(a.dp(32));
+        // Avoid full-viewport saveLayer passes on every frame of a fling.
+        list.setVerticalFadingEdgeEnabled(false);
+        list.setRecyclerListener(row->row.animate().cancel());
         addView(list,new LayoutParams(-1,-1));
         marker=a.row();
         stamp=a.label("",12,INK,true);
@@ -71,11 +73,13 @@ final class LyricView extends FrameLayout {
         list.setOnItemClickListener((p,v,i,id)->{if(browsing)follow(true);else cover.run();});
         list.setOnScrollListener(new AbsListView.OnScrollListener(){
             public void onScrollStateChanged(AbsListView v,int state){
+                flinging=state==SCROLL_STATE_FLING;
+                if(flinging)removeCallbacks(resume);
                 if(lyrics==null || !lyrics.timed)return;
                 if(state==SCROLL_STATE_TOUCH_SCROLL){
                     removeCallbacks(resume);
                     if(!browsing){
-                        browsing=true;
+                        browsing=true;stamp.setText("");
                         marker.setVisibility(VISIBLE);
                         a.enter(marker,0,0);
                     }
@@ -91,14 +95,23 @@ final class LyricView extends FrameLayout {
         super.onSizeChanged(w,h,ow,oh);
         int inset=Math.max(0,h/2-a.dp(48));
         list.setPadding(0,inset,0,inset);
-        post(()->{if(browsing)select();else follow(false);});
+        removeCallbacks(recenter);post(recenter);
     }
     void bind(Lyrics value){
-        removeCallbacks(resume);browsing=false;fingerDown=false;marker.setVisibility(GONE);
+        stopBrowsing();
+        // Stop the old scroller while its adapter still exposes the old rows.
+        // Translating or switching to a shorter song can otherwise invalidate its target.
+        list.setAdapter(null);
         lyrics=value;playing=-2;focus=-1;
-        // Detach the old children immediately. A shorter song can arrive before the next layout.
-        list.smoothScrollBy(0,0);
         list.setAdapter(adapter);
+    }
+    void stopBrowsing(){
+        removeCallbacks(resume);removeCallbacks(recenter);
+        browsing=fingerDown=flinging=false;
+        marker.animate().cancel();marker.setVisibility(GONE);
+        list.smoothScrollBy(0,0);
+        for(int i=0;i<list.getChildCount();i++)
+            style(list.getChildAt(i),list.getFirstVisiblePosition()+i,false);
     }
     void position(int ms){
         if(lyrics==null || !lyrics.timed)return;
@@ -106,12 +119,14 @@ final class LyricView extends FrameLayout {
         if(next==playing)return;
         boolean animate=playing>=0 && Math.abs(next-playing)<5;
         playing=next;
-        if(!browsing)follow(animate);
+        if(!browsing && !fingerDown)follow(animate);
     }
     private void style(View t,int index,boolean animate){
-        if(index<0 || index>=lyrics.times.size())return;
+        if(lyrics==null || index<0 || index>=lyrics.times.size())return;
         boolean active=!lyrics.timed || focus>=0 && focus<lyrics.times.size()
                 && lyrics.times.get(index).equals(lyrics.times.get(focus));
+        if(animate && Boolean.valueOf(active).equals(t.getTag()))return;
+        t.setTag(active);
         float scale=active?1f:.82f,alpha=active?1f:.56f;
         t.animate().cancel();
         if(animate && a.motion())t.animate().scaleX(scale).scaleY(scale).alpha(alpha).setDuration(235).start();
@@ -124,6 +139,7 @@ final class LyricView extends FrameLayout {
             style(list.getChildAt(i),list.getFirstVisiblePosition()+i,true);
     }
     private void select(){
+        if(!browsing || lyrics==null || !lyrics.timed)return;
         int best=-1,distance=Integer.MAX_VALUE;
         for(int i=0;i<list.getChildCount();i++){
             View row=list.getChildAt(i);
@@ -133,7 +149,7 @@ final class LyricView extends FrameLayout {
         }
         if(best<0)return;
         int index=list.getFirstVisiblePosition()+best;
-        if(index>=lyrics.times.size())return;
+        if(index<0 || index>=lyrics.times.size() || index==focus && stamp.length()>0)return;
         highlight(index);
         stamp.setText(MainActivity.time(Math.max(0,lyrics.times.get(index)+a.lyricDelay())));
 
@@ -141,15 +157,17 @@ final class LyricView extends FrameLayout {
     void follow(boolean animate){
         removeCallbacks(resume);browsing=false;marker.setVisibility(GONE);
         if(lyrics==null || !lyrics.timed)return;
-        if(playing<0){highlight(-1);list.setSelection(0);return;}
+        if(playing<0 || playing>=adapter.getCount()){highlight(-1);list.setSelection(0);return;}
         highlight(playing);
         int offset=centerOffset(playing);
-        if(animate && a.motion())list.smoothScrollToPositionFromTop(playing,offset,325);
+        // Flinging through hundreds of lines to resume is expensive and disorienting.
+        boolean nearby=playing>=list.getFirstVisiblePosition()-2 && playing<=list.getLastVisiblePosition()+2;
+        if(animate && a.motion() && nearby)list.smoothScrollToPositionFromTop(playing,offset,325);
         else list.setSelectionFromTop(playing,offset);
     }
     private void scheduleResume(){
         removeCallbacks(resume);
-        if(!fingerDown)postDelayed(resume,4000);
+        if(!fingerDown && !flinging)postDelayed(resume,4000);
     }
     private int centerOffset(int index){
         int height=list.getHeight();
@@ -168,6 +186,8 @@ final class LyricView extends FrameLayout {
     }
     private final class LyricRow extends LinearLayout {
         private final TextView original, translation;
+        // Original and translated text never overlap, so opacity needs no extra layer.
+        @Override public boolean hasOverlappingRendering(){return false;}
         LyricRow(){
             super(LyricView.this.a);
             setOrientation(VERTICAL);
@@ -199,12 +219,12 @@ final class LyricView extends FrameLayout {
         }
     }
     private void commit(){
-        if(!browsing || focus<0 || a.player()==null || a.player().lyrics()!=lyrics)return;
+        if(!browsing || lyrics==null || focus<0 || focus>=lyrics.times.size() || a.player()==null || a.player().lyrics()!=lyrics)return;
         list.smoothScrollBy(0,0);
         int ms=(int)Math.max(0,Math.min(Integer.MAX_VALUE,lyrics.times.get(focus)+a.lyricDelay()));
         a.player().seek(ms);
         if(!a.player().active())a.player().toggle();
         playing=focus;follow(true);
     }
-    @Override protected void onDetachedFromWindow(){removeCallbacks(resume);super.onDetachedFromWindow();}
+    @Override protected void onDetachedFromWindow(){stopBrowsing();super.onDetachedFromWindow();}
 }

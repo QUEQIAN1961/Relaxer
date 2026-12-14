@@ -43,7 +43,7 @@ final class PlaylistView extends ListView {
             selected=state.getLong("selectedPlaylist",Playlist.NONE);
             fromHome=state.getBoolean("listFromHome");
         }
-        setDivider(null);setVerticalScrollBarEnabled(false);
+        setDivider(null);setVerticalScrollBarEnabled(false);a.listFeedback(this);
         LinearLayout top=a.column();
         profileEntry=new ProfileCard(a,false);
         a.add(top,profileEntry,FILL,WRAP,0);a.margin(profileEntry,16,5,16,8);
@@ -151,7 +151,10 @@ final class PlaylistView extends ListView {
         }
         void bind(CloudMusic.Playlist p){
             if(p.count<0)a.catalog().lookupCount(p);
-            provider.setText(p.platform.title+(p.count<0?"":"  ·  "+p.count+(p.platform==MusicPlatform.BILIBILI?" 个视频":" 首歌曲")));name.setText(p.name);a.resourceMark(name,p.platform,MainActivity.AREA_PIN,true);a.catalog().playlistArtwork(art,p);}
+            name.setText(p.name);
+            a.playlistCredit(provider,p,MainActivity.AREA_PIN);
+            a.catalog().playlistArtwork(art,p);
+        }
     }
     void save(Bundle b){b.putLong("selectedPlaylist",selected);b.putBoolean("listFromHome",fromHome);}
     void clearSelectionPage(){selected=Playlist.NONE;current=null;fromHome=false;}
@@ -194,7 +197,7 @@ final class PlaylistView extends ListView {
             a.add(this,play,46,48,0);a.add(this,more,46,48,0);
         }
         void bind(Playlist p){
-            list=p;name.setText(p.name);a.playlistMark(name,p,MainActivity.AREA_CREATED);count.setText(p.ids.size()+" 首歌曲");
+            list=p;name.setText(p.name);a.playlistMark(count,p,MainActivity.AREA_CREATED);count.setText(p.ids.size()+" 首歌曲");
             Track t=p.ids.isEmpty() || a.player()==null?null:a.player().local(p.ids.get(0));
             if(t!=null)a.thumbnail(art,t);
             else{art.setTag(null);art.setImageDrawable(new MusicArtwork(MusicArtwork.COVER,p.name.hashCode()));}
@@ -308,7 +311,7 @@ final class PlaylistView extends ListView {
             public View getView(int i,View reused,ViewGroup parent){
                 LinearLayout row=(LinearLayout)reused;
                 if(row==null){
-                    row=a.row();a.pad(row,18,7);
+                    row=a.row();a.pad(row,18,7);a.touchFeedback(row,14);
                     a.add(row,a.image(9),42,42,0);
                     LinearLayout data=a.column();a.pad(data,12,0);
                     a.add(data,a.label("",15,INK,true),FILL,23,0);

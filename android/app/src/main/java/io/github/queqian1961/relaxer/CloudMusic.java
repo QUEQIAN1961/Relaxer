@@ -293,6 +293,9 @@ final class CloudMusic {
             return code;
         }finally{c.disconnect();}
     }
+    static boolean validSource(Track t,String url){
+        return t.isBili()?Bilibili.resolvedMedia(url):!t.platform.media(url,true).isEmpty();
+    }
     static Quality.Source playable(android.content.Context context,Track song,Quality.Source prefetched,int ceiling)
             throws IOException,JSONException {
         if(song.isBili())return Bilibili.resolve(context,song,false,ceiling);

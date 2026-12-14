@@ -108,7 +108,10 @@ public final class MainActivity extends Activity {
     private long currentId = -1;
     private Dialog sheet;
     private QueuePanel queuePanel;
-    private VideoPartsPanel partsPanel;
+    private VideoPartsPanel partsPanel,inlineParts;
+    private FrameLayout mediaLayer,partsLayer;
+    private long videoOverride;
+    private boolean showingParts;
     private final SwipeRow.Group songActions=new SwipeRow.Group();
 
     @Override protected void onCreate(Bundle state) {
@@ -268,7 +271,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() {
         discover.cancelSelection();
         handler.removeCallbacks(tick);
-        picture.clear();
+        picture.clear();lines.stopBrowsing();
         if (service != null) { service.feedback(null); service.listen(null); service.saveOnExit(); }
         if (bound) unbindService(connection);
         bound = false;
@@ -287,7 +290,8 @@ public final class MainActivity extends Activity {
     }
     @Override public void onBackPressed() {
         if (menu.dismiss() || songActions.close()) return;
-        if (expanded) expand(false);
+        if (expanded && showingParts) closeParts();
+        else if (expanded) expand(false);
         else if (returnPlayer) restorePlayer();
         else if (settingsEntry>=0) {
             if(settingsEntry!=SettingsView.ROOT || !settings.back())closeSettings();
@@ -406,11 +410,10 @@ public final class MainActivity extends Activity {
         home.resetOnline();
         if(homeShowing())home.bind();
     }
-    boolean isBookmarked(long id){return playlists.hasBookmark(platform(),id);}
+    boolean isBookmarked(MusicPlatform source,long id){return playlists.hasBookmark(source,id);}
     void bookmark(CloudMusic.Playlist p){playlists.toggleBookmark(p);}
     void addToList(List<Track> songs,String title){playlists.addSongs(songs,title);}
     void openCollection(CloudMusic.Playlist p){
-        platforms.select(p.platform);
         collectionOrigin=page;
         discover.openCollection(p);page=DISCOVER;filter();enterPage(32);
     }
@@ -516,7 +519,7 @@ public final class MainActivity extends Activity {
         public int getOpacity(){return PixelFormat.TRANSLUCENT;}
     }
     static final int AREA_HOME=1,AREA_DISCOVER=2,AREA_PROFILE=4,AREA_PIN=8,AREA_CREATED=16;
-    void resourceMark(TextView label,MusicPlatform provider,int area,boolean playlist){
+    boolean resourceMark(TextView label,MusicPlatform provider,int area,boolean playlist){
         String key=playlist?"playlist":"song";
         int mode=preferences.getInt(key+"Mark",playlist?1:2);
         if((preferences.getInt(key+"Areas",31)&area)==0)mode=0;
@@ -528,6 +531,17 @@ public final class MainActivity extends Activity {
             if(mode==1)palette.tint(icon,ACCENT);
         }
         mark(label,icon,false);
+        return icon!=null && mode==2;
+    }
+    void playlistCredit(TextView label,CloudMusic.Playlist p,int area){
+        boolean logo=resourceMark(label,p.platform,area,true);
+        String collection=p.platform==MusicPlatform.BILIBILI?"收藏夹":"在线歌单";
+        String count=p.count<0?"":p.count+(p.platform==MusicPlatform.BILIBILI?" 个视频":" 首歌曲");
+        label.setText(count.isEmpty()?(logo?collection:p.platform.title):logo?count:p.platform.title+" · "+count);
+    }
+    void catalogCredit(TextView label,CatalogItem item,int area){
+        resourceMark(label,item.type==CatalogItem.LIST?platform():null,area,true);
+        label.setText(item.subtitle);
     }
     void playlistMark(TextView label,Playlist playlist,int area){
         MusicPlatform provider=null;
@@ -546,9 +560,11 @@ public final class MainActivity extends Activity {
         }
         resourceMark(label,provider,area,true);
     }
-    void songCredit(TextView label,Track song,String text){
+    void songCredit(TextView label,Track song,String text){songCredit(label,song,text,0);}
+    void songCredit(TextView label,Track song,String text,int area){
+        boolean logo=resourceMark(label,song.platform,area,false);
         android.text.SpannableStringBuilder line=new android.text.SpannableStringBuilder();
-        if(song.platform!=null)line.append(song.platform.title).append(" · ");
+        if(song.platform!=null && !logo)line.append(song.platform.title).append(" · ");
         if(song.vip && preferences.getBoolean("songVip",true)){
             int start=line.length();line.append("VIP  ");
             line.setSpan(new android.text.style.ImageSpan(new VipBadge(),android.text.style.ImageSpan.ALIGN_BOTTOM),
@@ -767,6 +783,7 @@ public final class MainActivity extends Activity {
         browser.animate().cancel();
         playerTransition=fullMotion() && root.getHeight()>0;
         expanded = open;
+        if(!open){videoOverride=0;closeParts();}
         if (open) dismissKeyboard();
         updateChrome();
         selectPlayerTab(showLyrics);
@@ -795,6 +812,7 @@ public final class MainActivity extends Activity {
         if(expanded)updateTime();
     }
     private void updateChrome() {
+        visible(controls,!(showingParts && keyboard));
         boolean compact = keyboard && (page == SEARCH || page == DISCOVER);
         // A single full-window crop extends behind the transparent status bar.
         boolean settled=expanded && !playerTransition;
@@ -851,9 +869,20 @@ public final class MainActivity extends Activity {
         ripple(v,rounded(color,radius),radius);
     }
     void ripple(View view,Drawable fill,int radius){
+        view.setBackground(pressEffect(fill,radius));
+    }
+    // Foreground keeps touch feedback visible over artwork, gradients and recycled rows.
+    void touchFeedback(View view,int radius){
+        view.setForeground(pressEffect(null,radius));
+    }
+    void listFeedback(ListView list){
+        list.setSelector(pressEffect(null,16));
+        list.setDrawSelectorOnTop(true);
+    }
+    private RippleDrawable pressEffect(Drawable fill,int radius){
         RippleDrawable ripple=new RippleDrawable(ColorStateList.valueOf(palette.color(RIPPLE)),fill,rounded(WHITE,radius));
         palette.bind(ripple,d->d.setColor(ColorStateList.valueOf(palette.color(RIPPLE))));
-        view.setBackground(ripple);
+        return ripple;
     }
     TextView label(String s, int size, Tone color, boolean bold) {
         TextView t = new TextView(this);
@@ -1020,6 +1049,7 @@ public final class MainActivity extends Activity {
         @Override public boolean onTouch(View v, MotionEvent e) {
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 x=e.getRawX(); y=e.getRawY();
+                v.drawableHotspotChanged(e.getX(),e.getY());
                 v.setPressed(true);
                 return true;
             }
@@ -1334,7 +1364,7 @@ public final class MainActivity extends Activity {
             removeAction=swipe.action(R.drawable.trash,"移除",true);
             swipe.onAction(next,()->service.enqueue(((Track)getTag()).id,true));
             swipe.onAction(addList,()->playlists.addSong((Track)getTag()));
-            buttonBg(this,CLEAR,12);
+            touchFeedback(this,14);
             setOnLongClickListener(v->{options((Track)getTag());return true;});
         }
         void bind(Track t) {
@@ -1351,9 +1381,8 @@ public final class MainActivity extends Activity {
             name.setText(t.title);
             int area=homeShowing() || list!=null && playlists.fromHome?AREA_HOME:
                     list!=null && list.id>0?AREA_CREATED:0;
-            resourceMark(name,t.platform,area,false);
             palette.text(name,service!=null && service.current()!=null && service.current().id==t.id ? ACCENT : INK);
-            songCredit(by,t,t.midi && t.duration==0?"MIDI  ·  首次播放时合成":(history && t.platform==null?"本地 · ":"")+credit(t)+"  ·  "+time(t.duration));
+            songCredit(by,t,t.midi && t.duration==0?"MIDI  ·  首次播放时合成":(history && t.platform==null?"本地 · ":"")+credit(t)+"  ·  "+time(t.duration),area);
             if(history){
                 java.time.LocalDateTime when=java.time.Instant.ofEpochMilli(t.lastPlayed).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime();
                 long days=java.time.temporal.ChronoUnit.DAYS.between(when.toLocalDate(),java.time.LocalDate.now());
@@ -1376,7 +1405,7 @@ public final class MainActivity extends Activity {
         final TextView title = label("",16,INK,true), count = label("",13,MUTED,false);
         GroupRow() {
             super(MainActivity.this);
-            pad(this,18,9);
+            pad(this,18,9);touchFeedback(this,14);
             setGravity(Gravity.CENTER_VERTICAL);
             add(this,artView,56,56,0);
             LinearLayout text=column();
@@ -1587,10 +1616,79 @@ public final class MainActivity extends Activity {
         option(panel,R.drawable.playlists,"添加到 Relaxer 歌单",()->addToList(songs,name));
         presentSheet();
     }
-    void partOptions(Track video,List<Track> parts,List<Track> original){
-        VideoPartsPanel next=new VideoPartsPanel(this,video,parts,original);
+    private boolean currentVideo(Track t){
+        Track now=service==null?null:service.current();
+        return now!=null && (now.id==t.id || t.isBili() && t.mediaMid.isEmpty() && now.isBili() && now.mid.equals(t.mid));
+    }
+    private void showVideo(Track t){
+        if(service==null)return;
+        if(!currentVideo(t))service.playCatalog(Collections.singletonList(t),t,false);
+        if(service.current()==null)return;
+        videoOverride=service.current().id;
+        closeParts();
+        if(!expanded)expand(true);
+        else selectPlayerTab(false);
+    }
+    private void requestParts(Track t,boolean explicit){
+        if(service==null)return;
+        if(!currentVideo(t)){discover.parts(t,false);return;}
+        Track now=service.current();
+        if(!expanded)expand(true);
+        if(showingParts)return;
+        List<Track> parts=service.partsFor(now);
+        if(!parts.isEmpty()){
+            if(parts.size()>1)partOptions(now,parts,true);
+            else if(explicit)notice("这个视频只有一集");
+        }else if(now.album.isEmpty() && !now.mediaMid.isEmpty()){
+            if(explicit)notice("这个视频只有一集");
+        }else discover.parts(now,true);
+    }
+    void partOptions(Track video,List<Track> parts,boolean inline){
+        if(inline){
+            if(!expanded || showingParts || !currentVideo(video) || parts.size()<2)return;
+            selectPlayerTab(false);
+            inlineParts=new VideoPartsPanel(this,video,parts);
+            partsLayer.animate().cancel();
+            partsLayer.removeAllViews();
+            partsLayer.addView(inlineParts.embed(this::closeParts),new FrameLayout.LayoutParams(FILL,FILL));
+            showingParts=true;
+            fadeParts(true);
+            return;
+        }
+        VideoPartsPanel next=new VideoPartsPanel(this,video,parts);
         partsPanel=next;
         next.show().setOnDismissListener(d->{if(partsPanel==next)partsPanel=null;});
+    }
+    private void toggleStage(){
+        if(showingParts){closeParts();return;}
+        Track now=service==null?null:service.current();
+        if(now==null)return;
+        if(now.isBili())requestParts(now,false);
+        else if(!now.hasPicture())selectPlayerTab(!showLyrics);
+    }
+    private void closeParts(){
+        if(!showingParts)return;
+        showingParts=false;inlineParts=null;
+        partsLayer.clearFocus();dismissKeyboard();
+        visible(controls,true);
+        fadeParts(false);
+        if(expanded && !playerTransition)updateTime();
+    }
+    private void fadeParts(boolean open){
+        for(View layer:new View[]{mediaLayer,partsLayer}){
+            boolean show=open==(layer==partsLayer);
+            layer.animate().cancel();
+            if(layer.getVisibility()!=View.VISIBLE)layer.setAlpha(0f);
+            visible(layer,true);
+            Runnable finish=()->{
+                if(open!=showingParts)return;
+                visible(layer,show);
+                if(!show && layer==partsLayer)partsLayer.removeAllViews();
+                if(!show && layer==mediaLayer)picture.clear();
+            };
+            if(expanded && motion())layer.animate().alpha(show?1f:0f).setDuration(fullMotion()?240:115).withEndAction(finish).start();
+            else{layer.setAlpha(show?1f:0f);finish.run();}
+        }
     }
     void options(Track t) {
         LinearLayout content=sheetContent(t.title);
@@ -1610,11 +1708,8 @@ public final class MainActivity extends Activity {
         boolean liked=service.liked(t);
         option(actions,liked?R.drawable.heart:R.drawable.outline,liked?"取消喜欢":"加入我喜欢",()->service.setFavorite(t));
         option(actions,R.drawable.playlists,"添加到歌单",()->playlists.addSong(t));
-        if(t.video)option(actions,R.drawable.play,"播放视频",()->new VideoPanel(this,t).show());
-        if(t.isBili()){
-            option(actions,R.drawable.play,"播放视频",()->new VideoPanel(this,t).show());
-            option(actions,R.drawable.menu,"查看分P",()->discover.parts(t,service.catalogQueue(t),true));
-        }
+        if(t.hasPicture())option(actions,R.drawable.play,"播放视频",()->showVideo(t));
+        if(t.isBili())option(actions,R.drawable.menu,"查看分P",()->requestParts(t,true));
         if(t.cloudId>0)option(actions,R.drawable.download,offline?"已匹配本地音乐 · 重新下载":"下载到本地音乐",
                 ()->service.download(t));
         if(!t.midi && !t.isBili())option(actions,R.drawable.lyrics,"歌词显示与延时",()->lyricSettings(t));
@@ -1845,6 +1940,7 @@ public final class MainActivity extends Activity {
                 add(data,by,FILL,20,0);
                 add(this,data,0,WRAP,1);
                 add(this,length,WRAP,WRAP,0);
+                touchFeedback(this,14);
                 swipe=new SwipeRow(MainActivity.this,actions,this,data);
                 swipe.onAction(swipe.action(R.drawable.add_next,"下一首",false),()->service.enqueue(song.id,true));
                 swipe.onAction(swipe.action(R.drawable.trash,"移除",true),
@@ -1915,7 +2011,8 @@ public final class MainActivity extends Activity {
         intro=label("",17,INK,true);sub=label("",13,MUTED,false);
         intro.setGravity(Gravity.CENTER);sub.setGravity(Gravity.CENTER);
         add(heading,intro,FILL,24,0);add(heading,sub,FILL,20,0);
-        heading.setOnClickListener(v->selectPlayerTab(!showLyrics));
+        touchFeedback(heading,14);
+        heading.setOnClickListener(v->toggleStage());
         add(bar,heading,0,WRAP,1);
         add(bar,icon(R.drawable.equalizer,"均衡器",v->openSettingsPanel(SettingsView.EQ)),46,48,0);
         detailMenu=icon(R.drawable.more,"歌曲操作",v -> {
@@ -1927,22 +2024,19 @@ public final class MainActivity extends Activity {
         add(details,body,FILL,0,1);
         FrameLayout stage=new FrameLayout(this);
         add(body,stage,landscape()?0:FILL,landscape()?FILL:0,1);
+        mediaLayer=new FrameLayout(this);
+        stage.addView(mediaLayer,new FrameLayout.LayoutParams(FILL,FILL));
         cover=image(21);
         cover.setElevation(dp(12));
         cover.setContentDescription("显示歌词");
-        cover.setOnClickListener(v->{
-            Track now=service==null?null:service.current();
-            if(now!=null && (now.isBili() || now.video))new VideoPanel(this,now).show();
-            else selectPlayerTab(true);
-        });
-        cover.setOnTouchListener(new PlayerGestures());
-        stage.addView(cover,new FrameLayout.LayoutParams(0,0,Gravity.CENTER));
-        picture=new PlayerVideo(this,stage);
-        picture.setOnTouchListener(new PlayerGestures());
-        picture.setOnClickListener(v->{
-            if(service!=null && service.current()!=null)new VideoPanel(this,service.current()).show();
-        });
-        stage.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->sizeCover());
+        mediaLayer.addView(cover,new FrameLayout.LayoutParams(0,0,Gravity.CENTER));
+        picture=new PlayerVideo(this,mediaLayer);
+        for(View surface:new View[]{cover,picture,mediaLayer}){
+            surface.setOnTouchListener(new PlayerGestures());
+            surface.setOnClickListener(v->toggleStage());
+        }
+        touchFeedback(cover,21);touchFeedback(picture,18);
+        mediaLayer.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->sizeCover());
         lines=new LyricView(this,()->selectPlayerTab(false));
         stage.addView(lines,new FrameLayout.LayoutParams(FILL,FILL));
         TextView link=lyricLink=label("关联LRC或文本歌词",16,INK,true);
@@ -1950,12 +2044,15 @@ public final class MainActivity extends Activity {
         buttonBg(link,SOFT,25);
         link.setOnClickListener(v -> {
             if(service==null || service.current()==null) return;
-            if(service.current().isBili()){discover.parts(service.current(),service.catalogQueue(service.current()),true);return;}
+            if(service.current().isBili()){toggleStage();return;}
             if(service.current().cloudId>0) { discover.openSong(service.current()); return; }
             lyricTrack=service.current().id;
             pick(LRC);
         });
         stage.addView(link,new FrameLayout.LayoutParams(dp(206),dp(52),Gravity.CENTER));
+        partsLayer=new FrameLayout(this);
+        partsLayer.setVisibility(View.GONE);
+        stage.addView(partsLayer,new FrameLayout.LayoutParams(FILL,FILL));
         controls=column();
         controls.setGravity(Gravity.CENTER_VERTICAL);
         boolean wide=landscape();
@@ -2001,13 +2098,7 @@ public final class MainActivity extends Activity {
         pad(queueKey,14,14);add(buttons,queueKey,0,48,1);
         add(controls,buttons,FILL,WRAP,0);
     }
-    private boolean videoDialog;
-    void videoDialog(boolean visible){
-        videoDialog=visible;
-        if(visible)picture.clear();
-    }
     void videoVisible(boolean visible){
-        if(showLyrics)return;
         cover.animate().cancel();
         // ImageView.setAlpha(int) changes the drawable on a 0..255 scale.
         cover.setAlpha(1f);
@@ -2018,9 +2109,10 @@ public final class MainActivity extends Activity {
         showLyrics=lyrics;
         keepLyricsAwake();
         boolean available=displayedLyrics!=null && !displayedLyrics.lines.isEmpty();
-        View target=lyrics?(available?lines:lyricLink):cover;
-        for(View layer:new View[]{cover,lines,lyricLink}){
-            boolean show=layer==target && (layer!=cover || !picture.aligned());
+        View target=lyrics?(available?lines:lyricLink):mediaLayer;
+        if(showingParts)return;
+        for(View layer:new View[]{mediaLayer,lines,lyricLink}){
+            boolean show=layer==target;
             layer.animate().cancel();layer.setTranslationX(0);
             if(animate && motion() && (show || layer.getVisibility()==View.VISIBLE)){
                 if(layer.getVisibility()!=View.VISIBLE)layer.setAlpha(0);
@@ -2031,7 +2123,8 @@ public final class MainActivity extends Activity {
                 layer.setAlpha(show?1f:0f);visible(layer,show);
             }
         }
-        if(!lyrics || !expanded)lines.follow(false);
+        if(!lyrics || !expanded)lines.stopBrowsing();
+        else lines.follow(false);
         updateTime();
     }
     private void render() {
@@ -2053,16 +2146,22 @@ public final class MainActivity extends Activity {
             filter();
         }
         if(t==null){
-            expanded=false;
+            expanded=false;closeParts();
             currentId=-1;
             currentArt=null;
             updateChrome();
             return;
         }
+        if(showingParts){
+            if(inlineParts.matches(t))inlineParts.refresh();
+            else closeParts();
+        }
+        if(t.id!=currentId && t.id!=videoOverride)videoOverride=0;
         title.setText(t.title);
         artist.setText(credit(t));
         intro.setText(t.title);
-        cover.setContentDescription(t.isBili() || t.video?"播放视频":"显示歌词");
+        String stageLabel=t.hasPicture()?(t.isBili() && !t.album.isEmpty()?"查看分P":"视频画面"):"显示歌词";
+        cover.setContentDescription(stageLabel);picture.setContentDescription(stageLabel);
         sub.setText(credit(t));
         detailMenu.setImageResource(R.drawable.more);
         detailMenu.setContentDescription("歌曲操作");
@@ -2140,7 +2239,7 @@ public final class MainActivity extends Activity {
         int ms=service.position(),duration=service.duration();
         miniProgress.setMax(Math.max(1,duration));
         miniProgress.setProgress(ms);
-        picture.update(expanded && !showLyrics && !playerTransition && !videoDialog);
+        if(!showingParts)picture.update(expanded && !showLyrics && !playerTransition,videoOverride==service.current().id);
         if(!expanded)return;
         seek.setMax(Math.max(1,duration));
         seek.setEnabled(duration>0);

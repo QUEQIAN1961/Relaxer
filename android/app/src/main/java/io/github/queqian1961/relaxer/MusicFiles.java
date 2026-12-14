@@ -48,7 +48,7 @@ final class MusicFiles {
             Quality.Source source=video?Bilibili.resolve(c,t,true,ceiling):address(c,t,ceiling);
             if(source==null)break;
             ceiling=video?Quality.lowerVideo(source.level):source.level-1;
-            if(!tried.add(source.url) || t.platform.media(source.url,true).isEmpty())continue;
+            if(!tried.add(source.url) || !CloudMusic.validSource(t,source.url))continue;
             try{
                 transferOne(t,file,source.url);
                 if(!video)new Info(file);

@@ -8,46 +8,45 @@ import android.view.*;
 import android.widget.FrameLayout;
 import java.util.concurrent.*;
 
-/** The expanded player and the video sheet both follow the service's audio clock.
+/** The silent video decoder follows the service's audio clock.
  * No audio focus, transport changes or queue mutations are allowed here. */
 final class PlayerVideo extends FrameLayout {
     private final MainActivity a;
     private final FrameLayout stage;
-    private final boolean panel;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private Future<?> request;
     private MediaPlayer decoder;
+    private LocalVideoDecoder localDecoder;
+    private int localFrameMs=-1;
+    private boolean nativeFallback;
     private TextureView texture;
-    private long id,adjusted,started,lastFrame,lastStamp,retryAt;
+    private long id,adjusted,started,lastFrame,lastMotion,lastStamp,retryAt;
     private int frames,restarts;
-    private boolean stalledRetry;
+    private boolean stalledRetry,primed;
     private int revision,ceiling;
     private int seekCost=250;
     private boolean prepared,aligned,seeking,frame,failed,rateSupported;
     private float rate=1;
     private double aspect=16.0/9;
 
-    PlayerVideo(MainActivity owner,FrameLayout stage){this(owner,stage,false);}
-    PlayerVideo(MainActivity owner,FrameLayout stage,boolean panel){
-        super(owner);a=owner;this.stage=stage;this.panel=panel;
+    PlayerVideo(MainActivity owner,FrameLayout stage){
+        super(owner);a=owner;this.stage=stage;
         setVisibility(GONE);setBackground(a.rounded(Tone.SOFT,18));setClipToOutline(true);
         stage.addView(this,new LayoutParams(-1,-1,Gravity.CENTER));
         stage.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->resize());
     }
-    boolean aligned(){return aligned;}
-    boolean failed(){return failed;}
     private void resize(){
-        int w=Math.max(1,stage.getWidth()-(panel?0:a.dp(28)));
-        int h=Math.max(1,Math.min((int)(w/aspect),stage.getHeight()-(panel?0:a.dp(16))));
-        w=Math.min(w,(int)Math.round(h*aspect));
+        int w=Math.max(1,stage.getWidth()-a.dp(28));
+        int h=Math.max(1,Math.min((int)(w/aspect),stage.getHeight()-a.dp(16)));
+        w=Math.max(1,Math.min(w,(int)Math.round(h*aspect)));
         if(w!=getLayoutParams().width || h!=getLayoutParams().height)
             setLayoutParams(new LayoutParams(w,h,Gravity.CENTER));
     }
-    void update(boolean visible){
+    void update(boolean visible,boolean forceVideo){
         PlayerService audio=a.player();
         Track t=audio==null?null:audio.current();
         if(!visible || t==null || !t.hasPicture()
-                || !panel && a.sound().getInt(t.isBili()?"cloudVideo":"localVideo",0)!=0
+                || !forceVideo && a.sound().getInt(t.isBili()?"cloudVideo":"localVideo",0)!=0
                 || t.isBili() && t.mediaMid.isEmpty()){
             clear();return;
         }
@@ -64,8 +63,8 @@ final class PlayerVideo extends FrameLayout {
     }
     private void load(Track t,Track local){
         int generation=++revision;
-        started=lastFrame=SystemClock.elapsedRealtime();aspect=16.0/9;
-        lastStamp=Long.MIN_VALUE;frames=0;
+        started=lastFrame=lastMotion=SystemClock.elapsedRealtime();aspect=16.0/9;primed=false;
+        lastStamp=Long.MIN_VALUE;frames=0;localFrameMs=-1;seekCost=250;
         if(local!=null && local.video){ceiling=0;attach(local.uri,false);return;}
         if(!t.isBili()){fail();return;}
         int quality=ceiling;
@@ -86,15 +85,32 @@ final class PlayerVideo extends FrameLayout {
         aligned=show;
         // Keep the surface alive but do not reveal a stale frame or a zero-position flash.
         setAlpha(show?1:.02f);
-        if(!panel)a.videoVisible(show);
+        a.videoVisible(show);
     }
     private void attach(Uri uri,boolean online){
         TextureView view=texture=new TextureView(a);
         view.setSurfaceTextureListener(new TextureView.SurfaceTextureListener(){
             public void onSurfaceTextureAvailable(SurfaceTexture surface,int w,int h){
                 if(view!=texture)return;
-                MediaPlayer mp=decoder=new MediaPlayer();
                 Surface output=new Surface(surface);
+                if(!online && !nativeFallback){
+                    int generation=revision;
+                    PlayerService audio=a.player();
+                    if(audio==null){output.release();return;}
+                    LocalVideoDecoder local=new LocalVideoDecoder(audio.position(),new LocalVideoDecoder.Listener(){
+                        public void size(double ratio){
+                            a.runOnUiThread(()->{if(generation==revision){aspect=ratio;resize();}});
+                        }
+                        public void unavailable(){
+                            a.runOnUiThread(()->{if(generation==revision)fallbackLocal();});
+                        }
+                    });
+                    localDecoder=local;
+                    lastMotion=lastFrame=SystemClock.elapsedRealtime();
+                    worker.execute(()->local.run(a,uri,output));
+                    return;
+                }
+                MediaPlayer mp=decoder=new MediaPlayer();
                 try{
                     mp.setSurface(output);
                     mp.setVolume(0,0);
@@ -104,7 +120,7 @@ final class PlayerVideo extends FrameLayout {
                     mp.setOnPreparedListener(p->{
                         if(p!=decoder)return;
                         prepared=true;rateSupported=true;rate=1;adjusted=0;
-                        lastFrame=SystemClock.elapsedRealtime();
+                        started=lastMotion=lastFrame=SystemClock.elapsedRealtime();
                         removeCallbacks(sync);post(sync);
                     });
                     mp.setOnSeekCompleteListener(p->{
@@ -126,7 +142,7 @@ final class PlayerVideo extends FrameLayout {
             public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){}
             public boolean onSurfaceTextureDestroyed(SurfaceTexture s){
                 // Android is detaching the TextureView. Removing it reentrantly would release
-                // the same SurfaceTexture twice when a dialog closes.
+                // the same SurfaceTexture twice during a layout transition.
                 if(view==texture){
                     a.getWindow().getDecorView().post(()->{
                         if(view==texture)clear();
@@ -136,8 +152,13 @@ final class PlayerVideo extends FrameLayout {
                 return false;
             }
             public void onSurfaceTextureUpdated(SurfaceTexture s){
-                if(view!=texture || s.getTimestamp()==lastStamp)return;
+                // Some decoders leave timestamps at zero on every SurfaceTexture update.
+                if(view!=texture || s.getTimestamp()!=0 && s.getTimestamp()==lastStamp)return;
                 lastStamp=s.getTimestamp();lastFrame=SystemClock.elapsedRealtime();
+                // A seek can produce a single still even when decoding has stalled.
+                // Count only sustained output toward the playback watchdog.
+                if(localDecoder!=null)localFrameMs=localDecoder.output();
+                if(frame)lastMotion=lastFrame;
                 frame=true;frames++;
             }
         });
@@ -156,7 +177,7 @@ final class PlayerVideo extends FrameLayout {
     private void follow(PlayerService audio,long now){
         MediaPlayer video=decoder;
         if(!audio.pictureReady()){
-            lastFrame=now;
+            lastMotion=lastFrame=now;
             if(video.isPlaying())video.pause();
             return;
         }
@@ -166,10 +187,22 @@ final class PlayerVideo extends FrameLayout {
         // Decode time is significant on mobile. Aim slightly ahead of a moving clock,
         // then catch up offscreen instead of repeatedly seeking to an obsolete position.
         boolean moving=audio.running();
-        if(!moving)lastFrame=now;
+        if(!moving)lastMotion=lastFrame=now;
+        if(moving && !primed){
+            // Seeking a just-prepared muxed file can leave its silent audio sink
+            // uninitialized. Start the output first, then synchronize to the master.
+            if(!video.isPlaying())video.start();
+            primed=true;
+            return;
+        }
         // The playhead can advance with a stuck TextureView. Only expose moving frames.
-        if(!seeking && frame && (!moving || frames>=2) && error<=150)showPicture(true);
-        if(moving && now-lastFrame>4000 && audio.duration()-target>600){
+        // A slow codec may deliver frames before (or without) its seek callback.
+        // Require actual fresh output rather than hiding the picture behind a lost callback.
+        if(frame && (!moving || frames>=2) && error<=150){
+            seeking=false;
+            showPicture(true);
+        }
+        if(moving && now-Math.min(lastMotion,lastFrame)>3200 && (audio.duration()<=0 || audio.duration()-target>600)){
             if(!stalledRetry){stalledRetry=true;restartPicture(audio);}
             else fail();
             return;
@@ -180,7 +213,16 @@ final class PlayerVideo extends FrameLayout {
             return;
         }
         boolean retry=adjusted==0 || now-adjusted>(aligned?750:2000);
-        if(error>(aligned?180:150) && retry && (!chasing || !rateSupported || now-adjusted>4500)){
+        // For a small initial gap, catch up without repeatedly flushing the decoder.
+        boolean warmup=moving && !aligned && adjusted==0 && target<1200 && now-started<850;
+        if(warmup && !frame)return;
+        // Give software decoding a chance to catch up. Repeated long seeks can
+        // starve the first frames of high-resolution streams indefinitely.
+        if(aligned && moving && video.isPlaying() && drift< -180 && error<500 && rateSupported && frame){
+            speed(1.15f);
+            return;
+        }
+        if(error>(aligned?180:150) && retry && (!chasing || !rateSupported || now-(adjusted==0?started:adjusted)>4500)){
             showPicture(false);speed(1);
             adjusted=now;frame=false;frames=0;seeking=true;
             int lead=moving?seekCost:0;
@@ -203,13 +245,28 @@ final class PlayerVideo extends FrameLayout {
             if(failed)return;
             long now=SystemClock.elapsedRealtime();
             try{
-                if(prepared)follow(audio,now);
+                if(localDecoder!=null){
+                    int clock=audio.position();
+                    localDecoder.move(clock);
+                    boolean moving=audio.running() && audio.pictureReady();
+                    if(!moving)lastMotion=now;
+                    int error=Math.abs(clock-localFrameMs);
+                    if(localFrameMs>=0 && (!moving || frames>=2) && error<=150)showPicture(true);
+                    else if(error>500)showPicture(false);
+                    if(moving && now-lastMotion>6000 && audio.duration()-clock>600)fallbackLocal();
+                }else if(prepared)follow(audio,now);
                 if(aligned)started=now;
-                else if(now-started>20000)fail();
+                else if(now-started>(prepared && ceiling>0?8500:20000))fail();
             }catch(RuntimeException invalid){fail();}
-            if(!failed && id!=0)postDelayed(this,100);
+            if(!failed && id!=0)postDelayed(this,localDecoder!=null?32:100);
         }
     };
+    private void fallbackLocal(){
+        PlayerService audio=a.player();
+        if(audio==null || audio.current()==null || audio.current().id!=id){clear();return;}
+        nativeFallback=true;
+        restartPicture(audio);
+    }
     private void restartPicture(PlayerService audio){
         releasePicture();
         load(audio.current(),audio.match(audio.current()));
@@ -223,13 +280,14 @@ final class PlayerVideo extends FrameLayout {
             ceiling=lower;load(audio.current(),null);return;
         }
         failed=true;retryAt=SystemClock.elapsedRealtime()+3000L*(1+restarts);
-        if(!panel && restarts==0)a.notice("画面暂时不可用，继续播放音频");
+        if(restarts==0)a.notice("画面暂时不可用，继续播放音频");
     }
     private void releasePicture(){
         ++revision;
         if(request!=null){request.cancel(true);request=null;}
         prepared=seeking=frame=false;
         showPicture(false);
+        if(localDecoder!=null){localDecoder.stop();localDecoder=null;}
         MediaPlayer old=decoder;decoder=null;
         TextureView view=texture;texture=null;
         if(old!=null){
@@ -242,7 +300,7 @@ final class PlayerVideo extends FrameLayout {
     }
     void clear(){
         if(id==0)return;
-        id=0;failed=stalledRetry=false;restarts=0;removeCallbacks(sync);releasePicture();
+        id=0;failed=stalledRetry=nativeFallback=false;restarts=0;removeCallbacks(sync);releasePicture();
     }
     void close(){clear();worker.shutdown();}
 }
