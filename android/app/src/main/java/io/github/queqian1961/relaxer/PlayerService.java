@@ -1077,7 +1077,9 @@ public final class PlayerService extends Service {
         main.removeCallbacks(checkpoint);
         main.removeCallbacks(retire);
         if (foreground) main.postDelayed(retire, 120000);
-        save(false);
+        // A manual pause may be followed immediately by switching queues or leaving
+        // the app. Flush that checkpoint after audio has stopped, never during a video update.
+        save(false,!transientLoss && !destroyed);
         publish();
     }
     void seek(int ms) {
@@ -1202,6 +1204,7 @@ public final class PlayerService extends Service {
         if (!ready) return;
         if (transientQueue) {
             if (current() != null && current().id == confirmedOnlineId) saveOnline(position(), flush);
+            else if(flush)prefs.edit().commit(); // Finish pending writes without replacing the last playable queue.
             return;
         }
         final String prefix = durableMix ? "mix_" : "";

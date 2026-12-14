@@ -624,7 +624,8 @@ public final class PlaybackProbe extends Instrumentation {
             require(Collections.singletonList(cloudId).equals(method(queue.getClass(),"pendingPriority").invoke(queue)),"same queued next song");
             require((Integer)method(service.getClass(),"mode").invoke(service)==1,"playback mode restored");
             require(!(Boolean)field(service,"wantsPlay"),"no autoplay");
-            require((Integer)method(service.getClass(),"position").invoke(service)==resume,"exact saved position before playback");
+            int actual=(Integer)method(service.getClass(),"position").invoke(service);
+            require(actual==resume,"exact saved position before playback: "+actual+" vs "+resume);
             method(service.getClass(),"toggle").invoke(service);
             return null;
         });
