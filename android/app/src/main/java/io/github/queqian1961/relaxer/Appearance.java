@@ -137,7 +137,8 @@ final class Appearance {
             window.setNavigationBarContrastEnforced(false);
             window.setStatusBarContrastEnforced(false);
         }
-        window.setStatusBarColor(Build.VERSION.SDK_INT>=30?Color.TRANSPARENT:HAZE.resolve(night,source));
+        boolean edge=Build.VERSION.SDK_INT>=30 || (decor.getSystemUiVisibility()&View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)!=0;
+        window.setStatusBarColor(edge?Color.TRANSPARENT:HAZE.resolve(night,source));
         window.setNavigationBarColor(Build.VERSION.SDK_INT>=30?Color.TRANSPARENT:BAR.resolve(night,source));
     }
 }

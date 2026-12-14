@@ -9,7 +9,7 @@ import static io.github.queqian1961.relaxer.MainActivity.*;
 final class ProfileCard extends LinearLayout {
     private final MainActivity a;
     private final ImageView avatar;
-    private final TextView name,signature,provider;
+    private final TextView name,signature;
     private boolean vip;
     ProfileCard(MainActivity a,boolean expanded){
         super(a);this.a=a;
@@ -23,18 +23,12 @@ final class ProfileCard extends LinearLayout {
             backdrop.setCornerRadius(a.dp(26));
             a.palette.bind(backdrop,d->d.setColors(new int[]{a.palette.color(HERO),a.palette.color(PANEL),a.palette.color(SELECTED)}));
             setBackground(backdrop);a.pad(this,18,18);
-            provider=a.label("",13,ACCENT,true);
-            a.buttonBg(provider,SELECTED,20);a.pad(provider,16,0);
-            provider.setGravity(Gravity.CENTER);
-            provider.setOnClickListener(v->a.platforms().show());
             a.add(this,avatar,80,80,0);
             name.setGravity(Gravity.CENTER);signature.setGravity(Gravity.CENTER);
             signature.setSingleLine(false);signature.setMaxLines(3);
             a.add(this,name,-2,36,0);a.margin(name,0,8,0,0);
             a.add(this,signature,-1,-2,0);
-            a.add(this,provider,-2,40,0);a.margin(provider,0,12,0,0);
         }else{
-            provider=null;
             setGravity(Gravity.CENTER_VERTICAL);a.buttonBg(this,SELECTED,22);a.pad(this,14,12);
             a.add(this,avatar,58,58,0);
             LinearLayout info=a.column();
@@ -51,7 +45,6 @@ final class ProfileCard extends LinearLayout {
     void bind(DiscoverView catalog,String title,String subtitle,String cover,boolean member){
         name.setText(title);signature.setText(subtitle);
         vip=member;updateBadge();
-        if(provider!=null)provider.setText(a.platform().title+"  ·  切换平台");
         catalog.artwork(avatar,cover,title);
     }
 }

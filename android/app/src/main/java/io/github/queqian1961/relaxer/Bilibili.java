@@ -270,9 +270,6 @@ final class Bilibili {
         urls.sort(Comparator.comparingInt(u->Uri.parse(u).getHost().startsWith("upos-")?0:1));
         return urls;
     }
-    private static String url(JSONObject stream){
-        List<String> urls=mirrors(stream);return urls.isEmpty()?"":urls.get(0);
-    }
     private static boolean available(String address)throws IOException{
         javax.net.ssl.HttpsURLConnection conn=(javax.net.ssl.HttpsURLConnection)new java.net.URL(address).openConnection();
         try{
@@ -285,31 +282,47 @@ final class Bilibili {
             try(InputStream in=conn.getInputStream()){return in.read()!=-1;}
         }finally{conn.disconnect();}
     }
-    static String choose(JSONObject dash,int quality,int ceiling,boolean video){
-        return url(select(dash,quality,ceiling,video));
+    // DASH may omit tiers or offer multiple codecs and CDNs for the same tier.
+    private static int audioTier(JSONObject stream){
+        int id=stream.optInt("id");
+        if(id==30251)return 3;
+        if(id==30280)return 2;
+        if(id==30232)return 1;
+        if(id==30216)return 0;
+        long bits=stream.optLong("bandwidth");
+        if(bits<1000)bits*=1000;
+        return bits<=96000?0:bits<=160000?1:2;
     }
-    private static JSONObject select(JSONObject dash,int quality,int ceiling,boolean video){
+    static List<Quality.Source> candidates(JSONObject dash,int ceiling,boolean video){
+        TreeMap<Integer,List<String>> byLevel=new TreeMap<>(Collections.reverseOrder());
         JSONArray streams=dash.optJSONArray(video?"video":"audio");
-        JSONObject best=null;
         for(int i=0;streams!=null && i<streams.length();i++){
-            JSONObject s=streams.optJSONObject(i);if(url(s).isEmpty())continue;
-            if(video){
-                if(s.optInt("id")>ceiling)continue;
-                if(best==null || s.optInt("id")>best.optInt("id") ||
-                        s.optInt("id")==best.optInt("id") && s.optInt("codecid")==7)best=s;
-            }else if(best==null || (quality==0?s.optLong("bandwidth")<best.optLong("bandwidth"):
-                    s.optLong("bandwidth")>best.optLong("bandwidth")))best=s;
+            JSONObject s=streams.optJSONObject(i);if(s==null)continue;
+            int level=video?s.optInt("id"):audioTier(s);
+            if(level>ceiling || video && level<16)continue;
+            List<String> urls=byLevel.computeIfAbsent(level,k->new ArrayList<>());
+            // Prefer AVC at equal resolution, retain HEVC/AV1 as alternatives.
+            if(video && s.optInt("codecid")==7)urls.addAll(0,mirrors(s));else urls.addAll(mirrors(s));
         }
-        if(!video && quality>=2 && dash.optJSONObject("flac")!=null){
+        if(!video && ceiling>=3 && dash.optJSONObject("flac")!=null){
             JSONObject flac=dash.optJSONObject("flac").optJSONObject("audio");
-            if(!url(flac).isEmpty())return flac;
+            byLevel.computeIfAbsent(3,k->new ArrayList<>()).addAll(0,mirrors(flac));
         }
-        return best;
+        List<Quality.Source> out=new ArrayList<>();
+        Set<String> seen=new HashSet<>();
+        for(Map.Entry<Integer,List<String>> group:byLevel.entrySet())
+            for(String url:group.getValue())if(seen.add(url))out.add(new Quality.Source(url,group.getKey()));
+        return out;
+    }
+    static String choose(JSONObject dash,int quality,int ceiling,boolean video){
+        List<Quality.Source> options=candidates(dash,video?ceiling:quality,video);
+        return options.isEmpty()?"":options.get(0).url;
     }
     static String stream(Context c,Track song,boolean video)throws IOException,JSONException{
-        return stream(c,song,video,Quality.video(c));
+        Quality.Source source=resolve(c,song,video,video?Quality.video(c):Quality.videoAudio(c));
+        return source==null?null:source.url;
     }
-    static String stream(Context c,Track song,boolean video,int ceiling)throws IOException,JSONException{
+    static Quality.Source resolve(Context c,Track song,boolean video,int ceiling)throws IOException,JSONException{
         if(song.mediaMid.isEmpty()){
             List<Track> pages=parts(song);
             Track selected=null;
@@ -318,17 +331,16 @@ final class Bilibili {
             song=selected;
         }
 
-        JSONObject data=query("player/wbi/playurl","bvid",song.mid,"cid",song.mediaMid,"qn",""+ceiling,
+        JSONObject data=query("player/wbi/playurl","bvid",song.mid,"cid",song.mediaMid,"qn",""+(video?ceiling:Quality.video(c)),
                 "fnval","4048","fnver","0","fourk","1");
         if(data.optBoolean("is_preview") || data.optInt("is_preview")!=0)return null;
         JSONObject dash=data.optJSONObject("dash");
         if(dash==null)return null;
-        JSONObject chosen=select(dash,Quality.audio(c),ceiling,video);
-        List<String> urls=mirrors(chosen);
+        List<Quality.Source> urls=candidates(dash,ceiling,video);
         if(urls.isEmpty())return null;
-        for(String candidate:urls){
+        for(Quality.Source candidate:urls){
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-            try{if(available(candidate))return candidate;}catch(IOException offline){ /* Try another CDN from the same response. */ }
+            try{if(available(candidate.url))return candidate;}catch(IOException offline){ /* Try another CDN from the same response. */ }
         }
         throw new CloudMusic.StreamError("哔哩哔哩媒体线路暂不可用，请稍后重试");
     }

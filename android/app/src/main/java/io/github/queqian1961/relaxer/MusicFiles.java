@@ -14,21 +14,21 @@ import org.json.*;
 /** Publish a complete, validated file. Keep partial transfers out of both music libraries. */
 final class MusicFiles {
     private static final long LIMIT=1024L*1024*1024;
-    private static String address(Context c,Track t)throws IOException,JSONException{
+    private static Quality.Source address(Context c,Track t,int ceiling)throws IOException,JSONException{
         if(t.platform==MusicPlatform.NETEASE){
             MusicAccount user=MusicAccount.current(t.platform);
             if(user==null)throw new CloudMusic.StreamError("请先登录网易云音乐再下载");
             NeteaseApi api=new NeteaseApi(c);
-            for(int n=Quality.audio(c);n>=0;n--){
+            for(int n=ceiling;n>=0;n--){
                 JSONObject root=api.download(t.cloudId,user,Quality.LEVEL[n]);
                 JSONObject data=root.optJSONObject("data");
                 if(root.optInt("code")!=200 || data==null || data.optInt("code",200)!=200 || !data.isNull("freeTrialInfo"))continue;
                 String location=t.platform.media(data.optString("url"),true);
-                if(!location.isEmpty())return location;
+                if(!location.isEmpty())return new Quality.Source(location,n);
             }
             return null;
         }
-        return CloudMusic.streams(c,Collections.singletonList(t)).get(t.cloudId);
+        return CloudMusic.streams(c,Collections.singletonList(t),ceiling).get(t.cloudId);
     }
     private static long copy(InputStream input,OutputStream output,long limit)throws IOException{
         byte[] data=new byte[65536];int n;long total=0;
@@ -40,14 +40,30 @@ final class MusicFiles {
         return total;
     }
     private static void transfer(Context c,Track t,File file,boolean video)throws Exception{
-        String url=video?Bilibili.stream(c,t,true):address(c,t);
-        if(url==null || t.platform.media(url,true).isEmpty())throw new CloudMusic.StreamError("平台未提供可下载的完整音源");
+        int ceiling=video?Quality.video(c):Quality.target(c,t);
+        Set<String> tried=new HashSet<>();
+        IOException last=null;
+        while(video?ceiling>0:ceiling>=0){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+            Quality.Source source=video?Bilibili.resolve(c,t,true,ceiling):address(c,t,ceiling);
+            if(source==null)break;
+            ceiling=video?Quality.lowerVideo(source.level):source.level-1;
+            if(!tried.add(source.url) || t.platform.media(source.url,true).isEmpty())continue;
+            try{
+                transferOne(t,file,source.url);
+                if(!video)new Info(file);
+                return;
+            }catch(IOException failed){last=failed;}
+        }
+        if(last!=null)throw last;
+        throw new CloudMusic.StreamError("平台未提供可下载的完整音源");
+    }
+    private static void transferOne(Track t,File file,String url)throws IOException{
         HttpsURLConnection conn=(HttpsURLConnection)new URL(url).openConnection();
         try{
             conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(10000);conn.setReadTimeout(20000);
-            Map<String,String> headers=t.isBili()?Bilibili.headers():CloudMusic.audioHeaders();
-            if(t.platform==MusicPlatform.QQ)headers.put("Referer",MusicHttp.QQ+"/");
+            Map<String,String> headers=CloudMusic.headers(t);
             for(Map.Entry<String,String> h:headers.entrySet())conn.setRequestProperty(h.getKey(),h.getValue());
             if(conn.getResponseCode()!=200)throw new IOException();
             long length=conn.getContentLengthLong();

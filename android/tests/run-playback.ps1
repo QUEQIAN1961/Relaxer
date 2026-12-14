@@ -1,6 +1,6 @@
 # Runs against the independently signed preview only on the RelaxerTest emulator.
 param([string]$JavaHome = 'C:\Software\Java17',
-      [switch]$Restart, [switch]$UiPolish, [switch]$VideoSync, [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
+      [switch]$Restart, [switch]$UiPolish, [switch]$VideoSync, [switch]$PlaybackCache, [switch]$LocalVideo, [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
 $ErrorActionPreference = 'Stop'
 $sdk = Join-Path $Workspace 'tooling\sdk'
 $platform = "$sdk\platforms\android-35\android.jar"
@@ -32,11 +32,49 @@ Run "$JavaHome\bin\java.exe" @('-cp',"$bt\lib\d8.jar",'com.android.tools.r8.D8',
 Run "$bt\aapt2.exe" @('link','-o',"$out\probe.apk",'-I',$platform,'--manifest',"$out\AndroidManifest.xml",'--min-sdk-version','26','--target-sdk-version','35')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::Open("$out\probe.apk",[IO.Compression.ZipArchiveMode]::Update)
-try { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$out\classes.dex",'classes.dex') } finally { $zip.Dispose() }
+try {
+    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$out\classes.dex",'classes.dex')
+    if($LocalVideo){
+        Run 'ffmpeg.exe' @('-loglevel','error','-f','lavfi','-i','testsrc2=size=480x360:rate=24',
+            '-f','lavfi','-i','anullsrc=sample_rate=44100:channel_layout=stereo','-t','30',
+            '-c:v','libx264','-preset','ultrafast','-crf','30','-c:a','aac',"$out\motion.mp4")
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$out\motion.mp4",'assets/motion.mp4')
+    }
+} finally { $zip.Dispose() }
 Run "$bt\zipalign.exe" @('4',"$out\probe.apk","$out\aligned.apk")
 Run "$JavaHome\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'sign','--ks',"$Workspace\tooling\relaxer-preview.p12",'--ks-pass','pass:android','--v4-signing-enabled','false',"$out\aligned.apk")
 OnTest install "$out\aligned.apk"
 try {
+    if($LocalVideo){
+        $report=OnTest shell am instrument -w -e phase localVideo "$probe/$probe.PlaybackProbe"
+        $report
+        if(!($report -match 'result=PASS actual PlayerService localVideo')){throw 'Local video failed.'}
+        return
+    }
+    if($PlaybackCache){
+        if((OnTest shell settings get global airplane_mode_on).Trim() -ne '0'){throw 'Cache test requires a connected test emulator.'}
+        $wifi=(OnTest shell settings get global wifi_on).Trim()
+        $report=OnTest shell am instrument -w -e phase cacheWrite "$probe/$probe.PlaybackProbe"
+        $report
+        if(!($report -match 'result=PASS actual PlayerService cacheWrite')){throw 'Cache write failed.'}
+        OnTest shell am force-stop io.github.queqian1961.relaxer
+        try {
+            OnTest shell cmd connectivity airplane-mode enable
+            OnTest shell svc wifi disable
+            Start-Sleep -Seconds 3
+            $network=OnTest shell dumpsys connectivity | Select-String 'Active default network:'
+            $network.Line
+            if(!($network -match 'network: (none|null|-1)')){throw 'Could not confirm offline mode.'}
+            $report=OnTest shell am instrument -w -e phase cacheOffline "$probe/$probe.PlaybackProbe"
+            $report
+            if(!($report -match 'result=PASS actual PlayerService cacheOffline')){throw 'Offline replay failed.'}
+        } finally {
+            OnTest shell cmd connectivity airplane-mode disable
+            if($wifi -eq '1'){OnTest shell svc wifi enable}
+            Start-Sleep -Seconds 3
+        }
+        return
+    }
     if($VideoSync){
         $report = OnTest shell am instrument -w -e phase videoSync "$probe/$probe.PlaybackProbe"
         $report

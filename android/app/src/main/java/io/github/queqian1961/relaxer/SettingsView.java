@@ -21,7 +21,7 @@ final class SettingsView extends LinearLayout {
     private final LinearLayout header, content;
     private final ScrollView scroll;
     private int page, homeY;
-    private TextView timer, eqSummary, engine, bankSummary, cacheSummary;
+    private TextView timer, eqSummary, engine, bankSummary, cacheSummary, playbackSummary;
     private Curve curve;
     private final SeekBar[] bands=new SeekBar[10];
     private final List<TextView> presets=new ArrayList<>();
@@ -67,6 +67,10 @@ final class SettingsView extends LinearLayout {
         if(engine!=null)setText(engine,!prefs.getBoolean("eq",false)?"已关闭":p==null?"播放时生效":p.toneStatus());
         if(bankSummary!=null)setText(bankSummary,bank());
         if(eqSummary!=null)setText(eqSummary,prefs.getBoolean("eq",false)?presetName():"已关闭");
+        if(playbackSummary!=null){
+            long n=PlaybackCache.size();
+            setText(playbackSummary,n==0?"空":android.text.format.Formatter.formatShortFileSize(a,n));
+        }
         if(cacheSummary!=null){
             long bytes=CoverStore.diskSize();
             setText(cacheSummary,bytes==0?"空":android.text.format.Formatter.formatShortFileSize(a,bytes));
@@ -82,7 +86,7 @@ final class SettingsView extends LinearLayout {
     private void show(int target,int direction){
         page=target;
         header.removeAllViews();content.removeAllViews();presets.clear();
-        eqSummary=bankSummary=engine=timer=cacheSummary=null;
+        eqSummary=bankSummary=engine=timer=cacheSummary=playbackSummary=null;
         View back=a.icon(R.drawable.back,"返回",v->a.onBackPressed());
         a.add(header,back,48,48,0);a.margin(back,-14,0,0,0);
         a.add(header,a.label(TITLES[page],page==ROOT?26:23,INK,true),0,FILL,1);
@@ -301,6 +305,7 @@ final class SettingsView extends LinearLayout {
         appearanceSelector();
         LinearLayout visual=panel();a.margin(visual,0,10,0,0);
         toggle(visual,R.drawable.note,ACCENT,"展开背景使用歌曲封面","coverBackground",true,()->{});
+        toggle(visual,R.drawable.home,ACCENT,"Dock栏标识","dockLabels",true,a::updateDock);
         toggle(visual,R.drawable.lyrics,ACCENT,"歌词常亮","awake",false,a::keepLyricsAwake);
         item(visual,R.drawable.edit,ACCENT,"界面字体",prefs.getString("fontName","系统默认"),()->{
             LinearLayout panel=a.sheetContent("界面字体");
@@ -326,11 +331,16 @@ final class SettingsView extends LinearLayout {
         toggle(badges,R.drawable.mine,ACCENT,"账号","accountVip",true,a::refreshMarks);
         toggle(badges,R.drawable.note,ACCENT,"歌曲","songVip",true,a::refreshMarks);
         heading("云端歌曲标记");
-        choices(panel(),"songMark",2,false,"无","云朵","平台标志");
+        resourceOptions("song",2);
         heading("云端歌单标记");
-        choices(panel(),"playlistMark",1,false,"无","云朵","平台标志");
-        heading("歌曲标记显示 · 可多选");
-        choices(panel(),"songScopes",7,true,"个人","固定歌单","自建歌单");
+        resourceOptions("playlist",1);
+        note(content,"个人指平台个人主页，固定与自建指「我的」里的两类歌单。混合来源的歌单使用云朵。");
+    }
+    private void resourceOptions(String key,int defaultMark){
+        LinearLayout box=panel();
+        choices(box,key+"Mark",defaultMark,false,"无","云朵","平台标志");
+        note(box,"显示区域 · 可多选");
+        choices(box,key+"Areas",31,true,"首页","发现","个人","固定","自建");
     }
     private void playback(){
         heading("播放行为");
@@ -346,7 +356,9 @@ final class SettingsView extends LinearLayout {
         heading("音画质量");
         LinearLayout quality=panel();
         quality(quality,"audioQuality","歌曲音质",Quality.AUDIO,0,R.drawable.wave);
+        quality(quality,"videoAudioQuality","视频音质",Quality.VIDEO_AUDIO,Quality.videoAudio(a),R.drawable.wave);
         quality(quality,"videoQuality","视频画质",Quality.VIDEO,4,R.drawable.play);
+        note(quality,"以所选档位为上限，找不到可用资源时逐档降低。");
         heading("本地视频播放");
         choices(panel(),"localVideo",0,false,"视频","只音频");
         heading("云端视频播放");
@@ -385,6 +397,24 @@ final class SettingsView extends LinearLayout {
         toggle(downloads,R.drawable.wave,ACCENT,"自动转换为公有格式","autoConvert",true,()->{});
         toggle(downloads,R.drawable.library,ACCENT,"下载后自动导入本地","autoImport",true,()->{});
         note(downloads,"MP3、FLAC、M4A、WAV保留原格式。开启转换后，其他可解码的音频转为M4A。音视频合并保存为MP4。");
+        heading("播放缓存");
+        LinearLayout playback=panel();
+        toggle(playback,R.drawable.note,ACCENT,"播放缓存","playbackCache",true,()->{});
+        item(playback,R.drawable.settings,ACCENT,"播放缓存上限",size(PlaybackCache.limit(a)),()->{
+            LinearLayout body=a.sheetContent("播放缓存上限");
+            ScrollView area=new ScrollView(a);LinearLayout rows=a.column();area.addView(rows);
+            for(int i=0;i<PlaybackCache.SIZES.length;i++){
+                int value=i;
+                long bytes=PlaybackCache.SIZES[i]*1024L*1024;
+                a.option(rows,R.drawable.folder,size(bytes)+(bytes==PlaybackCache.limit(a)?"  ✓":""),()->{
+                    prefs.edit().putInt("playbackLimit",value).apply();PlaybackCache.trim(a);reload();
+                });
+            }
+            a.add(body,area,FILL,Math.max(90,Math.min(a.availableDp()-120,324)),0);a.presentSheet();
+        });
+        playbackSummary=item(playback,R.drawable.reset,ACCENT,"清除播放缓存","",()->a.confirm("清除播放缓存？",
+                "清理后需要联网重新获取音频。不会删除下载的文件、收藏和歌单。","清除缓存",()->PlaybackCache.clear(a,null)));
+        note(playback,"完整缓存的歌曲和视频音轨可在相同账号、音质下离线重播。最多保留7天，超出上限先清理最久没听的内容。单条超过128MB或平台禁止缓存时仅在线播放。关闭后下次播放生效。");
         heading("封面缓存");
         LinearLayout cache=panel();
         item(cache,R.drawable.folder,ACCENT,"缓存位置","更改",this::cacheLocation);

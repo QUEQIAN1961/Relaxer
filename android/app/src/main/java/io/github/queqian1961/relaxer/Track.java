@@ -18,6 +18,7 @@ public final class Track {
     Track membership(boolean value){vip=value;return this;}
     int playCount;
     long sourceId;
+    boolean hasPicture(){return isBili() || video;}
     boolean isBili(){return platform==MusicPlatform.BILIBILI;}
 
     Track(long id, Uri uri, String title, String artist, String album,

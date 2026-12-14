@@ -29,6 +29,9 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("onlineWrite".equals(phase)) onlineWrite();
             else if ("onlineRestore".equals(phase)) onlineRestore();
             else if ("uiPolish".equals(phase)) uiPolish();
+            else if ("localVideo".equals(phase)) localVideo(result);
+            else if ("cacheWrite".equals(phase)) cacheWrite(result);
+            else if ("cacheOffline".equals(phase)) cacheOffline(result);
             else if ("videoSync".equals(phase)) videoSync(result);
             else exercise();
             result.putString("result", "PASS actual PlayerService " + (phase.isEmpty()
@@ -156,6 +159,195 @@ public final class PlaybackProbe extends Instrumentation {
         catch(AssertionError timeout){throw new AssertionError(timeout.getMessage()+" "+trace);}
         return drift[0];
     }
+    private void checkArtwork(String label)throws Exception{
+        Thread.sleep(650);
+        android.graphics.Rect bounds=new android.graphics.Rect();
+        String report=ui(()->{
+            android.widget.ImageView art=(android.widget.ImageView)field(activity,"cover");
+            require(art.isShown(),"cover hidden: "+label);
+            int[] point=new int[2];art.getLocationInWindow(point);
+            int x=point[0],y=point[1],w=art.getWidth(),h=art.getHeight();
+            bounds.set(x+w/10,y+h/10,x+9*w/10,y+9*h/10);
+            android.graphics.drawable.Drawable drawable=art.getDrawable();
+            return label+" "+bounds+" drawable="+drawable.getClass().getSimpleName()
+                    +" alpha="+drawable.getAlpha()+" matrix="+art.getImageMatrix()+" size="+drawable.getBounds();
+        });
+        android.graphics.Bitmap pixels=android.graphics.Bitmap.createBitmap(48,36,android.graphics.Bitmap.Config.ARGB_8888);
+        int[] status={-1};CountDownLatch latch=new CountDownLatch(1);
+        android.view.PixelCopy.request(activity.getWindow(),bounds,pixels,r->{status[0]=r;latch.countDown();},new Handler(Looper.getMainLooper()));
+        require(latch.await(4,TimeUnit.SECONDS) && status[0]==0,"read window pixels");
+        Set<Integer> colors=new HashSet<>();
+        for(int x=0;x<48;x++)for(int y=0;y<36;y++)colors.add(pixels.getPixel(x,y));
+        require(colors.size()>20,"blank cover "+report+" colors="+colors.size());
+    }
+    private void localVideo(Bundle result)throws Exception{
+        bindAndLaunch();
+        Class<?> tc=loader.loadClass(context.getPackageName()+".Track");
+        long id=8_999_900_050L;
+        File clip=new File(context.getCacheDir(),"qa-motion.mp4");
+        try(InputStream in=getContext().getAssets().open("motion.mp4");FileOutputStream out=new FileOutputStream(clip)){
+            byte[] data=new byte[65536];int n;
+            while((n=in.read(data))>0)out.write(data,0,n);
+        }
+        Constructor<?> ctor=tc.getDeclaredConstructor(long.class,Uri.class,String.class,String.class,String.class,
+                long.class,boolean.class,long.class,boolean.class);
+        ctor.setAccessible(true);
+        Object track=ctor.newInstance(id,Uri.fromFile(clip),"Motion","QA","",30000L,false,0L,false);
+        setField(track,"video",true);
+        Object picture=field(activity,"picture");
+        SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        int mode=prefs.getInt("localVideo",0);
+        try{
+            ui(()->{
+                prefs.edit().putInt("localVideo",0).apply();
+                put(field(service,"tracks"),id,track);
+                method(service.getClass(),"play",List.class,long.class).invoke(service,Collections.singletonList(id),id);
+                method(activity.getClass(),"expand",boolean.class).invoke(activity,true);return null;
+            });
+            await(()->(Boolean)field(service,"playing") && currentId()==id,"local starts");
+            ui(()->{
+                clock=(android.media.MediaPlayer)field(service,"player");
+                audioStart=(Long)field(service,"audioStarted");lastAdvanced=SystemClock.elapsedRealtime();
+                return null;
+            });
+            result.putInt("localDrift",waitPicture(picture));
+            result.putInt("localFrames",visibleFrames(picture));
+            prefs.edit().putInt("localVideo",1).apply();
+            await(()->field(picture,"decoder")==null && field(activity,"currentArt")!=null,"local audio-only artwork");
+            ui(()->{
+                sampleAudio();
+                android.view.View art=(android.view.View)field(activity,"cover");
+                require(art.isShown() && Math.abs(art.getWidth()*9-art.getHeight()*16)<=10,"local cover cropped to 16:9");
+                return null;
+            });
+            checkArtwork("audio-only");
+            // Re-enter the same clip and collapse while the picture is visible.
+            prefs.edit().putInt("localVideo",0).apply();
+            waitPicture(picture);
+            Method expand=method(activity.getClass(),"expand",boolean.class);
+            ui(()->{expand.invoke(activity,false);return null;});
+            Thread.sleep(520);
+            Object audio=ctor.newInstance(id+1,Uri.fromFile(clip),"Album art","QA","",30000L,false,0L,false);
+            ui(()->{
+                put(field(service,"tracks"),id+1,audio);
+                method(service.getClass(),"play",List.class,long.class).invoke(service,Collections.singletonList(id+1),id+1);
+                return null;
+            });
+            await(()->(Boolean)field(service,"playing") && currentId()==id+1 && field(activity,"currentArt")!=null,"track after video");
+            ui(()->{expand.invoke(activity,true);return null;});
+            checkArtwork("switch after collapse");
+            result.putBoolean("pixels",true);
+        }finally{
+            prefs.edit().putInt("localVideo",mode).commit();
+            ui(()->{method(service.getClass(),"stopPlayback").invoke(service);return null;});
+            clip.delete();
+        }
+    }
+    private File cacheState(){return new File(context.getCacheDir(),"qa-cache-state");}
+    private void cacheWrite(Bundle result)throws Exception{
+        bindAndLaunch();
+        String pkg=context.getPackageName();
+        Class<?> tc=loader.loadClass(pkg+".Track"),cloud=loader.loadClass(pkg+".CloudMusic");
+        Class<?> platform=loader.loadClass(pkg+".MusicPlatform"),cache=loader.loadClass(pkg+".PlaybackCache");
+        Method play=method(service.getClass(),"playCatalog",List.class,tc,boolean.class);
+        Method find=method(cache,"find",Context.class,tc,int.class);
+        Method songs=method(cloud,"songs",platform,int.class,long.class,String.class);
+        Class<?> quality=loader.loadClass(pkg+".Quality");
+        int q=(Integer)method(quality,"audio",Context.class).invoke(null,context);
+        List<?> candidates=(List<?>)songs.invoke(null,platform.getEnumConstants()[0],0,0L,"");
+        Map<?,?> urls=(Map<?,?>)method(cloud,"streams",Context.class,List.class,int.class).invoke(null,context,candidates,q);
+        Object chosen=null;
+        for(Object t:candidates)if(urls.containsKey(field(t,"cloudId")) && !(Boolean)field(t,"vip")){
+            chosen=t;break;
+        }
+        if(chosen==null)for(Object t:candidates)if(urls.containsKey(field(t,"cloudId"))){chosen=t;break;}
+        require(chosen!=null,"public catalog provided no complete audio");
+        Object song=chosen;
+        Method clear=method(cache,"clear",Context.class,platform);
+        clear.invoke(null,context,(Object)null);
+        await(()->(Long)method(cache,"size").invoke(null)==0L,"cache cleared");
+        ui(()->{play.invoke(service,Collections.singletonList(song),song,false);return null;});
+        await(()->(Boolean)field(service,"playing"),"streaming audio started");
+        require(ui(()->field(service,"audioStream")!=null),"expected read-through stream");
+        await(()->find.invoke(null,context,song,q)!=null,"complete file published");
+        long id=(Long)field(song,"id");
+        await(()->method(service.getClass(),"local",long.class).invoke(service,id)!=null,"recent persisted");
+        require(find.invoke(null,context,song,(q+1)%4)==null,"different quality must not hit");
+        Class<?> bili=loader.loadClass(pkg+".Bilibili");
+        Object original=((List<?>)songs.invoke(null,platform.getEnumConstants()[2],0,0L,"BV1qW4y1a7fU")).get(0);
+        List<?> parts=(List<?>)method(bili,"parts",tc).invoke(null,original);
+        Object second=parts.get(1);
+        long partId=(Long)field(second,"id");
+        int tier=(Integer)method(quality,"videoAudio",Context.class).invoke(null,context);
+        ui(()->{play.invoke(service,Collections.singletonList(second),second,false);return null;});
+        await(()->(Boolean)field(service,"playing") && currentId()==partId,"P2 audio started");
+        await(()->find.invoke(null,context,second,tier)!=null,"complete P2 audio cached");
+        require(find.invoke(null,context,parts.get(0),tier)==null,"P1 must not hit P2");
+        result.putLong("partBytes",((File)find.invoke(null,context,second,tier)).length());
+        try(DataOutputStream out=new DataOutputStream(new FileOutputStream(cacheState()))){
+            out.writeLong(id);out.writeInt(android.os.Process.myPid());out.writeLong(partId);
+        }
+        result.putLong("cachedBytes",((File)find.invoke(null,context,song,q)).length());
+        ui(()->{method(service.getClass(),"stopPlayback").invoke(service);return null;});
+    }
+    private void cacheOffline(Bundle result)throws Exception{
+        bindAndLaunch();
+        long id,partId;
+        try(DataInputStream in=new DataInputStream(new FileInputStream(cacheState()))){
+            id=in.readLong();require(in.readInt()!=android.os.Process.myPid(),"must be a new process");partId=in.readLong();
+        }
+        ui(()->{
+            method(service.getClass(),"play",List.class,long.class).invoke(service,Collections.singletonList(partId),partId);
+            return null;
+        });
+        await(()->currentId()==partId && (Boolean)field(service,"playing") && field(service,"playingCache")!=null,"offline Bilibili part");
+        result.putBoolean("offlineP2",true);
+        ui(()->{
+            method(service.getClass(),"play",List.class,long.class).invoke(service,Collections.singletonList(id),id);
+            return null;
+        });
+        await(()->currentId()==id && (Boolean)field(service,"playing"),"offline replay from recent");
+        ui(()->{
+            require(field(service,"playingCache")!=null && field(service,"audioStream")==null,"replaying cache file");
+            method(service.getClass(),"seek",int.class).invoke(service,12500);
+            return null;
+        });
+        await(()->(Integer)method(service.getClass(),"position").invoke(service)>=13000,"offline seek and advance");
+        Class<?> cache=loader.loadClass(context.getPackageName()+".PlaybackCache");
+        method(cache,"clear",Context.class,loader.loadClass(context.getPackageName()+".MusicPlatform")).invoke(null,context,(Object)null);
+        await(()->(Long)method(cache,"size").invoke(null)==0L,"purge published files");
+        await(()->(Integer)method(service.getClass(),"position").invoke(service)>=14000,"open file survives purge");
+        ui(()->{
+            result.putInt("offlinePosition",(Integer)method(service.getClass(),"position").invoke(service));
+            method(service.getClass(),"stopPlayback").invoke(service);
+            return null;
+        });
+        cacheState().delete();
+    }
+    private Object fixtureSource()throws Exception{
+        Class<?> source=loader.loadClass(context.getPackageName()+".Quality$Source");
+        Constructor<?> ctor=source.getDeclaredConstructor(String.class,int.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance("https://127.0.0.1:1/unused",0);
+    }
+    private int visibleFrames(Object picture)throws Exception{
+        java.util.Set<Long> timestamps=new java.util.HashSet<>();
+        for(int i=0;i<18;i++){
+            Thread.sleep(80);
+            ui(()->{
+                sampleAudio();
+                android.view.TextureView view=(android.view.TextureView)field(picture,"texture");
+                android.view.View image=(android.view.View)field(activity,"cover");
+                if(view!=null && view.isAvailable() && view.isShown() && !image.isShown()
+                        && ((android.view.View)picture).getAlpha()>.9f){
+                    timestamps.add(view.getSurfaceTexture().getTimestamp());
+                }
+                return null;
+            });
+        }
+        require(timestamps.size()>=5,"stalled or obscured video, unique visible frames="+timestamps.size());
+        return timestamps.size();
+    }
     private void videoSync(Bundle result)throws Exception {
         bindAndLaunch();
         SharedPreferences prefs=context.getSharedPreferences("sound",0);
@@ -186,6 +378,16 @@ public final class PlaybackProbe extends Instrumentation {
                 lastAdvanced=SystemClock.elapsedRealtime();return true;
             },"Bilibili audio starts first");
             result.putInt("firstDriftMs",waitPicture(picture));
+            result.putInt("initialFrames",visibleFrames(picture));
+            ui(()->{
+                Object before=field(picture,"decoder");
+                setField(picture,"lastFrame",SystemClock.elapsedRealtime()-5000);
+                method(picture.getClass(),"follow",service.getClass(),long.class).invoke(picture,service,SystemClock.elapsedRealtime());
+                require(field(picture,"decoder")!=before,"stuck picture rebuilds independently");
+                sampleAudio();return null;
+            });
+            result.putInt("stallRecoveryDrift",waitPicture(picture));
+            result.putInt("stallRecoveryFrames",visibleFrames(picture));
             for(int round=0;round<3;round++){
                 ui(()->{sampleAudio();expand.invoke(activity,false);return null;});
                 for(int i=0;i<9;i++){Thread.sleep(55);ui(()->{sampleAudio();return null;});}
@@ -203,6 +405,7 @@ public final class PlaybackProbe extends Instrumentation {
             });
             await(()->clock.getCurrentPosition()>=41900,"audio seek");
             result.putInt("afterSeekMs",waitPicture(picture));
+            result.putInt("afterSeekFrames",visibleFrames(picture));
             Method buffering=method(service.getClass(),"audioBuffering",boolean.class);
             ui(()->{buffering.invoke(service,true);return null;});
             await(()->{sampleAudio();return (Long)field(picture,"id")==0 && field(picture,"decoder")==null;},
@@ -229,8 +432,12 @@ public final class PlaybackProbe extends Instrumentation {
             });
             await(()->(Boolean)field(service,"playing") && (Integer)field(current.invoke(service),"songType")==2,"P2 plays");
             Thread.sleep(2300);
+            if(ui(()->field(activity,"currentArt")!=null)){checkArtwork("Bilibili audio-only");result.putBoolean("cloudPixels",true);}
             int saved=ui(()->{
                 require((Long)field(picture,"id")==0 && field(picture,"decoder")==null,"audio-only skips picture");
+                android.view.View cover=(android.view.View)field(activity,"cover");
+                require(cover.isShown() && Math.abs(cover.getWidth()*9-cover.getHeight()*16)<=10,"16:9 cover");
+                require(((android.widget.ImageView)cover).getImageAlpha()==255,"opaque cover after playback");
                 toggle.invoke(service);
                 return (Integer)method(service.getClass(),"position").invoke(service);
             });
@@ -276,7 +483,9 @@ public final class PlaybackProbe extends Instrumentation {
                 ui(()->{
                     Object card=field(catalog,"profileHeader");
                     require(((android.view.View)card).isShown(),"profile visible");
-                    require(((android.view.View)field(card,"provider")).isClickable(),"working account switch");
+                    require(((android.view.ViewGroup)card).getChildCount()==3,"profile has only avatar, name and signature");
+                    android.view.ViewGroup header=(android.view.ViewGroup)field(catalog,"header");
+                    require(header.getChildAt(3).isClickable() && header.getChildAt(3).isShown(),"platform switch in toolbar");
                     require(((List<?>)field(catalog,"matches")).size()==(bili?2:1),"profile first category");
                     android.view.View[] tabs=(android.view.View[])field(catalog,"groups");
                     tabs[1].performClick();
@@ -330,6 +539,44 @@ public final class PlaybackProbe extends Instrumentation {
         bindAndLaunch();
         dailyCover();
         profilePages();
+        ui(()->{
+            method(activity.getClass(),"openPlaylists").invoke(activity);
+            Object lists=field(activity,"playlists");
+            android.view.View liked=(android.view.View)((android.view.View)field(lists,"likedCount")).getParent();
+            // Keep the emulator library intact. Hide favorites in this UI-thread snapshot only.
+            Map<Long,Object> local=(Map<Long,Object>)field(service,"tracks");
+            Map<Long,Object> saved=new LinkedHashMap<>(local);
+            Object cloud=field(service,"savedCloud");
+            liked.performClick();
+            activity.onBackPressed();
+            try{
+                local.clear();setField(service,"savedCloud",Collections.emptyMap());
+                for(int i=0;i<20;i++){
+                    liked.performClick();
+                    require((Long)field(lists,"selected")==0L,"likes opens");
+                    android.widget.BaseAdapter adapter=(android.widget.BaseAdapter)field(activity,"adapter");
+                    require(adapter.getCount()==0 && adapter.getItemId(0)==android.widget.AdapterView.INVALID_ROW_ID,"empty likes is safe");
+                    activity.onBackPressed();
+                }
+            }finally{
+                local.putAll(saved);setField(service,"savedCloud",cloud);
+                method(activity.getClass(),"filter").invoke(activity);
+            }
+            SharedPreferences settings=context.getSharedPreferences("sound",0);
+            boolean was=settings.getBoolean("dockLabels",true);
+            try{
+                for(boolean show:new boolean[]{false,true}){
+                    settings.edit().putBoolean("dockLabels",show).apply();
+                    method(activity.getClass(),"updateDock").invoke(activity);
+                    for(android.widget.TextView v:(android.widget.TextView[])field(activity,"navText"))
+                        require((v.getVisibility()==0)==show,"dock label switch");
+                }
+            }finally{
+                settings.edit().putBoolean("dockLabels",was).apply();
+                method(activity.getClass(),"updateDock").invoke(activity);
+            }
+            return null;
+        });
         String pkg=context.getPackageName();
         Class<?> tc=loader.loadClass(pkg+".Lyrics");
         Class<?> lc=loader.loadClass(pkg+".LyricView");
@@ -475,7 +722,7 @@ public final class PlaybackProbe extends Instrumentation {
         require(held.await(5,TimeUnit.SECONDS),"no live source request");
         ui(()->{
             method(service.getClass(),"playOnline",List.class,Map.class,track,List.class)
-                .invoke(service,Collections.singletonList(song),Collections.singletonMap(991_888_113_339L,"https://127.0.0.1:1/unused"),
+                .invoke(service,Collections.singletonList(song),Collections.singletonMap(991_888_113_339L,fixtureSource()),
                         song,Collections.singletonList(song));
             require(!prefs.contains("online_resume"),"unplayed online selection does not displace prior queue");
             // Inject the same confirmed-track marker set when native playback starts.
@@ -596,7 +843,7 @@ public final class PlaybackProbe extends Instrumentation {
         Object transientSong=savedFixture(track,MIX_SONG+1);
         ui(()->{
             method(service.getClass(),"playOnline",List.class,Map.class,track,List.class)
-                .invoke(service,Collections.singletonList(transientSong),Collections.singletonMap(MIX_SONG+1,"https://127.0.0.1:1/qa"),
+                .invoke(service,Collections.singletonList(transientSong),Collections.singletonMap(MIX_SONG+1,fixtureSource()),
                         transientSong,Collections.singletonList(transientSong));
             method(service.getClass(),"save",boolean.class).invoke(service,true);
             require((Boolean)field(service,"transientQueue"),"public selection marked temporary");

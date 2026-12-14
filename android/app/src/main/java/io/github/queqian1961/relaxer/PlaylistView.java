@@ -151,7 +151,7 @@ final class PlaylistView extends ListView {
         }
         void bind(CloudMusic.Playlist p){
             if(p.count<0)a.catalog().lookupCount(p);
-            provider.setText(p.platform.title+(p.count<0?"":"  ·  "+p.count+(p.platform==MusicPlatform.BILIBILI?" 个视频":" 首歌曲")));name.setText(p.name);a.resourceMark(name,p.platform,0,false);a.catalog().playlistArtwork(art,p);}
+            provider.setText(p.platform.title+(p.count<0?"":"  ·  "+p.count+(p.platform==MusicPlatform.BILIBILI?" 个视频":" 首歌曲")));name.setText(p.name);a.resourceMark(name,p.platform,MainActivity.AREA_PIN,true);a.catalog().playlistArtwork(art,p);}
     }
     void save(Bundle b){b.putLong("selectedPlaylist",selected);b.putBoolean("listFromHome",fromHome);}
     void clearSelectionPage(){selected=Playlist.NONE;current=null;fromHome=false;}
@@ -194,7 +194,7 @@ final class PlaylistView extends ListView {
             a.add(this,play,46,48,0);a.add(this,more,46,48,0);
         }
         void bind(Playlist p){
-            list=p;name.setText(p.name);count.setText(p.ids.size()+" 首歌曲");
+            list=p;name.setText(p.name);a.playlistMark(name,p,MainActivity.AREA_CREATED);count.setText(p.ids.size()+" 首歌曲");
             Track t=p.ids.isEmpty() || a.player()==null?null:a.player().local(p.ids.get(0));
             if(t!=null)a.thumbnail(art,t);
             else{art.setTag(null);art.setImageDrawable(new MusicArtwork(MusicArtwork.COVER,p.name.hashCode()));}
@@ -318,10 +318,11 @@ final class PlaylistView extends ListView {
                     a.add(row,mark,32,30,0);
                 }
                 Track track=getItem(i);
+                a.sizeThumbnail((ImageView)row.getChildAt(0),track,42);
                 a.thumbnail((ImageView)row.getChildAt(0),track);
                 LinearLayout words=(LinearLayout)row.getChildAt(1);
                 ((TextView)words.getChildAt(0)).setText(track.title);
-                ((TextView)words.getChildAt(1)).setText(track.artist+(track.platform==null?"":" · "+track.platform.title));
+                a.songCredit((TextView)words.getChildAt(1),track,track.artist);
                 TextView mark=(TextView)row.getChildAt(2);
                 Runnable check=()->{
                     boolean on=chosen.contains(track.id);

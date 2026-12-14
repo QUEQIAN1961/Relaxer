@@ -49,7 +49,11 @@ public final class PlayerService extends Service {
     private final Map<Long, Track> tracks = new LinkedHashMap<>();
     private List<Playlist> lists=Collections.emptyList();
     private final Map<Long, Track> online = new HashMap<>();
-    private final Map<Long, String> streams = new HashMap<>();
+    private final Map<Long, Quality.Source> streams = new HashMap<>();
+    private PlaybackCache.Stream audioStream;
+    private File playingCache;
+    private int streamLevel=-1;
+    private boolean nativeRetry;
     private long resolvedAt;
     private boolean durableMix, transientQueue, initialSeek;
     private long confirmedOnlineId;
@@ -93,6 +97,7 @@ public final class PlayerService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         MusicAccount.init(this);
+        PlaybackCache.trim(this);
         db = new MusicLibrary(this);
         videoHistory=new VideoHistory(this);
         prefs = getSharedPreferences("transport", MODE_PRIVATE);
@@ -182,6 +187,7 @@ public final class PlayerService extends Service {
     }
     boolean canReturnLocal(){return !online.isEmpty() && !savedIds("queue").isEmpty();}
     void signedOut(MusicPlatform platform){
+        PlaybackCache.clear(this,platform);
         try {
             String snapshot = prefs.getString("online_resume", "");
             if(!snapshot.isEmpty() && platform.name().equals(new JSONObject(snapshot).optString("platform")))
@@ -591,7 +597,7 @@ public final class PlayerService extends Service {
         if(durableMix)persistQueued();
         loadCurrent();
     }
-    void playOnline(List<Track> songs, Map<Long,String> urls, Track selected,List<Track> requested) {
+    void playOnline(List<Track> songs, Map<Long,Quality.Source> urls, Track selected,List<Track> requested) {
         if (!ready || (!urls.containsKey(selected.cloudId) && match(selected)==null) || !songs.contains(selected)) return;
         save(true);
         online.clear();
@@ -601,7 +607,7 @@ public final class PlayerService extends Service {
         confirmedOnlineId = 0;
         List<Long> ids = new ArrayList<>();
         for (Track t : songs) {
-            String url = urls.get(t.cloudId);
+            Quality.Source url = urls.get(t.cloudId);
             if (url == null && requested.contains(t) && match(t)==null) continue;
             online.put(t.id, t);
             if(url!=null)streams.put(t.id, url);
@@ -779,12 +785,25 @@ public final class PlayerService extends Service {
         } catch (RuntimeException ex) { failed(); }
     }
     private void prepare(Track t) {
+        streamLevel=-1;nativeRetry=false;
         if(!t.isBili() || !t.mediaMid.isEmpty()){prepare(t,false);return;}
         int ticket=++partRequest;
+        List<Track> remembered=new ArrayList<>();
+        for(Track saved:savedCloud.values())if(saved.isBili() && saved.mid.equals(t.mid) && !saved.mediaMid.isEmpty())
+            remembered.add(saved);
+        remembered.sort(Comparator.comparingInt(part->part.songType));
         resolvingParts=true;
         streamRequest=playbackNet.submit(()->{
             try{
-                List<Track> parts=Bilibili.parts(t);
+                List<Track> pages;
+                try{pages=Bilibili.parts(t);}
+                catch(Exception unavailable){
+                    if(remembered.isEmpty() || Thread.currentThread().isInterrupted())throw unavailable;
+                    Track saved=videoHistory.select(remembered);
+                    if(!PlaybackCache.available(this,saved))throw unavailable;
+                    pages=Collections.singletonList(saved);
+                }
+                List<Track> parts=pages;
                 main.post(()->{
                     if(ticket!=partRequest || destroyed || current()!=t)return;
                     resolvingParts=false;
@@ -795,8 +814,8 @@ public final class PlayerService extends Service {
                         if(id==t.id)for(Track part:parts){online.put(part.id,part);sequence.add(part.id);}
                         else sequence.add(id);
                     }
-                    if(parts.size()>1){
-                        if(queue.mode()==PlayQueue.SHUFFLE || queue.mode()==PlayQueue.SINGLE_LOOP)queue.setMode(PlayQueue.LIST_LOOP);
+                    if(parts.size()>1 || selected.id!=t.id){
+                        if(parts.size()>1 && (queue.mode()==PlayQueue.SHUFFLE || queue.mode()==PlayQueue.SINGLE_LOOP))queue.setMode(PlayQueue.LIST_LOOP);
                         queue.set(sequence,selected.id);queue.restorePriority(priority);
                         durableMix=true;transientQueue=false;
                     }
@@ -832,6 +851,7 @@ public final class PlayerService extends Service {
             if (player != mp) return;
             clearStreamDeadline();
             prepared = true;
+            if(audioStream!=null)audioStream.prepared(mp.getDuration());
             applyTone();
             if (pendingMs > 0) {
                 initialSeek = true;
@@ -862,11 +882,8 @@ public final class PlayerService extends Service {
         });
         p.setOnErrorListener((mp, what, extra) -> {
             if (player == mp) {
-                if (t.cloudId != 0 && (!prepared || extra == MediaPlayer.MEDIA_ERROR_IO
-                        || extra == MediaPlayer.MEDIA_ERROR_TIMED_OUT)) {
-                    recoverStream(t, "在线播放中断，请检查网络后重试");
-                } else if (t.cloudId != 0) {
-                    onlineFailed("在线音频无法解码，请换一首或稍后重试");
+                if (t.cloudId != 0) {
+                    recoverStream(t, "在线播放中断，请检查音源或网络后重试");
                 } else {
                     failed();
                 }
@@ -875,7 +892,10 @@ public final class PlayerService extends Service {
         });
         if (t.cloudId != 0) {
             Track localFile=fresh?null:match(t);
-            String cached=!fresh && SystemClock.elapsedRealtime()-resolvedAt<300_000?streams.get(t.id):null;
+            Quality.Source cached=!fresh && SystemClock.elapsedRealtime()-resolvedAt<300_000?streams.get(t.id):null;
+            int target=Quality.target(this,t);
+            int ceiling=fresh && streamLevel>=0?Math.min(streamLevel,target):target;
+            boolean allowCache=!nativeRetry && ceiling==target;
             armStreamDeadline(p, () -> onlineFailed("获取音源超时，请检查网络后重试"), 18000);
             streamRequest=playbackNet.submit(()->{
                 try {
@@ -894,8 +914,26 @@ public final class PlayerService extends Service {
                             }
                         }catch(IOException | RuntimeException missing){ /* Resolve its online source below. */ }
                     }
-                    String url=CloudMusic.playableUrl(this,t,cached);
-                    main.post(()->stream(p,t,url));
+                    File hit=allowCache?PlaybackCache.find(this,t,target):null;
+                    if(hit!=null){
+                        main.post(()->{
+                            if(player!=p || destroyed)return;
+                            playingCache=hit;
+                            try{
+                                p.setDataSource(hit.getAbsolutePath());p.prepareAsync();
+                            }catch(IOException | RuntimeException unreadable){recoverStream(t,"播放缓存不可用");}
+                        });
+                        return;
+                    }
+                    Quality.Source source=CloudMusic.playable(this,t,cached,ceiling);
+                    if(Thread.currentThread().isInterrupted())return;
+                    PlaybackCache.Stream data=source==null || !allowCache?null:PlaybackCache.open(this,t,source,target);
+                    main.post(()->{
+                        if(player!=p || destroyed){if(data!=null)data.close();return;}
+                        streamLevel=source==null?-1:source.level;
+                        audioStream=data;
+                        stream(p,t,source==null?null:source.url);
+                    });
                 } catch (CloudMusic.StreamError error) {
                     main.post(()->{if(player==p && !destroyed)onlineFailed(error.getMessage());});
                 } catch (Exception unavailable) {
@@ -991,17 +1029,24 @@ public final class PlayerService extends Service {
         if (url == null) { onlineFailed("平台未提供可播放音源，请检查登录状态或歌曲权限"); return; }
         armStreamDeadline(target, () -> recoverStream(track, "连接音源超时，请检查网络后重试"), 12000);
         try {
-            if(track.isBili())target.setDataSource(this,Uri.parse(url),Bilibili.headers());
-            else if (track.platform == MusicPlatform.NETEASE)
-                target.setDataSource(this,Uri.parse(url),CloudMusic.audioHeaders());
-            else target.setDataSource(url);
+            if(audioStream!=null)target.setDataSource(audioStream);
+            else target.setDataSource(this,Uri.parse(url),CloudMusic.headers(track));
             target.prepareAsync();
         } catch (IOException | RuntimeException error) {
             recoverStream(track, "无法打开在线播放地址，请稍后重试");
         }
     }
     private void recoverStream(Track track, String hint) {
-        if (wantsPlay && recovery.allowRefresh()) {
+        // Retry a broken cache reader with the native transport at the same quality.
+        // Thereafter descend from the tier actually returned, never from a missing tier.
+        boolean bypass=playingCache!=null || audioStream!=null;
+        if(playingCache!=null){
+            File bad=playingCache;
+            background(()->{bad.delete();PlaybackCache.trim(this);});
+        }
+        if (wantsPlay && (bypass || streamLevel>0 || recovery.allowRefresh())) {
+            if(bypass)nativeRetry=true;
+            else if(streamLevel>0)streamLevel--;
             int resumeMs = pendingMs;
             if (prepared) {
                 try { resumeMs = position(); } catch (IllegalStateException ignored) {}
@@ -1135,6 +1180,8 @@ public final class PlayerService extends Service {
         tone.release();
         MediaPlayer old = player;
         player = null;
+        playingCache=null;
+        if(audioStream!=null){audioStream.close();audioStream=null;}
         buffering=false;videoAfter=0;
         prepared = playing = wantsPlay = initialSeek = false;
         main.removeCallbacks(checkpoint);

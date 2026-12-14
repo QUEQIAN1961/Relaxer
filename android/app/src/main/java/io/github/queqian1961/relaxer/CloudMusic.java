@@ -208,23 +208,26 @@ final class CloudMusic {
     }
 
     // Authorize just the visible collection, not arbitrary tracks or downloaded audio.
-    static Map<Long,String> streams(android.content.Context context,List<Track> tracks) throws IOException, JSONException {
+    static Map<Long,Quality.Source> streams(android.content.Context context,List<Track> tracks,int ceiling) throws IOException, JSONException {
         if(tracks.isEmpty())return Collections.emptyMap();
         MusicPlatform platform=tracks.get(0).platform;
         for(Track t:tracks)if(t.platform!=platform || t.cloudId<=0)throw new IOException("Mixed providers");
         if(platform==MusicPlatform.BILIBILI){
             Track t=tracks.get(0);
-            String url=Bilibili.stream(context,t,false);
+            Quality.Source url=Bilibili.resolve(context,t,false,ceiling);
             return url==null?Collections.emptyMap():Collections.singletonMap(t.cloudId,url);
         }
-        Map<Long,String> result=new HashMap<>();
-        for(int quality=Quality.audio(context);quality>=0;quality--){
+        Map<Long,Quality.Source> result=new HashMap<>();
+        for(int quality=ceiling;quality>=0;quality--){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
             List<Track> missing=new ArrayList<>();
             for(Track t:tracks)if(!result.containsKey(t.cloudId))missing.add(t);
             if(missing.isEmpty())break;
             try{
-                result.putAll(platform==MusicPlatform.QQ?QQMusic.streams(missing,quality):
-                        neteaseStreams(context,missing,Quality.LEVEL[quality]));
+                Map<Long,String> found=platform==MusicPlatform.QQ?QQMusic.streams(missing,quality):
+                        neteaseStreams(context,missing,Quality.LEVEL[quality]);
+                for(Map.Entry<Long,String> e:found.entrySet())
+                    result.put(e.getKey(),new Quality.Source(e.getValue(),quality));
             }catch(IOException | JSONException e){if(quality==0 && result.isEmpty())throw e;}
         }
         return result;
@@ -263,20 +266,26 @@ final class CloudMusic {
         return headers;
     }
     // Detect rejected addresses before Android's player retries the same response for 30 seconds.
-    private static int checkAudio(String url) throws IOException {
+    static Map<String,String> headers(Track song){
+        if(song.isBili())return Bilibili.headers();
+        Map<String,String> out=audioHeaders();
+        if(song.platform==MusicPlatform.QQ)out.put("Referer",MusicHttp.QQ+"/");
+        return out;
+    }
+    private static int checkAudio(Track song,String url) throws IOException {
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-        if(MusicPlatform.NETEASE.media(url,true).isEmpty())throw new IOException("Invalid audio host");
+        if(song.platform.media(url,true).isEmpty())throw new IOException("Invalid audio host");
         javax.net.ssl.HttpsURLConnection c=(javax.net.ssl.HttpsURLConnection)new java.net.URL(url).openConnection();
         try{
             c.setConnectTimeout(4500);c.setReadTimeout(4500);
             c.setUseCaches(false);c.setInstanceFollowRedirects(false);
-            for(Map.Entry<String,String> h:audioHeaders().entrySet())c.setRequestProperty(h.getKey(),h.getValue());
+            for(Map.Entry<String,String> h:headers(song).entrySet())c.setRequestProperty(h.getKey(),h.getValue());
             c.setRequestProperty("Range","bytes=0-0");
             int code=c.getResponseCode();
             if(code==200 || code==206){
                 String mime=c.getContentType();
                 if(mime!=null && (mime.startsWith("text/") || mime.startsWith("application/json")))
-                    throw new StreamError("网易云未返回音频，请稍后重试");
+                    throw new StreamError(song.platform.title+"未返回音频，请稍后重试");
                 try(InputStream in=c.getInputStream()){
                     if(in.read()==-1)throw new EOFException();
                 }
@@ -284,20 +293,27 @@ final class CloudMusic {
             return code;
         }finally{c.disconnect();}
     }
-    static String playableUrl(android.content.Context context,Track song,String cached) throws IOException,JSONException {
-        String url=cached;
-        for(int attempt=0;attempt<2;attempt++){
-            if(url==null)url=streams(context,Collections.singletonList(song)).get(song.cloudId);
-            if(url==null || song.platform!=MusicPlatform.NETEASE)return url;
-            int code=checkAudio(url);
-            if(code==200 || code==206)return url;
-            if(attempt==0 && cached!=null && (code==401 || code==403 || code==404 || code==410)){
-                url=null;
-                continue;
-            }
-            throw new StreamError("网易云音频请求失败（HTTP "+code+"），请稍后重试");
+    static Quality.Source playable(android.content.Context context,Track song,Quality.Source prefetched,int ceiling)
+            throws IOException,JSONException {
+        if(song.isBili())return Bilibili.resolve(context,song,false,ceiling);
+        Set<String> attempted=new HashSet<>();
+        IOException last=null;
+        while(ceiling>=0){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+            boolean reuse=prefetched!=null && prefetched.level<=ceiling;
+            Quality.Source source=reuse?prefetched:streams(context,Collections.singletonList(song),ceiling).get(song.cloudId);
+            prefetched=null;
+            if(source==null)break;
+            if(attempted.add(source.url))try{
+                int code=checkAudio(song,source.url);
+                if(code==200 || code==206)return source;
+                last=new StreamError(song.platform.title+"音频请求失败（HTTP "+code+"）");
+            }catch(IOException failure){last=failure;}
+            // Refresh an expired prefetched URL once before descending.
+            ceiling=source.level-(reuse?0:1);
         }
-        throw new IOException();
+        if(last!=null)throw last;
+        return null;
     }
 
     static Lyrics lyrics(Track track) {

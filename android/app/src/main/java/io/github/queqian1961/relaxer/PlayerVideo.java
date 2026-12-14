@@ -18,7 +18,9 @@ final class PlayerVideo extends FrameLayout {
     private Future<?> request;
     private MediaPlayer decoder;
     private TextureView texture;
-    private long id,adjusted,started;
+    private long id,adjusted,started,lastFrame,lastStamp,retryAt;
+    private int frames,restarts;
+    private boolean stalledRetry;
     private int revision,ceiling;
     private int seekCost=250;
     private boolean prepared,aligned,seeking,frame,failed,rateSupported;
@@ -44,32 +46,38 @@ final class PlayerVideo extends FrameLayout {
     void update(boolean visible){
         PlayerService audio=a.player();
         Track t=audio==null?null:audio.current();
-        if(!visible || t==null || !(t.isBili() || t.video)
+        if(!visible || t==null || !t.hasPicture()
                 || !panel && a.sound().getInt(t.isBili()?"cloudVideo":"localVideo",0)!=0
                 || t.isBili() && t.mediaMid.isEmpty()){
             clear();return;
         }
-        if(t.id==id)return;
+        boolean retry=t.id==id;
+        if(retry && (!failed || !audio.running() || SystemClock.elapsedRealtime()<retryAt || restarts>=2))return;
+        int attempt=retry?restarts+1:0;
+        if(retry && !audio.pictureReady())return;
         clear();
         if(!audio.pictureReady())return;
+        restarts=attempt;
         id=t.id;ceiling=Quality.video(a);
         load(t,audio.match(t));
         post(sync);
     }
     private void load(Track t,Track local){
         int generation=++revision;
-        started=SystemClock.elapsedRealtime();aspect=16.0/9;
+        started=lastFrame=SystemClock.elapsedRealtime();aspect=16.0/9;
+        lastStamp=Long.MIN_VALUE;frames=0;
         if(local!=null && local.video){ceiling=0;attach(local.uri,false);return;}
         if(!t.isBili()){fail();return;}
         int quality=ceiling;
         request=worker.submit(()->{
-            String link=null;
-            try{link=Bilibili.stream(a,t,true,quality);}catch(Exception ignored){}
+            Quality.Source link=null;
+            try{link=Bilibili.resolve(a,t,true,quality);}catch(Exception ignored){}
             if(Thread.currentThread().isInterrupted())return;
-            String url=link;
+            Quality.Source source=link;
             a.runOnUiThread(()->{
                 if(generation!=revision)return;
-                if(url==null)fail();else attach(Uri.parse(url),true);
+                if(source==null){ceiling=0;fail();}
+                else {ceiling=source.level;attach(Uri.parse(source.url),true);}
             });
         });
     }
@@ -77,7 +85,7 @@ final class PlayerVideo extends FrameLayout {
         if(aligned==show)return;
         aligned=show;
         // Keep the surface alive but do not reveal a stale frame or a zero-position flash.
-        setAlpha(show?1:.001f);
+        setAlpha(show?1:.02f);
         if(!panel)a.videoVisible(show);
     }
     private void attach(Uri uri,boolean online){
@@ -96,6 +104,8 @@ final class PlayerVideo extends FrameLayout {
                     mp.setOnPreparedListener(p->{
                         if(p!=decoder)return;
                         prepared=true;rateSupported=true;rate=1;adjusted=0;
+                        lastFrame=SystemClock.elapsedRealtime();
+                        removeCallbacks(sync);post(sync);
                     });
                     mp.setOnSeekCompleteListener(p->{
                         if(p!=decoder)return;
@@ -117,13 +127,26 @@ final class PlayerVideo extends FrameLayout {
             public boolean onSurfaceTextureDestroyed(SurfaceTexture s){
                 // Android is detaching the TextureView. Removing it reentrantly would release
                 // the same SurfaceTexture twice when a dialog closes.
-                if(view==texture)a.getWindow().getDecorView().post(()->{if(view==texture)clear();});
-                return true;
+                if(view==texture){
+                    a.getWindow().getDecorView().post(()->{
+                        if(view==texture)clear();
+                        releaseSurface(s);
+                    });
+                }else releaseSurface(s);
+                return false;
             }
-            public void onSurfaceTextureUpdated(SurfaceTexture s){if(view==texture)frame=true;}
+            public void onSurfaceTextureUpdated(SurfaceTexture s){
+                if(view!=texture || s.getTimestamp()==lastStamp)return;
+                lastStamp=s.getTimestamp();lastFrame=SystemClock.elapsedRealtime();
+                frame=true;frames++;
+            }
         });
         addView(view,new LayoutParams(-1,-1,Gravity.CENTER));
-        setAlpha(.001f);resize();setVisibility(VISIBLE);
+        setAlpha(.02f);resize();setVisibility(VISIBLE);
+    }
+    private void releaseSurface(SurfaceTexture surface){
+        // The release task for this decoder is queued first, on the same worker.
+        if(worker.isShutdown())surface.release();else worker.execute(surface::release);
     }
     private void speed(float value){
         if(!rateSupported || rate==value || !decoder.isPlaying())return;
@@ -133,6 +156,7 @@ final class PlayerVideo extends FrameLayout {
     private void follow(PlayerService audio,long now){
         MediaPlayer video=decoder;
         if(!audio.pictureReady()){
+            lastFrame=now;
             if(video.isPlaying())video.pause();
             return;
         }
@@ -142,7 +166,14 @@ final class PlayerVideo extends FrameLayout {
         // Decode time is significant on mobile. Aim slightly ahead of a moving clock,
         // then catch up offscreen instead of repeatedly seeking to an obsolete position.
         boolean moving=audio.running();
-        if(!seeking && frame && error<=150)showPicture(true);
+        if(!moving)lastFrame=now;
+        // The playhead can advance with a stuck TextureView. Only expose moving frames.
+        if(!seeking && frame && (!moving || frames>=2) && error<=150)showPicture(true);
+        if(moving && now-lastFrame>4000 && audio.duration()-target>600){
+            if(!stalledRetry){stalledRetry=true;restartPicture(audio);}
+            else fail();
+            return;
+        }
         boolean chasing=moving && !aligned && !seeking && frame && error<=800;
         if(chasing && drift>150){
             if(video.isPlaying())video.pause();
@@ -151,9 +182,9 @@ final class PlayerVideo extends FrameLayout {
         boolean retry=adjusted==0 || now-adjusted>(aligned?750:2000);
         if(error>(aligned?180:150) && retry && (!chasing || !rateSupported || now-adjusted>4500)){
             showPicture(false);speed(1);
-            adjusted=now;frame=false;seeking=true;
+            adjusted=now;frame=false;frames=0;seeking=true;
             int lead=moving?seekCost:0;
-            video.seekTo(Math.min(target+lead,Math.max(0,audio.duration()-1)),MediaPlayer.SEEK_CLOSEST);
+            video.seekTo(audio.duration()>0?Math.min(target+lead,audio.duration()-1):target+lead,MediaPlayer.SEEK_CLOSEST);
         }
         if(moving){
             if(!video.isPlaying())video.start();
@@ -179,15 +210,20 @@ final class PlayerVideo extends FrameLayout {
             if(!failed && id!=0)postDelayed(this,100);
         }
     };
+    private void restartPicture(PlayerService audio){
+        releasePicture();
+        load(audio.current(),audio.match(audio.current()));
+    }
     private void fail(){
         PlayerService audio=a.player();
         releasePicture();
-        if(ceiling>64 && audio!=null && audio.current()!=null && audio.current().id==id &&
+        int lower=Quality.lowerVideo(ceiling);
+        if(lower>0 && audio!=null && audio.current()!=null && audio.current().id==id &&
                 audio.current().isBili() && audio.pictureReady()){
-            ceiling=64;load(audio.current(),null);return;
+            ceiling=lower;load(audio.current(),null);return;
         }
-        failed=true;
-        if(!panel)a.notice("画面暂时不可用，继续播放音频");
+        failed=true;retryAt=SystemClock.elapsedRealtime()+3000L*(1+restarts);
+        if(!panel && restarts==0)a.notice("画面暂时不可用，继续播放音频");
     }
     private void releasePicture(){
         ++revision;
@@ -198,7 +234,6 @@ final class PlayerVideo extends FrameLayout {
         TextureView view=texture;texture=null;
         if(old!=null){
             old.setOnErrorListener(null);old.setOnPreparedListener(null);
-            try{old.setSurface(null);}catch(IllegalStateException ignored){}
             // Releasing a network decoder can wait for I/O. Keep the UI and audio callbacks free.
             worker.execute(old::release);
         }
@@ -207,7 +242,7 @@ final class PlayerVideo extends FrameLayout {
     }
     void clear(){
         if(id==0)return;
-        id=0;failed=false;removeCallbacks(sync);releasePicture();
+        id=0;failed=stalledRetry=false;restarts=0;removeCallbacks(sync);releasePicture();
     }
     void close(){clear();worker.shutdown();}
 }

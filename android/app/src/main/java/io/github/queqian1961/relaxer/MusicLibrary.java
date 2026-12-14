@@ -507,6 +507,15 @@ public final class MusicLibrary extends SQLiteOpenHelper {
             try {
                 reader.setDataSource(context, uri);
                 image = reader.getEmbeddedPicture();
+                if((image==null || image.length==0) && "yes".equals(tag(reader,MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO))){
+                    int w=Integer.parseInt(tag(reader,MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+                    int h=Integer.parseInt(tag(reader,MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+                    if(w>0 && h>0){
+                        double scale=Math.min(1,Math.min(size,1024)/(double)Math.max(w,h));
+                        return reader.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                Math.max(1,(int)(w*scale)),Math.max(1,(int)(h*scale)));
+                    }
+                }
             } finally {
                 releaseReader(reader);
             }

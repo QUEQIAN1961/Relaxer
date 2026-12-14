@@ -33,6 +33,17 @@ final class MusicHttp {
         JSONObject json() throws JSONException {return new JSONObject(text());}
     }
     static Reply fetch(String url,String body,String cookie,int max) throws IOException {
+        try{return request(url,body,cookie,max);}
+        catch(UnknownHostException dns){
+            // Android can briefly retain a negative DNS answer after a network handover.
+            // Only retry name resolution failures, never rejected requests or sign-in responses.
+            if(max!=MAX_JSON || Thread.currentThread().isInterrupted())throw dns;
+            try{Thread.sleep(2100);}
+            catch(InterruptedException cancel){Thread.currentThread().interrupt();throw new InterruptedIOException();}
+            return request(url,body,cookie,max);
+        }
+    }
+    private static Reply request(String url,String body,String cookie,int max) throws IOException {
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
         URL target=new URL(url);
         String host=target.getHost();

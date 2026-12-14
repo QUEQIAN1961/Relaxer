@@ -56,8 +56,14 @@ public final class SessionProbe extends Instrumentation {
         JSONObject dash=new JSONObject("{video:[{id:64,baseUrl:'https://a.bilivideo.com/64'},{id:80,baseUrl:'https://b.bilivideo.com/80'}],audio:[{bandwidth:80,baseUrl:'https://a.bilivideo.com/lo'},{bandwidth:320,baseUrl:'https://a.bilivideo.com/hi'}]}");
         check(Bilibili.choose(dash,0,64,true).endsWith("/64"));
         check(Bilibili.choose(dash,0,80,true).endsWith("/80"));
-        check(Bilibili.choose(dash,1,80,false).endsWith("/hi"));
+        check(Bilibili.choose(dash,2,80,false).endsWith("/hi"));
         check(Bilibili.choose(dash,0,80,false).endsWith("/lo"));
+        check(Bilibili.choose(dash,1,74,false).endsWith("/lo"));
+        check(Bilibili.choose(dash,2,74,true).endsWith("/64"));
+        check(Bilibili.choose(dash,2,32,true).isEmpty());
+        check(Bilibili.candidates(dash,80,true).get(1).level==64);
+        check(Bilibili.candidates(dash,3,false).get(1).level==0);
+        check(Quality.lowerVideo(80)==74 && Quality.lowerVideo(16)==0);
         check(CatalogItem.qqMember(new JSONObject("{identity:{vip:1,svip:0}}")));
         check(CatalogItem.qqMember(new JSONObject("{identity:{svip:1}}")));
         check(CatalogItem.qqMember(new JSONObject("{svip:1}")));
