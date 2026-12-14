@@ -281,6 +281,37 @@ public final class SessionProbe extends Instrumentation {
                     report.putInt("parts",parts.size());
                     break;
                 }
+                case "biliDownload":{
+                    android.content.Context c=getTargetContext();
+                    Track shortVideo=null;
+                    for(Track t:Bilibili.songs(0,0,"")){
+                        if(t.duration>=15000 && t.duration<=180000 && (shortVideo==null || t.duration<shortVideo.duration))shortVideo=t;
+                    }
+                    check(shortVideo!=null);
+                    Track song=Bilibili.parts(shortVideo).get(0);
+                    check(song.duration>0 && song.duration<=180000);
+                    report.putLong("expectedMs",song.duration);
+                    try(MusicLibrary db=new MusicLibrary(c)){
+                        int before=db.all().size();
+                        MusicFiles.save(c,song,false,db);
+                        Track out=db.all().get(before);
+                        try{
+                            check(db.savedCloud().get(song.id).sourceId==out.id && out.sourceId==song.id);
+                            android.media.MediaPlayer mp=new android.media.MediaPlayer();
+                            try{
+                                mp.setDataSource(c,out.uri);mp.prepare();
+                                report.putInt("localMs",mp.getDuration());
+                                check(Math.abs(mp.getDuration()-song.duration)<4000);
+                            }finally{mp.release();}
+                        }finally{
+                            if("content".equals(out.uri.getScheme()))c.getContentResolver().delete(out.uri,null,null);
+                            else if("file".equals(out.uri.getScheme()))new java.io.File(out.uri.getPath()).delete();
+                            db.remove(out.id);
+                        }
+                        check(db.all().size()==before);
+                    }
+                    break;
+                }
                 case "biliSearch":
                     check(!Bilibili.songs(0,0,"钢琴").isEmpty());
                     break;

@@ -2,7 +2,7 @@
 param([string]$JavaHome = 'C:\Software\Java17',
       [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'),
       [string]$SdkRoot = (Join-Path $Workspace 'tooling\sdk'),
-      [int]$AdbPort = 5041, [string]$Serial = 'emulator-5576', [switch]$Live, [switch]$BiliOnly)
+      [int]$AdbPort = 5041, [string]$Serial = 'emulator-5576', [switch]$Live, [switch]$BiliOnly, [switch]$DownloadProbe)
 $ErrorActionPreference='Stop'
 $java="$JavaHome\bin"
 $tools="$SdkRoot\build-tools\35.0.0"
@@ -48,6 +48,7 @@ try {
     $phases=@('mixedWrite','mixedRead','catalogFixtures','mediaFixtures','neteaseFixtures','qqFixtures','write','read','separation','clear')
     if($Live){$phases+=@('BILIBILI','biliVideo','biliParts','biliUsers','biliSearch','biliUploads','NETEASE','QQ','catalogNet','catalogQQ')}
     if($BiliOnly){$phases=@('biliVideo','biliParts','biliUsers','biliSearch','biliUploads')}
+    if($DownloadProbe){$phases=@('biliDownload')}
     $failures=@()
     foreach($phase in $phases){
         Invoke-ProbeDevice shell am force-stop $probe
