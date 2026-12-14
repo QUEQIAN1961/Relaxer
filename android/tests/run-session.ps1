@@ -45,9 +45,9 @@ Invoke-SessionTool "$java\java.exe" @('-jar',"$tools\lib\apksigner.jar",'sign','
     '--ks-pass','pass:android','--v4-signing-enabled','false',"$out\aligned.apk")
 Invoke-ProbeDevice install "$out\aligned.apk"
 try {
-    $phases=@('mixedWrite','mixedRead','catalogFixtures','mediaFixtures','neteaseFixtures','qqFixtures','write','read','separation','clear')
+    $phases=@('mixedWrite','mixedRead','catalogFixtures','biliFixtures','mediaFixtures','neteaseFixtures','qqFixtures','write','read','separation','clear')
     if($Live){$phases+=@('BILIBILI','biliVideo','biliParts','biliUsers','biliSearch','biliUploads','NETEASE','QQ','catalogNet','catalogQQ')}
-    if($BiliOnly){$phases=@('biliVideo','biliParts','biliUsers','biliSearch','biliUploads')}
+    if($BiliOnly){$phases=@('biliFixtures','BILIBILI','biliVideo','biliParts','biliUsers','biliSearch','biliUploads')}
     if($DownloadProbe){$phases=@('biliDownload')}
     $failures=@()
     foreach($phase in $phases){

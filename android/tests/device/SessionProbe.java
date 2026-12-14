@@ -157,7 +157,7 @@ public final class SessionProbe extends Instrumentation {
         check(verified.verifiedNetease(response)==null);
         check(!MusicAccount.saved(NETEASE));
     }
-    private static MusicHttp.Reply qqReply(String text){
+    private static MusicHttp.Reply textReply(String text){
         MusicHttp.Reply r=new MusicHttp.Reply();
         r.bytes=text.getBytes(StandardCharsets.UTF_8);return r;
     }
@@ -165,28 +165,115 @@ public final class SessionProbe extends Instrumentation {
         try{step.run();throw new AssertionError();}
         catch(ScanLogin.Failure expected){check(expected.getMessage().contains(reason));}
     }
+    private void biliFixtures()throws Exception{
+        // Desktop Phase G sample. Compare the entire wire query, including UTF-8 escaping.
+        String names="7cd084941338484aae1ad9425b84077c4932caff0ff746eab6f01bf08b70ac45";
+        long seconds=1702204169L;
+        check(Bilibili.signedQuery(names,seconds,"foo","114","bar","514","baz","1919810")
+                .equals("bar=514&baz=1919810&foo=114&wts=1702204169&w_rid=6149fdadf571698ca7e6a567265cd0ee"));
+        check(Bilibili.signedQuery(names,seconds,"keyword","a!'()* b")
+                .equals("keyword=a%20b&wts=1702204169&w_rid=64a0a64376e516e8d94a50fa2ff8b6d8"));
+        check(Bilibili.signedQuery(names,seconds,"keyword","钢琴 A+B/%~","page","1")
+                .equals("keyword=%E9%92%A2%E7%90%B4%20A%2BB%2F%25~&page=1&wts=1702204169&w_rid=f5d54c7af3542d75459d1a8466bd33ed"));
+
+        class FakeApi implements Bilibili.Transport {
+            int nav,requests;
+            final String expiredKeys=new StringBuilder(names).reverse().toString();
+            public MusicHttp.Reply load(String path)throws IOException{
+                if(path.equals("web-interface/nav")){
+                    String keys=nav++==0?expiredKeys:names;
+                    MusicHttp.Reply reply=textReply("{code:-101,data:{wbi_img:{img_url:'https://i0.hdslb.com/"
+                            +keys.substring(0,32)+".png?size=1',sub_url:'https://i0.hdslb.com/"+keys.substring(32)+".png'}}}");
+                    reply.serverDateMs=seconds*1000;
+                    return reply;
+                }
+                requests++;
+                check(nav>0 && requests<=5);
+                long timestamp=Long.parseLong(android.net.Uri.parse(path).getQueryParameter("wts"));
+                check(timestamp>=seconds && timestamp<=seconds+30);
+                check(path.equals("items?"+Bilibili.signedQuery(nav==1?expiredKeys:names,timestamp,"page","1")));
+                return textReply(nav==1?"{code:-3}":"{code:0,data:{ok:true}}");
+            }
+        }
+        FakeApi api=new FakeApi();
+        Bilibili.Signer signer=new Bilibili.Signer();
+        check(signer.query(api,"","items","page","1").getBoolean("ok"));
+        check(api.nav==2 && api.requests==2);
+        signer.query(api,"","items","page","1");
+        check(api.nav==2 && api.requests==3);
+        signer.query(api,"100","items","page","1");
+        check(api.nav==3 && api.requests==4);
+        for(boolean denied:new boolean[]{false,true}){
+            int[] calls={0};
+            FakeApi failing=new FakeApi();
+            Bilibili.Transport service=path->{
+                if(path.equals("web-interface/nav"))return failing.load(path);
+                check(++calls[0]<=2);
+                return textReply(denied?"{code:-412}":"{code:-403,message:'签名不正确'}");
+            };
+            try{new Bilibili.Signer().query(service,"","items","page","1");throw new AssertionError();}
+            catch(CloudMusic.StreamError error){
+                check(Bilibili.needsVerification(error)==denied);
+                check(error.getMessage().contains(denied?"要求验证":"签名"));
+                check(failing.nav==calls[0] && calls[0]==(denied?1:2));
+            }
+        }
+
+        ScanLogin scan=new ScanLogin(BILIBILI,getTargetContext());
+        JSONObject qr=new JSONObject("{code:0,data:{qrcode_key:'fixture'}}");
+        JSONObject data=qr.getJSONObject("data");
+        String url="https://account.bilibili.com/h5/account-h5/auth/scan-web?qrcode_key=fixture&from=main-fe-header";
+        String old="https://passport.bilibili.com/qrcode/h5/login?oauthKey=fixture";
+        for(String valid:new String[]{url,old}){
+            data.put("url",valid);check(scan.biliLink(qr).equals(valid));
+        }
+        for(String invalid:new String[]{url.replace("fixture","different"),url+"&qrcode_key=fixture",
+                url.replace("https:","http:"),url.replace(".com/",".com.example.org/"),old+"#other"}){
+            data.put("url",invalid);rejected(()->scan.biliLink(qr),"不匹配");
+        }
+        check(scan.biliState(textReply("{code:0,data:{code:86101}}"))==ScanLogin.State.WAIT);
+        check(scan.biliState(textReply("{code:0,data:{code:86090}}"))==ScanLogin.State.SCANNED);
+        check(scan.biliState(textReply("{code:0,data:{code:86038}}"))==ScanLogin.State.EXPIRED);
+        rejected(()->scan.biliState(textReply("{code:-3}")),"签名");
+        rejected(()->scan.biliState(textReply("{code:0,data:{code:-3}}")),"签名");
+        rejected(()->scan.biliState(textReply("{code:-352}")),"要求验证");
+        rejected(()->scan.biliState(textReply("{code:0,data:{code:-400,message:'签名不正确'}}")),"签名");
+        rejected(()->scan.biliState(textReply("{code:0,data:{code:-412}}")),"要求验证");
+        check(Bilibili.needsVerification(new MusicHttp.HttpError(412)));
+        check(!Bilibili.needsVerification(new MusicHttp.HttpError(403)));
+        MusicHttp.Reply ok=textReply("{code:0,data:{code:0}}");
+        rejected(()->scan.biliState(ok),"有效会话");
+        ok.cookies.put("SESSDATA","fixture");
+        check(scan.biliState(ok)==ScanLogin.State.APPROVED && !MusicAccount.saved(BILIBILI));
+        check("fixture%2C".equals(ScanLogin.biliSession("other=1; SESSDATA=fixture%2C; a=2")));
+        check(ScanLogin.biliSession("XSESSDATA=test; SESSDATA=")==null);
+        check(ScanLogin.biliPage(android.net.Uri.parse(old),true));
+        for(String bad:new String[]{"http://passport.bilibili.com","https://passport.bilibili.com.example.org",
+                "https://passport.bilibili.com@example.org","https://api.geetest.com","file:///test"})
+            check(!ScanLogin.biliPage(android.net.Uri.parse(bad),true));
+    }
     private void qqFixtures()throws Exception{
         ScanLogin scan=new ScanLogin(QQ,getTargetContext());
-        check(scan.qqState(qqReply("ptuiCB('66','0','','0','wait')"))==ScanLogin.State.WAIT);
-        check(scan.qqState(qqReply("ptuiCB('67','0','','0','scanned')"))==ScanLogin.State.SCANNED);
-        check(scan.qqState(qqReply("ptuiCB('65','0','','0','expired')"))==ScanLogin.State.EXPIRED);
-        check(scan.qqState(qqReply("ptuiCB('68','0','','0','cancel')"))==ScanLogin.State.CANCELED);
+        check(scan.qqState(textReply("ptuiCB('66','0','','0','wait')"))==ScanLogin.State.WAIT);
+        check(scan.qqState(textReply("ptuiCB('67','0','','0','scanned')"))==ScanLogin.State.SCANNED);
+        check(scan.qqState(textReply("ptuiCB('65','0','','0','expired')"))==ScanLogin.State.EXPIRED);
+        check(scan.qqState(textReply("ptuiCB('68','0','','0','cancel')"))==ScanLogin.State.CANCELED);
         int[] tries={0},reconnects={0};
         long until=android.os.SystemClock.elapsedRealtime()+20000;
         check(scan.waitForQQ(()->{
             int i=tries[0]++;
             if(i==0)throw new java.net.UnknownHostException();
             if(i==1)throw new java.net.SocketTimeoutException();
-            return scan.qqState(qqReply("ptuiCB('67','0','')"));
+            return scan.qqState(textReply("ptuiCB('67','0','')"));
         },until,()->reconnects[0]++)==ScanLogin.State.SCANNED);
         check(tries[0]==3 && reconnects[0]==2);
         check(scan.waitForQQ(()->{throw new AssertionError();},0,()->{})==ScanLogin.State.EXPIRED);
         try{
-            scan.waitForQQ(()->scan.qqState(qqReply("ptuiCB('123','0','')")),until,()->{throw new AssertionError();});
+            scan.waitForQQ(()->scan.qqState(textReply("ptuiCB('123','0','')")),until,()->{throw new AssertionError();});
             throw new AssertionError();
         }catch(ScanLogin.Failure error){check(error.getMessage().contains("123"));}
-        rejected(()->scan.qqState(qqReply("not a callback")),"识别");
-        check(scan.qqState(qqReply("ptuiCB('0','0','https://ssl.ptlogin2.graph.qq.com/check_sig?uin=123\\x26ptsigx=test')"))==ScanLogin.State.APPROVED);
+        rejected(()->scan.qqState(textReply("not a callback")),"识别");
+        check(scan.qqState(textReply("ptuiCB('0','0','https://ssl.ptlogin2.graph.qq.com/check_sig?uin=123\\x26ptsigx=test')"))==ScanLogin.State.APPROVED);
         String host="https://ssl.ptlogin2.graph.qq.com";
         String link=ScanLogin.ticketUrl(android.net.Uri.parse(host+"/check_sig?uin=123&ptsigx=ok"));
         check(link.startsWith(host+"/check_sig?uin=123&"));
@@ -262,6 +349,9 @@ public final class SessionProbe extends Instrumentation {
                         db.deletePlaylist(mix.id);
                         check(db.savedCloud().isEmpty() && db.all().size()==1);
                     }
+                    break;
+                case "biliFixtures":
+                    biliFixtures();
                     break;
                 case "catalogFixtures":
                     catalogFixtures();

@@ -55,7 +55,8 @@ final class DiscoverView extends LinearLayout {
     private final ImageButton copyList;
     private MusicPlatform accountLoaded;
     private int searchType,accountRevision;
-    private boolean verifySearch;
+    private final LinearLayout verificationActions;
+    private final TextView verificationLogin,verificationPage;
     private boolean profile,fromProfile,searchFromProfile;
     private String returnQuery="";
     private CatalogItem detail;
@@ -238,11 +239,18 @@ final class DiscoverView extends LinearLayout {
         status=a.label("",14,MUTED,false);
         status.setGravity(Gravity.CENTER);
         status.setSingleLine(false);status.setMaxLines(2);
-        status.setOnClickListener(v->{
-            if(verifySearch)official();
-            else if(failed)reload(true,atFeed());
-        });
+        status.setOnClickListener(v->{if(failed)reload(true,atFeed());});
         a.add(top,status,FILL,64,0);
+        verificationActions=a.row();
+        verificationActions.setVisibility(GONE);
+        a.add(top,verificationActions,FILL,48,0);a.margin(verificationActions,22,0,22,10);
+        verificationLogin=a.label("",14,ON_PRIMARY,true);
+        verificationLogin.setGravity(Gravity.CENTER);a.buttonBg(verificationLogin,PRIMARY,22);
+        a.add(verificationActions,verificationLogin,0,46,1);
+        verificationPage=a.label("",14,ACCENT,true);
+        verificationPage.setGravity(Gravity.CENTER);a.buttonBg(verificationPage,SELECTED,22);
+        a.add(verificationActions,verificationPage,0,46,1);a.margin(verificationPage,10,0,0,0);
+        verificationPage.setOnClickListener(v->official());
         // Keyboard submission leaves ListView in non-touch mode. If row 0 is disabled
         // Android advances to row 1 and scrolls the entire catalog header off screen.
         top.setClickable(true);
@@ -304,11 +312,18 @@ final class DiscoverView extends LinearLayout {
     }
     private void failure(Exception error){
         failed=true;
-        verifySearch=bili() && (!query.isEmpty() || detail!=null) &&
-                (error instanceof CloudMusic.StreamError && error.getMessage().contains("验证")
-                        || error instanceof MusicHttp.HttpError && ((MusicHttp.HttpError)error).status==412);
-        status.setText(verifySearch?"哔哩哔哩要求验证 · 点此打开官方"+(detail!=null?"主页":"搜索")+"  ›\n也可以先登录，或输入 BV 号、UID":
-                error instanceof CloudMusic.StreamError?error.getMessage()+" · 点击重试":"暂时无法读取，点此重试");
+        if(bili() && (!query.isEmpty() || detail!=null) && error instanceof java.io.IOException
+                && Bilibili.needsVerification((java.io.IOException)error)){
+            boolean signedIn=MusicAccount.saved(MusicPlatform.BILIBILI);
+            status.setText(detail!=null?"哔哩哔哩要求验证后才能查看投稿":"哔哩哔哩要求验证后才能查看搜索结果");
+            verificationLogin.setText(signedIn?"重新加载":"登录哔哩哔哩");
+            verificationLogin.setOnClickListener(v->{
+                if(signedIn)reload(true);
+                else a.platforms().login(MusicPlatform.BILIBILI);
+            });
+            verificationPage.setText(detail!=null?"打开官方主页":"打开官方搜索");
+            verificationActions.setVisibility(VISIBLE);
+        }else status.setText(error instanceof CloudMusic.StreamError?error.getMessage()+" · 点击重试":"暂时无法读取，点此重试");
         status.setVisibility(VISIBLE);
     }
     private void official(){
@@ -645,7 +660,8 @@ final class DiscoverView extends LinearLayout {
         }
         featured.setVisibility(landing && cards.getChildCount()>0?VISIBLE:GONE);
         if(!sameHeader && landing && (refresh || cards.getChildCount()==0 && (playlistRequest==null || playlistRequest.isDone()))) loadPlaylists();
-        failed=verifySearch=false;
+        failed=false;
+        verificationActions.setVisibility(GONE);
         List<Track> cached=detail==null?pages.get(pageKey):null;
         if(cached!=null){displayResults(cached,direction,sameHeader);return;}
         // Do not collapse a partially scrolled list to one header while waiting for the network.

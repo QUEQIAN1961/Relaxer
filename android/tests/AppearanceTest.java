@@ -35,7 +35,16 @@ public final class AppearanceTest {
             check((luminance(BG.resolve(night,source))<.1)==night,"surface brightness");
             for(Tone role:new Tone[]{PRIMARY,ACCENT,GLOW,HORIZON}){
                 int color=role.resolve(night,source);
-                check(((color>>16&255)>(color>>8&255))==(source!=MusicPlatform.QQ),"platform "+role);
+                int red=(color>>16)&255,green=(color>>8)&255,blue=color&255;
+                check(source==MusicPlatform.BILIBILI?blue>green && green>red:
+                        source==MusicPlatform.QQ?green>red && green>blue:red>green,
+                        "platform "+source+" "+role);
+            }
+            if(source==MusicPlatform.BILIBILI){
+                for(Tone role:new Tone[]{SELECTED,EMPHASIS,HERO,HERO_END,HERO_TEXT,SKY,RIDGE,FOREST,LAKE}){
+                    int color=role.resolve(night,source);
+                    check((color&255)>(color>>16&255),"Bilibili blue "+role);
+                }
             }
             for(Tone role:new Tone[]{INK,MUTED})
                 contrast(night,source,role,4.5,BG,BAR,PANEL,SOFT,RAISED,SELECTED,HAZE,GLOW);

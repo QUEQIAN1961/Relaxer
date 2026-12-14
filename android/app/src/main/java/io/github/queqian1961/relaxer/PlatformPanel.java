@@ -149,13 +149,16 @@ final class PlatformPanel {
         });
         dialog.setOnDismissListener(d->task.cancel(true));
     }
-    private void login(MusicPlatform p){
+    void login(MusicPlatform p){
         if(p==MusicPlatform.QQ){webLogin(false);return;}
         qrLogin(p);
     }
     private void webLogin(boolean wechat){
         new MusicAuthorization(a,workers,wechat).show(()->webLogin(!wechat),()->webLogin(wechat),
                 ()->qrLogin(MusicPlatform.QQ));
+    }
+    private void biliWeb(){
+        new MusicAuthorization(a,workers,false).showBilibili(this::biliWeb,()->qrLogin(MusicPlatform.BILIBILI));
     }
     private void qrLogin(MusicPlatform p){
         LinearLayout panel=a.sheetContent("登录"+p.title);
@@ -170,17 +173,18 @@ final class PlatformPanel {
         TextView status=a.label("正在获取登录二维码…",15,INK,true);
         status.setSingleLine(false);status.setGravity(Gravity.CENTER);a.add(detail,status,FILL,58,0);
         String notice=p==MusicPlatform.NETEASE?"可能显示电脑端登录，仅确认本人发起的请求\n":"";
-        TextView note=a.label(notice+"同一台手机可截图后从扫一扫的相册识别\n请勿分享登录二维码",13,MUTED,false);
+        String guide=p==MusicPlatform.BILIBILI?"扫码提示签名不正确时，可用下方官方网页登录":"同一台手机可截图后从扫一扫的相册识别";
+        TextView note=a.label(notice+guide+"\n请勿分享登录二维码",13,MUTED,false);
         note.setGravity(Gravity.CENTER);note.setSingleLine(false);
         a.add(detail,note,FILL,WRAP,0);
         TextView retry=a.label("刷新二维码",15,ACCENT,true);retry.setGravity(Gravity.CENTER);a.buttonBg(retry,SELECTED,22);
-        if(p==MusicPlatform.QQ){
+        if(p==MusicPlatform.QQ || p==MusicPlatform.BILIBILI){
             LinearLayout actions=a.row();
             a.add(detail,actions,FILL,44,0);a.margin(actions,0,10,0,0);
             a.add(actions,retry,0,44,1);
-            TextView official=a.label("返回官方登录",14,INK,true);
+            TextView official=a.label(p==MusicPlatform.BILIBILI?"官方网页登录":"返回官方登录",14,INK,true);
             official.setGravity(Gravity.CENTER);a.buttonBg(official,RAISED,22);
-            official.setOnClickListener(v->webLogin(false));
+            official.setOnClickListener(v->{if(p==MusicPlatform.BILIBILI)biliWeb();else webLogin(false);});
             a.add(actions,official,0,44,1);a.margin(official,8,0,0,0);
         }else{
             a.add(detail,retry,130,44,0);a.margin(retry,0,10,0,0);

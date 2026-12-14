@@ -12,7 +12,7 @@ import java.util.concurrent.*;
 
 import static io.github.queqian1961.relaxer.MainActivity.*;
 
-/** QQ Connect and WeChat render their own consent UI. Only the matching music callback is accepted. */
+/** Platform-hosted authorization. The WebView session is discarded after verification or dismissal. */
 final class MusicAuthorization {
     // This is the app's only WebView. Dismiss callbacks can arrive after a tab switch.
     private static int latestPage;
@@ -25,7 +25,8 @@ final class MusicAuthorization {
     private Dialog dialog;
     private TextView status;
     private Future<?> exchange;
-    private boolean finished;
+    private boolean finished,bili;
+    private static final String BILI_LOGIN="https://passport.bilibili.com/h5-app/passport/login?gourl=https%3A%2F%2Fm.bilibili.com%2F";
 
     MusicAuthorization(MainActivity a,ExecutorService workers,boolean wechat){
         this.a=a;this.workers=workers;this.wechat=wechat;
@@ -37,12 +38,19 @@ final class MusicAuthorization {
         WebStorage.getInstance().deleteAllData();
         CookieManager.getInstance().removeAllCookies(ready);
     }
+    void showBilibili(Runnable refresh,Runnable nativeQr){
+        bili=true;
+        show(null,refresh,nativeQr);
+    }
     void show(Runnable other,Runnable refresh,Runnable nativeQr){
-        LinearLayout panel=a.sheetContent("登录QQ音乐");
+        LinearLayout panel=a.sheetContent(bili?"哔哩哔哩 · 官方网页登录":"登录QQ音乐");
         boolean compact=a.availableDp()<500;
         LinearLayout modes=a.row();
         a.add(panel,modes,-1,42,0);a.margin(modes,16,0,16,6);
-        for(int i=0;i<2;i++){
+        if(bili){
+            TextView site=a.label("passport.bilibili.com",14,MUTED,false);
+            site.setGravity(Gravity.CENTER);a.add(modes,site,-1,40,0);
+        }else for(int i=0;i<2;i++){
             boolean active=(i==1)==wechat;
             TextView option=a.label(i==0?"QQ登录":"微信登录",15,active?ACCENT:MUTED,true);
             option.setGravity(Gravity.CENTER);
@@ -53,7 +61,7 @@ final class MusicAuthorization {
         }
         FrameLayout frame=new FrameLayout(a);
         frame.setBackground(a.rounded(WHITE,18));frame.setClipToOutline(true);
-        a.add(panel,frame,-1,Math.max(106,Math.min(440,a.availableDp()-(compact?188:226))),0);
+        a.add(panel,frame,-1,Math.max(106,Math.min(bili?600:440,a.availableDp()-(compact?188:226))),0);
         a.margin(frame,14,0,14,0);
         status=a.label("正在打开官方授权页…",13,INK,false);
         status.setSingleLine(false);status.setMaxLines(2);status.setGravity(Gravity.CENTER);
@@ -63,11 +71,17 @@ final class MusicAuthorization {
         reload.setGravity(Gravity.CENTER);a.buttonBg(reload,SELECTED,18);
         reload.setOnClickListener(v->refresh.run());a.add(controls,reload,0,40,1);
         if(!wechat){
-            TextView qr=a.label("切换到独立二维码",14,INK,false);
+            TextView qr=a.label(bili?"返回扫码":"切换到独立二维码",14,INK,false);
             qr.setGravity(Gravity.CENTER);qr.setOnClickListener(v->nativeQr.run());
             a.add(controls,qr,0,40,1);
         }
-        dialog=a.presentSheet();
+        if(bili){
+            TextView done=a.label("完成登录",14,ON_PRIMARY,true);
+            done.setGravity(Gravity.CENTER);a.buttonBg(done,PRIMARY,18);
+            done.setOnClickListener(v->checkBili(true));
+            a.add(controls,done,0,40,1);
+        }
+        dialog=bili?a.presentEditor(panel,false):a.presentSheet();
         dialog.setOnDismissListener(d->{
             finished=true;
             if(exchange!=null)exchange.cancel(true);
@@ -84,7 +98,7 @@ final class MusicAuthorization {
             settings.setJavaScriptEnabled(true);
             settings.setDomStorageEnabled(true);
             // QQ's mobile page offers only an installed-app handoff. Request its desktop QR layout.
-            if(!wechat)settings.setUserAgentString(settings.getUserAgentString()
+            if(!wechat && !bili)settings.setUserAgentString(settings.getUserAgentString()
                     .replaceFirst("\\(Linux;[^)]*\\)","(X11; Linux x86_64)").replace(" Mobile "," "));
             settings.setUseWideViewPort(true);
             settings.setLoadWithOverviewMode(true);
@@ -94,6 +108,7 @@ final class MusicAuthorization {
             web.setWebViewClient(new WebViewClient(){
                 @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){
                     Uri url=request.getUrl();
+                    if(bili)return !ScanLogin.biliPage(url,request.isForMainFrame());
                     if(callback(url))return true;
                     if(!"https".equals(url.getScheme()) || url.getUserInfo()!=null || url.getPort()!=-1 && url.getPort()!=443)return true;
                     String host=url.getHost();
@@ -103,9 +118,17 @@ final class MusicAuthorization {
                             !host.equals("graph.qq.com") && !host.endsWith(".ptlogin2.qq.com");
                 }
                 @Override public void onPageStarted(WebView view,String url,Bitmap icon){
-                    if(callback(Uri.parse(url)))view.stopLoading();
+                    if(bili){
+                        if(!ScanLogin.biliPage(Uri.parse(url),true)){
+                            view.stopLoading();fail("登录页跳转异常，请重新加载");
+                        }
+                    }else if(callback(Uri.parse(url)))view.stopLoading();
                 }
                 @Override public void onPageFinished(WebView view,String url){
+                    if(bili){
+                        if(!finished && visible() && ScanLogin.biliPage(Uri.parse(url),true))checkBili(false);
+                        return;
+                    }
                     if(!finished && visible())status.setText(wechat?"请用微信扫码确认，微信与QQ可能对应不同歌单":"请用手机QQ扫码并完成网页授权，也可切换微信登录");
                 }
                 @Override public void onReceivedHttpError(WebView view,WebResourceRequest req,WebResourceResponse response){
@@ -117,9 +140,39 @@ final class MusicAuthorization {
             });
             frame.addView(web,new FrameLayout.LayoutParams(-1,-1));
             clearWebSession(ignored->{
-                if(!finished && visible() && web!=null)web.loadUrl(ScanLogin.authorizationUrl(wechat,state));
+                if(!finished && visible() && web!=null)web.loadUrl(bili?BILI_LOGIN:ScanLogin.authorizationUrl(wechat,state));
             });
         }catch(RuntimeException unavailable){fail("系统无法打开授权页，请更新 Android System WebView");}
+    }
+    private void checkBili(boolean manual){
+        if(!visible() || finished || web==null || exchange!=null)return;
+        // Only the Bilibili API's own session is needed. Never read page content or form inputs.
+        String session=ScanLogin.biliSession(CookieManager.getInstance().getCookie(Bilibili.API));
+        if(session==null){
+            status.setText(manual?"尚未收到登录确认，请先在官方页面完成登录":"在官方页面登录后，点下方「完成登录」");
+            return;
+        }
+        status.setText("正在验证哔哩哔哩账号…");
+        exchange=workers.submit(()->{
+            try{
+                MusicAccount account=new MusicAccount(MusicPlatform.BILIBILI,session,"0","",0).verified();
+                if(account==null)throw new java.io.IOException();
+                String sealed=account.seal();
+                a.runOnUiThread(()->{
+                    if(!visible() || finished)return;
+                    finished=true;
+                    MusicAccount.accept(account,sealed);dialog.dismiss();
+                    if(a.platform()==MusicPlatform.BILIBILI)a.platformChanged(false);
+                    else a.platforms().select(MusicPlatform.BILIBILI);
+                    a.notice("哔哩哔哩登录成功");
+                });
+            }catch(Exception error){
+                a.runOnUiThread(()->{
+                    if(!visible() || finished)return;
+                    exchange=null;status.setText("账号尚未验证通过，请确认登录后重试");
+                });
+            }
+        });
     }
     private void fail(String text){
         if(!visible())return;

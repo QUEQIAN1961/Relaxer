@@ -19,6 +19,7 @@ final class MusicHttp {
     static class Reply {
         byte[] bytes;
         String location;
+        long serverDateMs;
         final Map<String,String> cookies=new HashMap<>();
         void collectCookies(String header){
             // A proxy may fold Set-Cookie headers. A date in Expires also contains a comma.
@@ -61,6 +62,7 @@ final class MusicHttp {
             if(code!=200 && !(login && code>=300 && code<400))throw new HttpError(code);
             Reply result=new Reply();
             result.location=conn.getHeaderField("Location");
+            if(bili)result.serverDateMs=conn.getDate();
             for(Map.Entry<String,List<String>> header:conn.getHeaderFields().entrySet()){
                 if(!"Set-Cookie".equalsIgnoreCase(header.getKey()))continue;
                 for(String item:header.getValue())result.collectCookies(item);

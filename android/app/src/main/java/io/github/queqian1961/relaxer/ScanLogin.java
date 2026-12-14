@@ -35,10 +35,7 @@ final class ScanLogin {
         if(platform!=MusicPlatform.QQ){
             String link;
             if(platform==MusicPlatform.BILIBILI){
-                JSONObject data=fetch(Bilibili.QR+"generate",null,null,MAX_JSON).json().getJSONObject("data");
-                key=data.getString("qrcode_key");link=data.getString("url");
-                if(!link.startsWith("https://passport.bilibili.com/") &&
-                        !link.startsWith("https://account.bilibili.com/h5/account-h5/auth/scan-web?"))throw new IOException();
+                link=biliLink(biliRequest(null).json());
             }else{
                 key=net.start();link=NET+"/login?codekey="+key;
             }
@@ -57,6 +54,69 @@ final class ScanLogin {
         if(qr==null)throw new IOException();
         return qr;
     }
+    static boolean biliPage(Uri url,boolean mainFrame){
+        if(!"https".equals(url.getScheme()))return false;
+        String host=url.getEncodedAuthority();
+        return "passport.bilibili.com".equals(host) || "account.bilibili.com".equals(host)
+                || "m.bilibili.com".equals(host) || "www.bilibili.com".equals(host)
+                || !mainFrame && ("api.geetest.com".equals(host) || "static.geetest.com".equals(host));
+    }
+    static String biliSession(String header){
+        if(header!=null)for(String pair:header.split(";")){
+            String item=pair.trim();
+            if(item.startsWith("SESSDATA=") && item.length()>9)return item.substring(9);
+        }
+        return null;
+    }
+    private static Reply biliRequest(String key)throws IOException{
+        String operation=key==null?"generate?":"poll?qrcode_key="+Uri.encode(key)+"&";
+        try{return fetch(Bilibili.QR+operation+"source=main-fe-header",null,null,MAX_JSON);}
+        catch(HttpError error){
+            if(Bilibili.needsVerification(error))throw new Failure("哔哩哔哩要求验证，请使用官方网页登录");
+            throw error;
+        }
+    }
+    private static int biliCode(JSONObject reply)throws Failure{
+        int code=reply.optInt("code",-1);
+        if(Bilibili.signatureRejected(reply))throw new Failure("哔哩哔哩未通过扫码签名校验，请刷新或使用官方网页登录");
+        if(code==-352 || code==-412)throw new Failure("哔哩哔哩要求验证，请使用官方网页登录");
+        return code;
+    }
+    private static JSONObject biliData(JSONObject reply)throws Failure{
+        int code=biliCode(reply);
+        JSONObject data=reply.optJSONObject("data");
+        if(code!=0 || data==null)throw new Failure("哔哩哔哩登录响应异常（"+code+"），请刷新重试");
+        return data;
+    }
+    // Keep the QR link byte-for-byte. Its key and the polling key must represent the same challenge.
+    String biliLink(JSONObject reply)throws Failure{
+        JSONObject data=biliData(reply);
+        String link=data.optString("url"),id=data.optString("qrcode_key");
+        Uri uri=Uri.parse(link);
+        boolean current="account.bilibili.com".equals(uri.getEncodedAuthority())
+                && "/h5/account-h5/auth/scan-web".equals(uri.getEncodedPath());
+        boolean legacy="passport.bilibili.com".equals(uri.getEncodedAuthority())
+                && "/qrcode/h5/login".equals(uri.getEncodedPath());
+        if(!"https".equals(uri.getScheme()) || !(current || legacy) || uri.getFragment()!=null
+                || !id.matches("[a-zA-Z0-9_-]{1,128}") ||
+                !uri.getQueryParameters(current?"qrcode_key":"oauthKey").equals(Collections.singletonList(id)))
+            throw new Failure("哔哩哔哩二维码不匹配，请刷新重试");
+        key=id;
+        return link;
+    }
+    State biliState(Reply reply)throws IOException,JSONException{
+        int code=biliCode(biliData(reply.json()));
+        switch(code){
+            case 86101:return State.WAIT;
+            case 86090:return State.SCANNED;
+            case 86038:return State.EXPIRED;
+            case 0:
+                try{account=new MusicAccount(MusicPlatform.BILIBILI,reply.cookies.get("SESSDATA"),"0","",0);}
+                catch(IOException invalid){throw new Failure("扫码已确认，但未收到有效会话，请使用官方网页登录");}
+                return State.APPROVED;
+            default:throw new Failure("哔哩哔哩扫码未完成（"+code+"），请刷新重试");
+        }
+    }
     State neteaseState(Reply reply) throws IOException,JSONException {
         int code=reply.json().optInt("code",-1);
         switch(code){
@@ -72,16 +132,7 @@ final class ScanLogin {
     }
     State poll() throws IOException,JSONException {
         if(platform==MusicPlatform.BILIBILI){
-            Reply reply=fetch(Bilibili.QR+"poll?qrcode_key="+Uri.encode(key),null,null,MAX_JSON);
-            switch(reply.json().getJSONObject("data").getInt("code")){
-                case 86101:return State.WAIT;
-                case 86090:return State.SCANNED;
-                case 86038:return State.EXPIRED;
-                case 0:
-                    account=new MusicAccount(platform,reply.cookies.get("SESSDATA"),"0","",0);
-                    return State.APPROVED;
-                default:throw new Failure("哔哩哔哩扫码未完成，请刷新重试");
-            }
+            return biliState(biliRequest(key));
         }
         if(platform==MusicPlatform.NETEASE)return neteaseState(net.poll(key));
         Reply reply=fetch(QR+"ptqrlogin?u1="+Uri.encode("https://graph.qq.com/oauth2.0/login_jump")
@@ -153,6 +204,9 @@ final class ScanLogin {
             try{return request.run();}
             catch(Failure rejected){throw rejected;}
             catch(IOException | JSONException unavailable){
+                if(platform==MusicPlatform.BILIBILI && unavailable instanceof IOException
+                        && Bilibili.needsVerification((IOException)unavailable))
+                    throw new Failure("哔哩哔哩要求验证，请使用官方网页登录");
                 if(platform==MusicPlatform.QQ && unavailable instanceof IOException
                         && !retryable((IOException)unavailable))throw connectionFailure("QQ音乐", (IOException)unavailable);
                 if(attempt>=2)throw new Failure(hint);

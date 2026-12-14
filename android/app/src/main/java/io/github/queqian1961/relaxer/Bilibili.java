@@ -16,9 +16,13 @@ final class Bilibili {
         Map<String,String> h=new HashMap<>();
         h.put("Referer",SITE);h.put("User-Agent","Mozilla/5.0");return h;
     }
+    private static MusicHttp.Reply request(String path,MusicAccount account)throws IOException{
+        return MusicHttp.fetch(API+path,null,account==null?null:account.cookies(),MusicHttp.MAX_JSON);
+    }
     static JSONObject nav(MusicAccount account)throws IOException,JSONException{
-        return MusicHttp.fetch(API+"web-interface/nav",null,account==null?null:account.cookies(),MusicHttp.MAX_JSON)
-                .json().getJSONObject("data");
+        JSONObject root=request("web-interface/nav",account).json();
+        if(root.optInt("code")==-101)return new JSONObject();
+        return data(root);
     }
     static String bv(String input){
         java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?<![a-zA-Z0-9])BV[a-zA-Z0-9]{10}(?![a-zA-Z0-9])").matcher(input);
@@ -28,47 +32,98 @@ final class Bilibili {
         return "https://search.bilibili.com/"+(users?"upuser":"video")+"?keyword="+Uri.encode(text);
     }
     private static JSONObject get(String path)throws IOException,JSONException{
-        MusicAccount account=MusicAccount.current(BILIBILI);
-        JSONObject root=MusicHttp.fetch(API+path,null,account==null?null:account.cookies(),MusicHttp.MAX_JSON).json();
+        return data(request(path,MusicAccount.current(BILIBILI)).json());
+    }
+    private static final String VERIFY="哔哩哔哩要求验证";
+    static boolean needsVerification(IOException error){
+        return error instanceof MusicHttp.HttpError && ((MusicHttp.HttpError)error).status==412
+                || error instanceof CloudMusic.StreamError && VERIFY.equals(error.getMessage());
+    }
+    static boolean signatureRejected(JSONObject root){
         int code=root.optInt("code",-1);
-        if(code==-352 || code==-412)throw new CloudMusic.StreamError("哔哩哔哩要求验证");
+        if(code==-3)return true;
+        if(code!=-403 && code!=-400)return false;
+        String message=root.optString("message",root.optString("msg")).toLowerCase(Locale.ROOT);
+        return message.contains("签名") || message.contains("signature") || message.contains("wbi sign");
+    }
+    private static JSONObject data(JSONObject root)throws IOException,JSONException{
+        int code=root.optInt("code",-1);
+        if(signatureRejected(root))throw new CloudMusic.StreamError("哔哩哔哩未通过请求签名校验，请稍后重试");
+        if(code==-352 || code==-412)throw new CloudMusic.StreamError(VERIFY);
         if(code!=0)throw new CloudMusic.StreamError(code==-101?"请先登录哔哩哔哩":"哔哩哔哩暂时无法提供内容（"+code+"）");
         JSONObject data=root.getJSONObject("data");
-        if(data.has("v_voucher"))throw new CloudMusic.StreamError("哔哩哔哩要求验证");
+        if(data.has("v_voucher"))throw new CloudMusic.StreamError(VERIFY);
         return data;
     }
     private static String imageName(String url){
         String file=Uri.parse(url).getLastPathSegment();
-        return file==null?"":file.split("\\.",2)[0];
+        if(file==null)return "";
+        int extension=file.lastIndexOf('.');
+        return extension<0?file:file.substring(0,extension);
     }
     // Public WBI query format, shared with BilibiliBridge::signedUrl.
     private static final int[] ORDER={46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13};
-    private static String mix="";
-    private static long validUntil;
-    private static synchronized String querySuffix()throws IOException,JSONException{
-        long now=android.os.SystemClock.elapsedRealtime();
-        if(now<validUntil)return mix;
-        JSONObject img=nav(MusicAccount.current(BILIBILI)).getJSONObject("wbi_img");
-        String names=imageName(img.getString("img_url"))+imageName(img.getString("sub_url"));
-        if(names.length()!=64)throw new IOException();
-        StringBuilder value=new StringBuilder();
-        for(int index:ORDER)value.append(names.charAt(index));
-        mix=value.toString();validUntil=now+3600000;
-        return mix;
-    }
-    private static JSONObject query(String path,String... pairs)throws IOException,JSONException{
+    static String signedQuery(String names,long seconds,String... pairs)throws IOException{
+        if(names.length()!=64 || pairs.length%2!=0)throw new IOException("Invalid WBI inputs");
+        StringBuilder mix=new StringBuilder(32);
+        for(int index:ORDER)mix.append(names.charAt(index));
         TreeMap<String,String> fields=new TreeMap<>();
         for(int i=0;i<pairs.length;i+=2)fields.put(pairs[i],pairs[i+1]);
-        fields.put("wts",Long.toString(System.currentTimeMillis()/1000));
+        fields.put("wts",Long.toString(seconds));
         StringJoiner args=new StringJoiner("&");
         for(Map.Entry<String,String> e:fields.entrySet())
-            args.add(e.getKey()+"="+Uri.encode(e.getValue().replaceAll("[!'()*]","")));
+            args.add(Uri.encode(e.getKey())+"="+Uri.encode(e.getValue().replaceAll("[!'()*]","")));
+        String encoded=args.toString();
         try{
-            byte[] digest=java.security.MessageDigest.getInstance("MD5").digest((args.toString()+querySuffix()).getBytes("UTF-8"));
-            StringBuilder value=new StringBuilder();
-            for(byte b:digest)value.append(String.format(Locale.ROOT,"%02x",b&255));
-            return get(path+"?"+args+"&w_rid="+value);
+            byte[] digest=java.security.MessageDigest.getInstance("MD5").digest(
+                    (encoded+mix).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder value=new StringBuilder(32);
+            for(byte b:digest)value.append(Character.forDigit((b>>>4)&15,16)).append(Character.forDigit(b&15,16));
+            return encoded+"&w_rid="+value;
         }catch(java.security.NoSuchAlgorithmException invalid){throw new IOException(invalid);}
+    }
+
+    interface Transport { MusicHttp.Reply load(String path)throws IOException; }
+    static final class Signer {
+        private static final class Key {
+            final String names,uid;
+            final long received,date;
+            Key(String names,String uid,long date){
+                this.names=names;this.uid=uid;
+                received=android.os.SystemClock.elapsedRealtime();
+                this.date=date>0?date:System.currentTimeMillis();
+            }
+            long age(){return android.os.SystemClock.elapsedRealtime()-received;}
+        }
+        private Key cached;
+        private synchronized Key key(Transport transport,String uid)throws IOException,JSONException{
+            if(cached!=null && cached.uid.equals(uid) && cached.age()<3600000)return cached;
+            MusicHttp.Reply nav=transport.load("web-interface/nav");
+            JSONObject root=nav.json();
+            // Guest nav returns -101 with public image keys. It cannot verify a login.
+            JSONObject info=root.optInt("code")==-101?root.getJSONObject("data"):data(root);
+            JSONObject img=info.getJSONObject("wbi_img");
+            String names=imageName(img.getString("img_url"))+imageName(img.getString("sub_url"));
+            if(names.length()!=64)throw new IOException("Invalid WBI key length");
+            return cached=new Key(names,uid,nav.serverDateMs);
+        }
+        JSONObject query(Transport transport,String uid,String path,String... pairs)throws IOException,JSONException{
+            for(int attempt=0;;attempt++){
+                Key current=key(transport,uid);
+                // Sign after fetching nav, using its HTTPS Date and monotonic elapsed time.
+                String args=signedQuery(current.names,(current.date+current.age())/1000,pairs);
+                JSONObject root=transport.load(path+"?"+args).json();
+                if(!signatureRejected(root))return data(root);
+                // A concurrent request may already have replaced this exact key.
+                synchronized(this){if(cached==current)cached=null;}
+                if(attempt>0)return data(root);
+            }
+        }
+    }
+    private static final Signer SIGNER=new Signer();
+    private static JSONObject query(String path,String... pairs)throws IOException,JSONException{
+        MusicAccount account=MusicAccount.current(BILIBILI);
+        return SIGNER.query(url->request(url,account),account==null?"":account.uid,path,pairs);
     }
     static String folderCover(JSONObject data){
         JSONObject info=data.optJSONObject("info");

@@ -42,15 +42,31 @@ enum Tone {
     }
     int resolve(boolean night,MusicPlatform platform){
         if(platform==MusicPlatform.BILIBILI)switch(this){
-            case PRIMARY:return night?0xffff77ac:0xffce2468;
-            case ACCENT:return night?0xffff89b9:0xffad1258;
-            case SELECTED:return night?0xff412039:0xffffe4f0;
-            case EMPHASIS:return night?0xff4b2040:0xffffd7eb;
-            case GLOW:return night?0xff481730:0xffffd4e7;
-            case HORIZON:return night?0xffe75e9d:0xffff7db3;
-            case HAZE:return night?0xff142536:0xffd3efff;
-            case SKY:return night?0xff142649:0xff326b99;
-            case RIDGE:return night?0xff8c3766:0xffae447c;
+            // Desktop's #00A1D6 is used for the mark and the horizon. Darker controls
+            // on light backgrounds keep small labels and white transport icons legible.
+            case BG:return night?0xff0d131b:0xfff5f9fd;
+            case BAR:return night?0xff161e29:0xfffbfdff;
+            case PANEL:return night?0xff1c2836:0xffffffff;
+            case SOFT:return night?0xff263545:0xffe7eff6;
+            case RAISED:return night?0xff354658:0xffdae8f2;
+            case MUTED:return night?0xffb6c7d8:0xff4e6174;
+            case PRIMARY:return night?0xff55d1ff:0xff007aa5;
+            case ON_PRIMARY:return night?0xff032334:0xffffffff;
+            case ACCENT:return night?0xff74d9ff:0xff00648b;
+            case SELECTED:return night?0xff103951:0xffd8f2ff;
+            case EMPHASIS:return night?0xff0f4965:0xffc4eaff;
+            case HERO:return night?0xff0c4a6a:0xffbceaff;
+            case HERO_END:return night?0xff192e52:0xffdceaff;
+            case HERO_TEXT:return night?0xffc0edff:0xff074669;
+            case HAZE:return night?0xff152035:0xffe3eaff;
+            case GLOW:return night?0xff0c3c55:0xffb8ebff;
+            case SKY:return night?0xff102647:0xff184b81;
+            case HORIZON:return night?0xff00a1d6:0xff58cdff;
+            case SUN:return night?0xffceefff:0xfffff2c6;
+            case RIDGE:return night?0xff155d89:0xff268ab8;
+            case FOREST:return night?0xff0a3453:0xff124b71;
+            case LAKE:return night?0xff061526:0xff092139;
+            case TRACK:return night?0xff485d72:0xffbccfdf;
             default:break;
         }
         if(platform==MusicPlatform.QQ)return night?qqDark:qqLight;
