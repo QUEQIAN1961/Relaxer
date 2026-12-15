@@ -29,6 +29,8 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("onlineWrite".equals(phase)) onlineWrite();
             else if ("onlineRestore".equals(phase)) onlineRestore();
             else if ("pins".equals(phase)) pinnedSources(result);
+            else if ("interaction".equals(phase)) interaction(result);
+            else if (phase.startsWith("launchTab")) checkLaunch(Integer.parseInt(phase.substring(9)),result);
             else if ("partRestore".equals(phase)) partRestore(result);
             else if ("lyricStress".equals(phase)) lyricStress(result);
             else if ("uiPolish".equals(phase)) uiPolish();
@@ -71,6 +73,216 @@ public final class PlaybackProbe extends Instrumentation {
         await(() -> (Boolean) field(service,"ready"), "service ready");
     }
 
+    private void checkLaunch(int tab,Bundle result)throws Exception{
+        SharedPreferences options=getTargetContext().getSharedPreferences("sound",0);
+        int prior=options.getInt("launchTab",-1);
+        options.edit().putInt("launchTab",tab).commit();
+        try{
+            bindAndLaunch();
+            int page=ui(()->(int)field(activity,"page"));
+            require(page==(tab==2?3:tab),"cold start destination");
+            result.putInt("tab",tab);
+        }finally{
+            if(prior<0)options.edit().remove("launchTab").commit();
+            else options.edit().putInt("launchTab",prior).commit();
+        }
+    }
+    private static void dragMini(android.view.View mini,float x){
+        long t=SystemClock.uptimeMillis();
+        for(int action:new int[]{0,2,1}){
+            android.view.MotionEvent event=android.view.MotionEvent.obtain(t,t+(action==0?0:120),action,
+                    mini.getWidth()*x,action==0?mini.getHeight()*.5f:-mini.getHeight(),0);
+            mini.dispatchTouchEvent(event);event.recycle();
+        }
+    }
+    @SuppressWarnings("unchecked")
+    private void interaction(Bundle result)throws Exception{
+        bindAndLaunch();
+        Class<?> cls=activity.getClass();
+        Object platform=field(activity,"platforms"),settings=field(activity,"settings");
+        Object active=field(platform,"selected");
+        SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        String order=prefs.getString("platformOrder",null);
+        int mask=prefs.getInt("quickPlatforms",-1);
+        String key="recentSearch."+active;
+        String history=prefs.getString(key,null);
+        try{
+            ui(()->{
+                Object[] p=active.getClass().getEnumConstants();
+                Method config=method(platform.getClass(),"configure",List.class,active.getClass());
+                Method next=method(platform.getClass(),"nextPlatform");
+                prefs.edit().putInt("quickPlatforms",7).apply();
+                config.invoke(platform,Arrays.asList(p[0],p[2],p[1]),p[1]);
+                require(next.invoke(platform)==(active==p[0]?p[2]:p[0]),"custom platform order and skipped entries");
+                config.invoke(platform,Arrays.asList(p),p[0]);
+                config.invoke(platform,Arrays.asList(p),p[2]);
+                require(next.invoke(platform)==null,"all quick platforms disabled");
+                method(cls,"openLibrary").invoke(activity);
+                return null;
+            });
+            Thread.sleep(450);
+            for(int idx:new int[]{1,2,0}){
+                ui(()->{((android.view.View[])field(activity,"tabs"))[idx].performClick();return null;});
+                Thread.sleep(70);
+                ui(()->{
+                    android.view.View title=(android.view.View)field(activity,"heading");
+                    require(title.getTranslationX()==0 && title.getAlpha()==1,"stationary library header");
+                    return null;
+                });
+            }
+            ui(()->{
+                method(cls,"drawerSettings",int.class).invoke(activity,0);
+                return null;
+            });
+            Thread.sleep(380);
+            android.view.ViewGroup header=(android.view.ViewGroup)field(settings,"header");
+            android.view.View arrow=ui(()->header.getChildAt(0));
+            for(int target:new int[]{4,0,5,0}){
+                ui(()->{method(settings.getClass(),"show",int.class,int.class).invoke(settings,target,target==0?-1:1);return null;});
+                Thread.sleep(70);
+                ui(()->{
+                    require(header.getChildAt(0)==arrow && header.getTranslationX()==0 && header.getAlpha()==1 &&
+                        arrow.getLeft()>=header.getPaddingLeft(),"fixed unclipped settings arrow");
+                    return null;
+                });
+            }
+            Object finder=field(activity,"finder");
+            ui(()->{
+                method(cls,"closeSettings").invoke(activity);
+                method(cls,"navigate",int.class,int.class).invoke(activity,0,0);
+                return null;
+            });
+            Thread.sleep(410);
+            ui(()->{
+                android.view.ViewGroup h=(android.view.ViewGroup)field(activity,"header");
+                require(((android.view.View)field(activity,"homePlatform")).isShown(),"home platform visible");
+                method(cls,"searchPanel",android.view.View.class,android.view.View.class,String.class)
+                        .invoke(activity,h,field(activity,"homePlatform"),"");
+                return null;
+            });
+            Thread.sleep(650);
+            ui(()->{
+                android.view.ViewGroup bar=(android.view.ViewGroup)field(finder,"bar");
+                android.widget.EditText input=(android.widget.EditText)field(finder,"input");
+                android.view.View logo=(android.view.View)field(finder,"logo");
+                require((int)field(activity,"page")==0 && bar.isShown() && logo.getTranslationX()==0 &&
+                    (float)field(finder,"travel")>0 && logo.getRight()<=input.getLeft(),"search overlay, logo travels left without navigation");
+                Object catalog=field(activity,"discover");
+                ((android.util.LruCache<String,List<?>>)field(catalog,"pages")).put("search:0:QA piano",Collections.emptyList());
+                input.setText("QA piano");
+                method(finder.getClass(),"submit").invoke(finder);
+                require((int)field(activity,"page")==1 && "QA piano".equals(field(catalog,"query")),"submit search");
+                require(prefs.getString(key,"").contains("QA piano"),"platform history");
+                activity.onBackPressed();
+                require((int)field(activity,"page")==0,"return from search to home");
+                return null;
+            });
+        }finally{
+            SharedPreferences.Editor restore=prefs.edit().putString(key,history).putString("platformOrder",order);
+            if(mask<0)restore.remove("quickPlatforms");else restore.putInt("quickPlatforms",mask);
+            restore.commit();
+        }
+        Class<?> track=loader.loadClass(context.getPackageName()+".Track");
+        long id=8_999_900_044L;
+        Object song=fixture(track,id,"Gesture fixture",32000);
+        ui(()->{
+            put(field(service,"tracks"),id,song);
+            method(cls,"openLibrary").invoke(activity);
+            method(service.getClass(),"play",List.class,long.class).invoke(service,Collections.singletonList(id),id);
+            return null;
+        });
+        await(()->currentId()==id && (Boolean)field(service,"playing"),"mini player audio");
+        android.media.MediaPlayer clock=ui(()->(android.media.MediaPlayer)field(service,"player"));
+        Thread.sleep(550);
+        ui(()->{
+            int slot=((List<?>)field(activity,"rows")).indexOf(((Map<?,?>)field(service,"tracks")).get(id));
+            require(slot>=0,"fixture is in library");
+            method(cls,"playRow",int.class).invoke(activity,slot);
+            require((Boolean)field(activity,"expanded") && clock==field(service,"player") && clock.getCurrentPosition()>300,"current song tap expands");
+            return null;
+        });
+        android.view.View mini=(android.view.View)field(activity,"mini");
+        for(float x:new float[]{.01f,.26f,.68f,.805f,.93f,.996f}){
+            Thread.sleep(380);
+            ui(()->{method(cls,"expand",boolean.class).invoke(activity,false);return null;});
+            Thread.sleep(360);
+            ui(()->{
+                dragMini(mini,x);
+                require((Boolean)field(activity,"expanded") && clock==field(service,"player") && clock.isPlaying(),"mini swipe "+x);
+                android.app.Dialog d=(android.app.Dialog)field(activity,"sheet");
+                require(d==null || !d.isShowing(),"swipe did not click a button");return null;
+            });
+        }
+        result.putInt("miniStartPositions",6);
+        ui(()->{method(service.getClass(),"stopPlayback").invoke(service);return null;});
+        centeredLyrics(result);
+    }
+    private int centerError(android.widget.ListView list,int i)throws Exception{
+        android.view.View row=list.getChildAt(i-list.getFirstVisiblePosition());
+        if(row==null)return 10000;
+        return Math.abs(row.getTop()+(int)field(row,"center")-list.getHeight()/2);
+    }
+    private void centeredLyrics(Bundle result)throws Exception{
+        Object lines=field(activity,"lines");
+        Class<?> type=loader.loadClass(context.getPackageName()+".Lyrics");
+        Method bind=method(lines.getClass(),"bind",type),position=method(lines.getClass(),"position",int.class);
+        StringBuilder text=new StringBuilder();
+        for(int i=0;i<32;i++)text.append("[00:").append(i).append("]Line ").append(i).append(i%5==0?" longer lyrics that wrap over two lines":"").append("\n");
+        Object lyrics=method(type,"parse",byte[].class).invoke(null,(Object)text.toString().getBytes("UTF-8"));
+        android.widget.ListView list=(android.widget.ListView)field(lines,"list");
+        ui(()->{
+            setField(activity,"showLyrics",false);
+            ((android.view.View)field(activity,"mediaLayer")).setVisibility(8);
+            ((android.view.View)lines).setVisibility(0);
+            bind.invoke(lines,lyrics);
+            return null;
+        });
+        Thread.sleep(450);
+        for(int i:new int[]{0,1,30,31,15}){
+            ui(()->{position.invoke(lines,i*1000+100);return null;});
+            Thread.sleep(450);
+            int diff=ui(()->centerError(list,i));
+            result.putInt("centerPx"+i,diff);
+            require(diff<=2,"lyric "+i+" center error "+diff);
+        }
+        long t=SystemClock.uptimeMillis();
+        ui(()->{
+            int h=list.getHeight();
+            sendTouch(list,t,t,0,h*.75f);sendTouch(list,t,t+150,2,h*.65f);sendTouch(list,t,t+350,2,h*.45f);
+            return null;
+        });
+        Thread.sleep(3200);
+        ui(()->{
+            require((Boolean)field(lines,"browsing"),"finger held more than 3s");
+            int focus=(int)field(lines,"focus");
+            require(focus!=15,"manual drag preview");
+            position.invoke(lines,16100);
+            require((int)field(lines,"focus")==focus,"clock never steals preview");
+            sendTouch(list,t,SystemClock.uptimeMillis(),1,list.getHeight()*.45f);
+            return null;
+        });
+        Thread.sleep(1400);
+        long down=SystemClock.uptimeMillis();
+        ui(()->{
+            int h=list.getHeight();
+            sendTouch(list,down,down,0,h*.7f);sendTouch(list,down,down+110,2,h*.61f);
+            sendTouch(list,down,down+350,2,h*.5f);sendTouch(list,down,down+650,1,h*.5f);
+            return null;
+        });
+        long released=SystemClock.uptimeMillis();
+        Thread.sleep(2650);
+        ui(()->{
+            require((Boolean)field(lines,"browsing"),"second drag restarts the timer");
+            position.invoke(lines,20100);
+            return null;
+        });
+        await(()->!(Boolean)field(lines,"browsing"),"automatic return");
+        long elapsed=SystemClock.uptimeMillis()-released;
+        result.putLong("returnAfterMs",elapsed);
+        require(elapsed>=2950 && elapsed<3400,"release countdown "+elapsed);
+        Thread.sleep(450);
+        require(ui(()->centerError(list,20))<=2,"latest playing row recentered");
+    }
     private void exercise() throws Exception {
         bindAndLaunch();
         Class<?> track = loader.loadClass(context.getPackageName() + ".Track");

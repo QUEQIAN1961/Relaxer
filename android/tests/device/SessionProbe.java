@@ -22,6 +22,21 @@ public final class SessionProbe extends Instrumentation {
     private void catalogFixtures()throws Exception{
         org.json.JSONArray items=new org.json.JSONArray("[{aid:8877665544332,bvid:'BV1234567890',duration:'2:04',title:'a',author:'UP'}]");
         Track video=Bilibili.videos(items).get(0);
+        MusicHttp.Reply populated=new MusicHttp.Reply(),empty=new MusicHttp.Reply(),verify=new MusicHttp.Reply();
+        populated.bytes=("{code:0,data:{list:"+items+"}}").getBytes(StandardCharsets.UTF_8);
+        empty.bytes="{code:0,data:{list:[]}}".getBytes(StandardCharsets.UTF_8);
+        verify.bytes="{code:-352}".getBytes(StandardCharsets.UTF_8);
+        check(Bilibili.homeVideos(path->path.contains("popular")?empty:populated).size()==1);
+        check(Bilibili.homeVideos(path->{
+            if(path.contains("popular"))throw new MusicHttp.HttpError(503);
+            return populated;
+        }).get(0).id==video.id);
+        check(!Bilibili.transientHomeFailure(new MusicHttp.HttpError(412)));
+        check(!Bilibili.transientHomeFailure(new MusicHttp.HttpError(429)));
+        try{
+            Bilibili.homeVideos(path->{check(path.contains("popular"));return verify;});
+            throw new AssertionError("verification must be respected");
+        }catch(CloudMusic.StreamError blocked){check(Bilibili.needsVerification(blocked) && !Bilibili.transientHomeFailure(blocked));}
         JSONObject folder=new JSONObject("{info:{},medias:[{cover:'//i0.hdslb.com/first.jpg'}]}");
         check(Bilibili.folderCover(folder).equals("https://i0.hdslb.com/first.jpg"));
         folder.getJSONObject("info").put("cover","https://i1.hdslb.com/own.jpg");

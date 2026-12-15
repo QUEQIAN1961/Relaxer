@@ -1,0 +1,252 @@
+package io.github.queqian1961.relaxer;
+
+import android.animation.*;
+import android.graphics.Color;
+import android.text.*;
+import android.view.*;
+import android.view.inputmethod.EditorInfo;
+import android.widget.*;
+import java.util.*;
+import org.json.*;
+import static io.github.queqian1961.relaxer.Tone.*;
+
+/** Search starts on the current page. Commit a term before changing navigation or doing any I/O. */
+final class SearchPanel extends FrameLayout {
+    private final MainActivity a;
+    private final LinearLayout card,bar,body;
+    private final ImageButton logo,back,go,clear;
+    private final ImageView library;
+    private final EditText input;
+    private final ScrollView scroll;
+    private View origin,toolbar;
+    private boolean local,allowLocal,closing;
+    private float travel,vertical;
+    private ValueAnimator motion;
+    private final List<String> history=new ArrayList<>();
+    private String key;
+    private int batch;
+    SearchPanel(MainActivity owner){
+        super(owner);a=owner;
+        setVisibility(GONE);
+        setOnClickListener(v->dismiss());
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        card=a.column();card.setClickable(true);card.setBackground(a.rounded(PANEL,22));
+        card.setElevation(a.dp(8));card.setClipToOutline(true);
+        a.pad(card,7,7);
+        LayoutParams layout=new LayoutParams(-1,-2,Gravity.TOP);
+        layout.setMargins(a.dp(8),Math.max(0,a.dp((a.topHeight()-62)/2)),a.dp(8),0);
+        addView(card,layout);
+        bar=a.row();bar.setBackground(a.searchField());
+        a.add(card,bar,-1,48,0);
+        back=a.icon(R.drawable.back,"收起搜索",v->dismiss());a.add(bar,back,44,48,0);
+        logo=a.platforms().button();a.add(bar,logo,44,48,0);a.pad(logo,10,11);
+        library=new ImageView(a);library.setImageResource(R.drawable.library);
+        a.palette.icon(library,ACCENT);a.pad(library,10,11);a.add(bar,library,44,48,0);
+        input=new EditText(a);a.styleInput(input);a.palette.input(input);
+        input.setBackground(null);input.setSingleLine();input.setTextSize(15);a.pad(input,2,0);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(80)});
+        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH|EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        input.setOnEditorActionListener((v,id,event)->{
+            if(event==null || event.getAction()==KeyEvent.ACTION_DOWN)submit();
+            return true;
+        });
+        a.add(bar,input,0,-1,1);
+        clear=a.icon(R.drawable.close,"清空输入",v->{input.setText("");a.focusSearch(input);});
+        a.pad(clear,6,12);a.add(bar,clear,32,44,0);
+        input.addTextChangedListener(new TextWatcher(){
+            public void afterTextChanged(Editable s){clear.setVisibility(s.length()>0?VISIBLE:GONE);}
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){}
+        });
+        go=a.icon(R.drawable.search,"搜索",v->submit());a.add(bar,go,46,48,0);
+        scroll=new ScrollView(a);
+        scroll.setVerticalScrollBarEnabled(false);
+        body=a.column();body.setPadding(a.dp(9),a.dp(5),a.dp(9),a.dp(10));scroll.addView(body);
+        a.add(card,scroll,-1,-2,0);
+    }
+    boolean open(){return getVisibility()==VISIBLE;}
+    void save(android.os.Bundle state){
+        if(open() && !closing){
+            state.putString("searchDraft",input.getText().toString());
+            state.putBoolean("localDraft",local);
+        }
+    }
+    void show(View from,View icon,boolean offline,boolean both,String draft){
+        if(open())return;
+        a.catalog().cancelSelection();
+        toolbar=from;origin=icon;local=offline;allowLocal=both;
+        closing=false;batch=0;
+        setVisibility(VISIBLE);
+        a.browserAccessible(false);
+        input.setText(draft);input.setSelection(input.length());
+        refresh();
+        toolbar.animate().cancel();toolbar.setTranslationX(0);toolbar.setTranslationY(0);
+        toolbar.setAlpha(0);
+        card.setAlpha(0);
+        // Measure both endpoints in window coordinates, including landscape insets.
+        card.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
+            @Override public boolean onPreDraw(){
+                card.getViewTreeObserver().removeOnPreDrawListener(this);
+                if(closing || !open())return true;
+                travel=vertical=0;
+                if(origin!=null && origin.isShown() && !local){
+                    int[] start=new int[2],end=new int[2];
+                    origin.getLocationInWindow(start);logo.getLocationInWindow(end);
+                    travel=start[0]-end[0]+(origin.getWidth()-logo.getWidth())/2f;
+                    vertical=start[1]-end[1]+(origin.getHeight()-logo.getHeight())/2f;
+                }
+                reveal(true);
+                return true;
+            }
+        });
+        a.focusSearch(input);
+    }
+    private void reveal(boolean opening){
+        if(motion!=null)motion.cancel();
+        float start=opening?0:fraction;
+        if(!a.motion()){frame(opening?1:0);if(!opening)hide();return;}
+        motion=ValueAnimator.ofFloat(start,opening?1:0);
+        motion.setDuration(a.fullMotion()?(opening?325:245):140);
+        motion.setInterpolator(new android.view.animation.PathInterpolator(.22f,.1f,.15f,1));
+        motion.addUpdateListener(anim->frame((float)anim.getAnimatedValue()));
+        if(!opening)motion.addListener(new AnimatorListenerAdapter(){
+            @Override public void onAnimationEnd(Animator animator){hide();}
+        });
+        motion.start();
+    }
+    private float fraction;
+    private void frame(float f){
+        fraction=f;
+        float offset=a.fullMotion()?1-f:0;
+        logo.setTranslationX(travel*offset);logo.setTranslationY(vertical*offset);
+        float appear=Math.min(1,f*1.6f);
+        card.setAlpha(a.fullMotion()?1:appear);
+        card.getBackground().setAlpha(Math.round(255*appear));
+        bar.getBackground().setAlpha(Math.round(255*appear));
+        back.setAlpha(appear);library.setAlpha(appear);
+        // Keep the hint behind the moving logo even during the reverse animation.
+        float textAlpha=Math.max(0,Math.min(1,(f-.68f)/.32f));
+        float shift=local?0:travel*offset;
+        input.setTranslationX(shift);
+        if(shift>0 && input.getWidth()>0)input.setClipBounds(new android.graphics.Rect(0,0,
+                Math.max(0,input.getWidth()-Math.round(shift)),input.getHeight()));
+        else input.setClipBounds(null);
+        input.setAlpha(textAlpha);
+        clear.setAlpha(Math.max(0,1-4*offset));
+        scroll.setAlpha(Math.max(0,2*f-1));
+        scroll.setTranslationY(-a.dp(12)*offset);
+        setBackgroundColor(Color.argb(Math.round(f*70),7,12,24));
+        requestLayout();
+    }
+    @Override protected void onMeasure(int w,int h){
+        super.onMeasure(w,h);
+        if(open() && fraction<1 && a.fullMotion()){
+            int extent=card.getMeasuredHeight(),min=Math.min(extent,a.dp(62));
+            card.measure(MeasureSpec.makeMeasureSpec(card.getMeasuredWidth(),MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(min+Math.round((extent-min)*fraction),MeasureSpec.EXACTLY));
+        }
+    }
+    boolean dismiss(){
+        if(!open())return false;
+        if(!closing){
+            closing=true;input.clearFocus();a.dismissKeyboard();reveal(false);
+        }
+        return true;
+    }
+    private void hide(){
+        if(toolbar!=null)toolbar.setAlpha(1);
+        toolbar=origin=null;
+        logo.setTranslationX(0);logo.setTranslationY(0);
+        input.clearFocus();setVisibility(GONE);fraction=0;
+        a.browserAccessible(true);
+    }
+    void dispose(){if(motion!=null)motion.cancel();hide();}
+    void refresh(){
+        if(!open())return;
+        logo.setVisibility(local?GONE:VISIBLE);
+        library.setVisibility(local?VISIBLE:GONE);
+        input.setHint(local?"歌曲、歌手或专辑":a.platform()==MusicPlatform.BILIBILI?"视频、用户或 BV 号":"搜索"+a.platform().title);
+        key="recentSearch."+(local?"local":a.platform().name());
+        history.clear();
+        try{
+            JSONArray terms=new JSONArray(a.sound().getString(key,"[]"));
+            for(int i=0;i<terms.length() && i<12;i++)history.add(terms.getString(i));
+        }catch(JSONException invalid){history.clear();}
+        populate();
+    }
+    private void save(){a.sound().edit().putString(key,new JSONArray(history).toString()).apply();}
+    private void submit(){
+        if(closing || !open())return;
+        String text=input.getText().toString().trim();
+        if(text.isEmpty()){a.focusSearch(input);return;}
+        history.removeIf(item->item.equalsIgnoreCase(text));
+        history.add(0,text);
+        if(history.size()>12)history.remove(history.size()-1);
+        save();
+        if(motion!=null)motion.cancel();
+        hide();
+        a.runSearch(text,local);
+    }
+    private TextView action(LinearLayout row,String label,Runnable onTap){
+        TextView t=a.label(label,13,ACCENT,true);a.pad(t,8,0);
+        a.buttonBg(t,CLEAR,15);a.add(row,t,-2,38,0);
+        t.setOnClickListener(v->onTap.run());
+        return t;
+    }
+    private LinearLayout section(String title){
+        LinearLayout line=a.row();
+        a.add(body,line,-1,43,0);a.add(line,a.label(title,16,INK,true),0,-1,1);
+        return line;
+    }
+    private void populate(){
+        body.removeAllViews();scroll.scrollTo(0,0);
+        LinearLayout recent=section("搜索历史");
+        if(!history.isEmpty()){
+            ImageButton trash=a.icon(R.drawable.trash,"清空搜索历史",v->{
+                history.clear();save();populate();
+            });
+            a.palette.icon(trash,MUTED);a.pad(trash,11,10);a.add(recent,trash,40,40,0);
+        }
+        if(allowLocal)action(recent,local?"搜线上":"搜本地",()->{local=!local;batch=0;refresh();a.focusSearch(input);});
+        if(history.isEmpty())a.add(body,a.label("暂无搜索记录",13,MUTED,false),-1,32,0);
+        else chips(history,true);
+        LinearLayout suggest=section("推荐搜索");
+        List<String> choices=a.suggestions(local);
+        if(choices.size()>6)action(suggest,"换一批",()->{batch++;populate();a.enter(body.getChildAt(body.getChildCount()-1),0,5);});
+        if(choices.isEmpty())a.add(body,a.label("导入音乐后会显示本地推荐",13,MUTED,false),-1,32,0);
+        else{
+            Collections.rotate(choices,-6*batch);
+            chips(choices.subList(0,Math.min(6,choices.size())),false);
+        }
+    }
+    private void chips(List<String> terms,boolean recent){
+        Flow group=new Flow();a.add(body,group,-1,-2,0);
+        for(String text:terms){
+            TextView chip=a.label(text,14,INK,false);
+            a.pad(chip,13,0);a.buttonBg(chip,SOFT,18);
+            chip.setOnClickListener(v->{input.setText(text);submit();});
+            if(recent)chip.setOnLongClickListener(v->{history.remove(text);save();populate();return true;});
+            group.addView(chip,new ViewGroup.LayoutParams(-2,a.dp(36)));
+        }
+    }
+    private final class Flow extends ViewGroup{
+        Flow(){super(SearchPanel.this.a);}
+        @Override protected void onMeasure(int w,int h){
+            int width=MeasureSpec.getSize(w);
+            for(int i=0;i<getChildCount();i++)measureChild(getChildAt(i),w,h);
+            setMeasuredDimension(width,arrange(width,false));
+        }
+        @Override protected void onLayout(boolean changed,int l,int t,int r,int b){arrange(r-l,true);}
+        private int arrange(int width,boolean layout){
+            int x=0,y=0,gap=a.dp(8),height=a.dp(36);
+            for(int i=0;i<getChildCount();i++){
+                View v=getChildAt(i);
+                int w=v.getMeasuredWidth();
+                if(x>0 && x+w>width){x=0;y+=height+gap;}
+                if(layout)v.layout(x,y,x+w,y+height);
+                x+=w+gap;
+            }
+            return y+height;
+        }
+    }
+}

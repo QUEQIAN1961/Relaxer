@@ -45,9 +45,9 @@ final class SideMenu extends FrameLayout {
         panel=a.column();
         panel.setClickable(true);
         panel.setElevation(a.dp(12));
-        GradientDrawable background=a.palette.gradient(GradientDrawable.Orientation.TOP_BOTTOM,SELECTED,BG,BG);
+        SmoothShape background=a.palette.gradient(GradientDrawable.Orientation.TOP_BOTTOM,SELECTED,BG,BG);
         float r=a.dp(26);
-        background.setCornerRadii(new float[]{0,0,r,r,r,r,0,0});
+        background.rightCorners(r);
         panel.setBackground(background);
         if(Build.VERSION.SDK_INT>=28)panel.setAccessibilityPaneTitle("侧栏菜单");
         addView(panel,new LayoutParams(0,FILL,Gravity.LEFT));

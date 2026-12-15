@@ -27,16 +27,49 @@ final class PlatformPanel {
         selected=MusicPlatform.read(a.getSharedPreferences("catalog",0).getString("source",""));
     }
     MusicPlatform current(){return selected;}
-    private int icon(MusicPlatform p){return p==MusicPlatform.BILIBILI?R.drawable.bilibili:p==MusicPlatform.QQ?R.drawable.qq:R.drawable.netease;}
+    int icon(MusicPlatform p){return p==MusicPlatform.BILIBILI?R.drawable.bilibili:p==MusicPlatform.QQ?R.drawable.qq:R.drawable.netease;}
+    List<MusicPlatform> order(){
+        List<MusicPlatform> result=new ArrayList<>();
+        for(String name:a.sound().getString("platformOrder","").split(",")){
+            for(MusicPlatform p:MusicPlatform.values())
+                if(p.name().equals(name) && !result.contains(p))result.add(p);
+        }
+        for(MusicPlatform p:MusicPlatform.values())if(!result.contains(p))result.add(p);
+        return result;
+    }
+    boolean included(MusicPlatform p){
+        return (a.sound().getInt("quickPlatforms",7)&(1<<p.ordinal()))!=0;
+    }
+    void configure(List<MusicPlatform> order,MusicPlatform toggle){
+        StringJoiner list=new StringJoiner(",");
+        for(MusicPlatform p:order)list.add(p.name());
+        int mask=a.sound().getInt("quickPlatforms",7);
+        if(toggle!=null)mask^=1<<toggle.ordinal();
+        a.sound().edit().putString("platformOrder",list.toString()).putInt("quickPlatforms",mask).apply();
+        for(ImageButton button:icons)update(button);
+    }
+    MusicPlatform nextPlatform(){
+        List<MusicPlatform> cycle=order();
+        cycle.removeIf(p->!included(p));
+        if(cycle.isEmpty())return null;
+        MusicPlatform next=cycle.get((cycle.indexOf(selected)+1)%cycle.size());
+        return next==selected?null:next;
+    }
     private void update(ImageButton v){
         v.setImageResource(icon(selected));
-        v.setContentDescription("音乐平台，当前"+selected.title+"，长按切换到"+selected.other().title);
-        v.setTooltipText("长按切换到"+selected.other().title);
+        MusicPlatform next=nextPlatform();
+        String hint=next==null?"点按选择平台":"长按切换到"+next.title;
+        v.setContentDescription("音乐平台，当前"+selected.title+"，"+hint);
+        v.setTooltipText(hint);
     }
     ImageButton button(){
         ImageButton v=a.icon(icon(selected),"音乐平台",view->show());
         a.palette.icon(v,null);a.pad(v,11,11);update(v);
-        v.setOnLongClickListener(view->{select(selected.other());return true;});
+        v.setOnLongClickListener(view->{
+            MusicPlatform next=nextPlatform();
+            if(next!=null)select(next);else a.notice("可在「云端与标记」中调整长按切换");
+            return true;
+        });
         icons.add(v);return v;
     }
     void select(MusicPlatform p){
@@ -81,7 +114,7 @@ final class PlatformPanel {
                 });
             }
         }
-        TextView hint=a.label("长按顶部平台图标，可直接切换音源",13,MUTED,false);
+        TextView hint=a.label(nextPlatform()==null?"在「云端与标记」中调整长按切换":"长按顶部图标，切换到"+nextPlatform().title,13,MUTED,false);
         hint.setGravity(Gravity.CENTER);
         if(!compact)a.add(rows,hint,FILL,42,0);
         a.presentSheet();

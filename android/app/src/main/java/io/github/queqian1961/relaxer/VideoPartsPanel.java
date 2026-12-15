@@ -153,7 +153,7 @@ final class VideoPartsPanel extends BaseAdapter {
         close.run();
         if(a.player()==null)return;
         Track now=a.player().current();
-        if(now!=null && now.id==part.id && now.mediaMid.equals(part.mediaMid))return;
+        if(now!=null && now.id==part.id && now.mediaMid.equals(part.mediaMid)){a.expandCurrent(part);return;}
         List<Track> sequence=new ArrayList<>();
         boolean inserted=false;
         List<Track> context=embedded && matches(now)?a.player().catalogQueue(now):Collections.emptyList();

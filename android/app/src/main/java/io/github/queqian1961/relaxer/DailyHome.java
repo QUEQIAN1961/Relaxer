@@ -29,6 +29,24 @@ final class DailyHome extends ScrollView {
     private List<CloudMusic.Playlist> albums=Collections.emptyList();
     private final List<Playlist> personal=new ArrayList<>();
     private boolean internet;
+    private int songRetries,listRetries;
+    private long retrySongs,retryLists;
+    private boolean listsFailed;
+    private boolean bili(){return a.platform()==MusicPlatform.BILIBILI;}
+    void failed(boolean songs,Exception error){
+        boolean retry=bili() && Bilibili.transientHomeFailure(error);
+        long now=android.os.SystemClock.elapsedRealtime();
+        // Independent deadlines, driven only while the home page is active. Login/platform
+        // changes cancel old requests and reset both deadlines before binding again.
+        if(songs){
+            loadingSongs=false;
+            if(retry && songRetries<3)retrySongs=now+(1500L<<songRetries++);
+        }else{
+            loadingLists=false;listsFailed=true;
+            if(retry && listRetries<3)retryLists=now+(1500L<<listRetries++);
+        }
+        if(a.homeShowing()){if(songs)bindSongs();else bindLists();}
+    }
 
     DailyHome(MainActivity owner,Bundle state){
         super(owner);a=owner;
@@ -72,7 +90,7 @@ final class DailyHome extends ScrollView {
         a.add(stamp,weekday,0,FILL,1);a.margin(weekday,12,0,0,0);
         daily=a.label("每日推荐  ›",14,WHITE,true);
         daily.setGravity(Gravity.CENTER);
-        GradientDrawable badge=new GradientDrawable();badge.setCornerRadius(a.dp(18));badge.setColor(0x55131828);
+        SmoothShape badge=new SmoothShape();badge.setCornerRadius(a.dp(18));badge.setColor(0x55131828);
         daily.setBackground(badge);a.add(stamp,daily,100,35,0);
         a.touchFeedback(page,24);
         page.setOnClickListener(v->{
@@ -107,8 +125,8 @@ final class DailyHome extends ScrollView {
         });
         a.add(right,songRows,FILL,WRAP,0);
         songHint=hint(right,()->{
-            if(!internet || loadingSongs)a.importMusic();
-            else{requestedSongs=false;bind();}
+            if(!internet)a.importMusic();
+            else if(!loadingSongs){songRetries=0;requestedSongs=false;bind();}
         });
         LinearLayout collections=split?left:right;
         LinearLayout heading2=section(collections,"推荐歌单");
@@ -122,7 +140,8 @@ final class DailyHome extends ScrollView {
         a.add(collections,rail,FILL,WRAP,0);
         listHint=hint(collections,()->{
             if(!internet)a.openPlaylists();
-            else{requestedLists=false;bind();}
+            else if(bili() && !MusicAccount.saved(a.platform()))a.platforms().show();
+            else if(!loadingLists){listRetries=0;requestedLists=false;bind();}
         });
     }
     void save(Bundle state){
@@ -160,6 +179,11 @@ final class DailyHome extends ScrollView {
         long elapsed=android.os.SystemClock.elapsedRealtime();
         if(elapsed-lastDateCheck<1000)return;
         lastDateCheck=elapsed;
+        if(internet && bili() && isShown()){
+            if(retrySongs>0 && elapsed>=retrySongs)requestedSongs=false;
+            if(retryLists>0 && elapsed>=retryLists)requestedLists=false;
+            if(!requestedSongs || !requestedLists)bind();
+        }
         LocalDate now=LocalDate.now();
         if(!now.equals(day)){
             day=now;bindDate();songBatch=listBatch=0;
@@ -177,20 +201,24 @@ final class DailyHome extends ScrollView {
         if(!liked.ids.isEmpty())personal.add(liked);
         boolean needSongs=internet && !requestedSongs && !loadingSongs;
         boolean needLists=internet && !requestedLists && !loadingLists;
-        if(needSongs)requestedSongs=loadingSongs=true;
-        if(needLists)requestedLists=loadingLists=true;
+        if(needSongs){
+            retrySongs=0;requestedSongs=loadingSongs=true;
+            if(bili() && online.isEmpty())online=Bilibili.recentVideos();
+        }
+        if(needLists){retryLists=0;requestedLists=loadingLists=true;}
         if(needSongs || needLists)a.catalog().requestHome(needSongs,needLists,this);
         bindSongs();bindLists();
     }
     void resetOnline(){
-        requestedSongs=requestedLists=loadingSongs=loadingLists=false;
+        requestedSongs=requestedLists=loadingSongs=loadingLists=listsFailed=false;
+        retrySongs=retryLists=songRetries=listRetries=0;
         recommendations=Collections.emptyList();
         landscape.setTag(null);landscape.setImageDrawable(MusicArtwork.panorama(a.palette,0));
         online=Collections.emptyList();albums=Collections.emptyList();
         rail.scrollTo(0,0);
     }
     void onlineSongs(List<Track> result,boolean personal){
-        loadingSongs=false;online=result;
+        retrySongs=songRetries=0;loadingSongs=false;online=result;
         recommendations=personal?result:Collections.emptyList();
         if(!recommendations.isEmpty()){
             Track first=result.get(0);
@@ -199,7 +227,7 @@ final class DailyHome extends ScrollView {
         if(a.homeShowing())bindSongs();
     }
     void onlineLists(List<CloudMusic.Playlist> result){
-        loadingLists=false;albums=result;
+        retryLists=listRetries=0;listsFailed=loadingLists=false;albums=result;
         if(a.homeShowing())bindLists();
     }
     private void bindSongs(){
@@ -214,7 +242,7 @@ final class DailyHome extends ScrollView {
         play.setVisibility(mix.isEmpty()?GONE:VISIBLE);
         songAction.setVisibility(pool.size()>1?VISIBLE:GONE);
         songHint.setVisibility(mix.isEmpty()?VISIBLE:GONE);
-        songHint.setText(!internet?"导入本地音乐，开启今日随听":loadingSongs?"正在寻找歌曲…":"暂时没有在线推荐，轻点重试");
+        songHint.setText(!internet?"导入本地音乐，开启今日随听":loadingSongs || retrySongs>0?(bili()?"正在加载视频…":"正在寻找歌曲…"):"暂时没有在线推荐，轻点重试");
         for(int i=0;i<mix.size();i++){
             MainActivity.SongRow row;
             if(i==songRows.getChildCount()){
@@ -225,8 +253,16 @@ final class DailyHome extends ScrollView {
         }
         if(songRows.getChildCount()>mix.size())songRows.removeViews(mix.size(),songRows.getChildCount()-mix.size());
     }
+    void suggest(Set<String> terms){
+        for(Track t:online){
+            if(!t.artist.isEmpty())terms.add(t.artist);
+            if(t.title.length()<18)terms.add(t.title);
+            if(terms.size()>=12)break;
+        }
+    }
     private void listen(Track t){
         PlayerService p=a.player();if(p==null)return;
+        if(a.expandCurrent(t))return;
         if(t.cloudId!=0){a.catalog().play(t,mix);return;}
         List<Long> ids=new ArrayList<>();for(Track item:mix)ids.add(item.id);
         p.play(ids,t.id);
@@ -245,7 +281,9 @@ final class DailyHome extends ScrollView {
         int n=chosen.size()+cloud.size();
         listAction.setVisibility(n>1?VISIBLE:GONE);
         listHint.setVisibility(n==0?VISIBLE:GONE);
-        listHint.setText(!internet?"新建歌单或收藏歌曲，丰富你的每日推荐":loadingLists?"正在寻找歌单…":"暂时没有在线歌单，轻点重试");
+        listHint.setText(!internet?"新建歌单或收藏歌曲，丰富你的每日推荐":loadingLists || retryLists>0?
+                (bili()?"正在读取收藏夹…":"正在寻找歌单…"):bili() && !MusicAccount.saved(a.platform())?"登录哔哩哔哩查看收藏夹":
+                bili() && !listsFailed?"暂无收藏夹，轻点刷新":"暂时没有在线歌单，轻点重试");
         rail.setVisibility(n==0?GONE:VISIBLE);
         for(int i=0;i<n;i++){
             Card c;
@@ -272,7 +310,7 @@ final class DailyHome extends ScrollView {
             Track first=a.player().local(p.ids.get(0));
             clearStyle();
             if(p.id==Playlist.FAVORITES){
-                GradientDrawable bg=a.palette.gradient(GradientDrawable.Orientation.TL_BR,HERO,SELECTED,HERO_END);
+                SmoothShape bg=a.palette.gradient(GradientDrawable.Orientation.TL_BR,HERO,SELECTED,HERO_END);
                 bg.setCornerRadius(a.dp(16));art.setBackground(bg);
                 art.setTag(null);art.setImageResource(R.drawable.heart);
                 a.palette.icon(art,HERO_TEXT);a.pad(art,width/4,width/4);

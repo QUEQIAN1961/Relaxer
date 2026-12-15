@@ -31,8 +31,9 @@ final class SettingsView extends LinearLayout {
         super(owner);a=owner;prefs=a.getSharedPreferences("sound",0);
         setOrientation(VERTICAL);
         header=a.row();
-        header.setPadding(a.dp(18),0,a.dp(8),0);
-        a.add(this,header,FILL,a.landscape()?52:64,0);
+        header.setPadding(a.dp(4),0,a.dp(8),0);
+        a.add(header,a.icon(R.drawable.back,"返回",v->a.onBackPressed()),48,48,0);
+        a.add(this,header,FILL,a.topHeight(),0);
         scroll=new ScrollView(a);
         scroll.setVerticalScrollBarEnabled(false);
         content=a.column();
@@ -85,10 +86,8 @@ final class SettingsView extends LinearLayout {
     }
     private void show(int target,int direction){
         page=target;
-        header.removeAllViews();content.removeAllViews();presets.clear();
+        header.removeViews(1,header.getChildCount()-1);content.removeAllViews();presets.clear();
         eqSummary=bankSummary=engine=timer=cacheSummary=playbackSummary=null;
-        View back=a.icon(R.drawable.back,"返回",v->a.onBackPressed());
-        a.add(header,back,48,48,0);a.margin(back,-14,0,0,0);
         a.add(header,a.label(TITLES[page],page==ROOT?26:23,INK,true),0,FILL,1);
         if(page==EQ || page==MIDI)
             a.add(header,a.icon(R.drawable.reset,"恢复默认",v->reset()),48,48,0);
@@ -101,7 +100,7 @@ final class SettingsView extends LinearLayout {
         if(page==MIDI)midi();
         if(page==ABOUT)about();
         scroll.scrollTo(0,0);
-        if(direction!=0){a.enter(header,18*direction,0);a.enter(scroll,32*direction,0);}
+        if(direction!=0){a.enter(header.getChildAt(1),18*direction,0);a.enter(scroll,32*direction,0);}
         tick();
     }
     private void reset(){
@@ -159,9 +158,13 @@ final class SettingsView extends LinearLayout {
     }
     private final class PillSwitch extends CompoundButton {
         private final Paint brush=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final SmoothShape track=new SmoothShape();
         private android.animation.ValueAnimator animator;
         private float position;
-        PillSwitch(){super(a);setButtonDrawable(null);setBackground(null);a.palette.bind(this,View::invalidate);}
+        PillSwitch(){
+            super(a);setButtonDrawable(null);setBackground(null);track.setCornerRadius(a.dp(13));
+            a.palette.bind(this,View::invalidate);
+        }
         @Override public CharSequence getAccessibilityClassName(){return Switch.class.getName();}
         @Override public void setChecked(boolean checked){
             super.setChecked(checked);
@@ -175,8 +178,9 @@ final class SettingsView extends LinearLayout {
         }
         @Override protected void onDraw(Canvas c){
             float mid=getHeight()/2f,x=getWidth()/2f;
-            brush.setColor(MusicArtwork.blend(a.palette.color(TRACK),a.palette.color(PRIMARY),position));
-            c.drawRoundRect(x-a.dp(22),mid-a.dp(13),x+a.dp(22),mid+a.dp(13),a.dp(13),a.dp(13),brush);
+            track.setColor(MusicArtwork.blend(a.palette.color(TRACK),a.palette.color(PRIMARY),position));
+            track.setBounds((int)x-a.dp(22),(int)mid-a.dp(13),(int)x+a.dp(22),(int)mid+a.dp(13));
+            track.draw(c);
             brush.setColor(MusicArtwork.blend(Color.WHITE,a.palette.color(ON_PRIMARY),position));
             c.drawCircle(x+(2*position-1)*a.dp(9),mid,a.dp(10),brush);
         }
@@ -259,7 +263,7 @@ final class SettingsView extends LinearLayout {
     }
     private void overview(){
         LinearLayout hero=a.row();
-        GradientDrawable bg=a.palette.gradient(GradientDrawable.Orientation.TL_BR,HERO,SELECTED,HERO_END);
+        SmoothShape bg=a.palette.gradient(GradientDrawable.Orientation.TL_BR,HERO,SELECTED,HERO_END);
         bg.setCornerRadius(a.dp(21));hero.setBackground(bg);
         hero.setPadding(a.dp(18),0,a.dp(18),0);
         LinearLayout text=a.column();
@@ -304,8 +308,10 @@ final class SettingsView extends LinearLayout {
     }
     private void style(){
         appearanceSelector();
+        heading("启动页面");
+        choices(panel(),"launchTab",0,false,"首页","发现","我的");
         LinearLayout visual=panel();a.margin(visual,0,10,0,0);
-        toggle(visual,R.drawable.note,ACCENT,"展开背景使用歌曲封面","coverBackground",true,()->{});
+        toggle(visual,R.drawable.note,ACCENT,"展开背景使用歌曲封面","coverBackground",true,a::refreshBlur);
         toggle(visual,R.drawable.home,ACCENT,"Dock栏标识","dockLabels",true,a::updateDock);
         toggle(visual,R.drawable.lyrics,ACCENT,"歌词常亮","awake",false,a::keepLyricsAwake);
         item(visual,R.drawable.edit,ACCENT,"界面字体",prefs.getString("fontName","系统默认"),()->{
@@ -318,11 +324,53 @@ final class SettingsView extends LinearLayout {
         choices(panel(),"animationMode",a.animations(),false,"全量动画","少量动画","关闭动画");
         note(content,"少量动画保留短暂渐变和歌词跟随，减少滑移与缩放。");
     }
+    private void platformRows(LinearLayout box){
+        box.removeAllViews();
+        PlatformPanel panel=a.platforms();
+        List<MusicPlatform> order=panel.order();
+        for(MusicPlatform p:order){
+            int index=order.indexOf(p);
+            LinearLayout row=a.row();
+            a.pad(row,12,0);
+            ImageView logo=new ImageView(a);logo.setImageResource(panel.icon(p));
+            a.add(row,logo,25,25,0);
+            TextView label=a.label(p.title,15,panel.included(p)?INK:MUTED,true);
+            a.add(row,label,0,FILL,1);a.margin(label,10,0,0,0);
+            for(int step:new int[]{-1,1}){
+                int target=index+step;
+                ImageButton move=a.icon(R.drawable.down,(step<0?"上移":"下移")+p.title,v->{
+                    Collections.swap(order,index,target);
+                    panel.configure(order,null);
+                    platformRows(box);
+                    a.enter(box.getChildAt(target),0,step*10);
+                });
+                if(step<0)move.setRotation(180);
+                boolean enabled=target>=0 && target<order.size();
+                move.setEnabled(enabled);move.setAlpha(enabled?1f:.16f);
+                a.palette.icon(move,MUTED);a.pad(move,11,10);
+                a.add(row,move,42,44,0);
+            }
+            PillSwitch enabled=new PillSwitch();
+            enabled.setChecked(panel.included(p));
+            enabled.setContentDescription("长按切换包含"+p.title);
+            enabled.setOnCheckedChangeListener((button,on)->{
+                panel.configure(order,p);
+                a.palette.text(label,on?INK:MUTED);
+            });
+            a.add(row,enabled,48,48,0);
+            a.buttonBg(row,CLEAR,16);row.setOnClickListener(v->enabled.toggle());
+            a.add(box,row,FILL,54,0);
+        }
+    }
     private void cloud(){
         heading("在线内容");
         LinearLayout account=panel();
         item(account,R.drawable.mine,ACCENT,"音乐平台与账号",a.platform().title,a.platforms()::show);
         toggle(account,R.drawable.discover,ACCENT,"首页在线推荐","recommend",true,a::refreshHome);
+        heading("长按切换平台");
+        LinearLayout order=panel();
+        platformRows(order);
+        note(content,"按从上到下的顺序循环切换。关闭的平台仍可点按图标选择。");
         heading("发现页歌曲快捷功能 · 可多选");
         LinearLayout shortcuts=panel();
         choices(shortcuts,"quickActions",7,true,"下载","下一首","更多操作");

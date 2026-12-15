@@ -18,7 +18,7 @@ final class ProfileCard extends LinearLayout {
         signature=a.label("",13,MUTED,false);
         if(expanded){
             setOrientation(VERTICAL);setGravity(Gravity.CENTER_HORIZONTAL);
-            android.graphics.drawable.GradientDrawable backdrop=new android.graphics.drawable.GradientDrawable();
+            SmoothShape backdrop=new SmoothShape();
             backdrop.setOrientation(android.graphics.drawable.GradientDrawable.Orientation.TL_BR);
             backdrop.setCornerRadius(a.dp(26));
             a.palette.bind(backdrop,d->d.setColors(new int[]{a.palette.color(HERO),a.palette.color(PANEL),a.palette.color(SELECTED)}));

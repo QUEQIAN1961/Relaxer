@@ -42,6 +42,7 @@ final class CloudMusic {
     static List<Playlist> featured(MusicPlatform platform) throws IOException, JSONException {
         if(platform==MusicPlatform.BILIBILI){
             MusicAccount user=MusicAccount.current(platform);
+            if(user==null && MusicAccount.saved(platform))throw new IOException("Account not ready");
             return user==null?Collections.emptyList():Bilibili.folders(user);
         }
         if(platform==MusicPlatform.QQ)return QQMusic.featured();

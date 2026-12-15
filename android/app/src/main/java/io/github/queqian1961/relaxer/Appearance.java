@@ -100,8 +100,8 @@ final class Appearance {
             if(v instanceof SeekBar)((SeekBar)v).setThumbTintList(active);
         });
     }
-    GradientDrawable gradient(GradientDrawable.Orientation direction,Tone... tones){
-        GradientDrawable d=new GradientDrawable();
+    SmoothShape gradient(GradientDrawable.Orientation direction,Tone... tones){
+        SmoothShape d=new SmoothShape();
         d.setOrientation(direction);
         bind(d,v->{
             int[] stops=new int[tones.length];

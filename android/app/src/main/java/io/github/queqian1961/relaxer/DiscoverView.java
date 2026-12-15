@@ -67,7 +67,7 @@ final class DiscoverView extends LinearLayout {
     private CatalogItem detail;
     private List<CatalogItem> matches=Collections.emptyList();
     private final TextView caption, status, section;
-    private final ImageButton back, clear, menu, saveList, playList;
+    private final ImageButton back, clear, menu, saveList, playList,topPlatform,searchPlatform;
     private final EditText input;
     private final ListView list;
     private final SongAdapter adapter=new SongAdapter();
@@ -109,23 +109,24 @@ final class DiscoverView extends LinearLayout {
             if(state.containsKey("cloudTop"))anchors.put(key(),new int[]{state.getInt("cloudTop"),state.getInt("cloudOffset")});
         }
         header=a.row();
-        header.setPadding(a.dp(18),0,a.dp(8),0);
+        header.setPadding(a.dp(4),0,a.dp(8),0);
         menu=a.menuIcon();
         a.add(header,menu,48,48,0);
-        a.margin(menu,-12,0,4,0);
+        a.margin(menu,2,0,4,0);
         back=a.icon(R.drawable.back,"返回",v->back());
         a.add(header,back,48,48,0);
-        a.margin(back,-14,0,0,0);
         caption=a.label("发现",getResources().getConfiguration().screenWidthDp<360?22:25,INK,true);
         boolean wide=a.landscape();
         shortPage=getResources().getConfiguration().screenHeightDp<(wide?360:600);
         a.add(header,caption,0,FILL,1);
-        a.add(header,a.platforms().button(),48,48,0);
-        a.add(header,a.icon(R.drawable.search,"在线搜索",v->showSearch(true)),48,48,0);
+        topPlatform=a.platforms().button();a.add(header,topPlatform,48,48,0);
+        a.add(header,a.icon(R.drawable.search,"在线搜索",v->beginSearch()),48,48,0);
         a.add(this,header,FILL,a.topHeight(),0);
         search=a.row();
         search.setBackground(a.searchField());
-        a.add(search,a.icon(R.drawable.back,"收起在线搜索",v->back()),48,48,0);
+        a.add(search,a.icon(R.drawable.back,"收起在线搜索",v->back()),44,48,0);
+        searchPlatform=a.platforms().button();
+        a.pad(searchPlatform,10,11);a.add(search,searchPlatform,44,48,0);
 
         input=new EditText(a);a.styleInput(input);
         input.setBackground(null);
@@ -141,7 +142,9 @@ final class DiscoverView extends LinearLayout {
             return true;
         });
         a.add(search,input,0,FILL,1);
-        clear=a.icon(R.drawable.close,"清空在线搜索",v->{input.setText("");a.focusSearch(input);});
+        input.setFocusable(false);
+        input.setOnClickListener(v->a.searchPanel(search,searchPlatform,input.getText().toString()));
+        clear=a.icon(R.drawable.close,"清空在线搜索",v->a.searchPanel(search,searchPlatform,""));
         clear.setVisibility(input.length()==0?GONE:VISIBLE);
         input.addTextChangedListener(new android.text.TextWatcher(){
             public void beforeTextChanged(CharSequence s,int i,int n,int m){}
@@ -150,12 +153,11 @@ final class DiscoverView extends LinearLayout {
                 clear.setVisibility(text.length()==0?GONE:VISIBLE);
             }
         });
-        a.add(search,clear,40,48,0);
-        a.add(search,a.platforms().button(),48,48,0);
-        a.add(search,a.icon(R.drawable.search,"提交在线搜索",v->submit()),48,48,0);
+        a.pad(clear,6,12);a.add(search,clear,32,44,0);
+        a.add(search,a.icon(R.drawable.search,"提交在线搜索",v->submit()),46,48,0);
         a.add(this,search,FILL,48,0);
-        a.margin(search,8,(a.topHeight()-48)/2,8,(a.topHeight()-48)/2);
-        showSearch(false);
+        a.margin(search,15,(a.topHeight()-48)/2,15,(a.topHeight()-48)/2);
+        showSearch();
 
         filters=a.row();
         for(int i=0;i<CatalogItem.NAMES.length;i++){
@@ -436,7 +438,7 @@ final class DiscoverView extends LinearLayout {
     private void openItem(CatalogItem item){
         fromProfile=profile;returnQuery=query;
         profile=false;
-        searching=false;showSearch(false);query="";slide=26;
+        searching=false;showSearch();query="";slide=26;
         if(item.type==CatalogItem.LIST){
             collectionSource=a.platform();collection=item.id;collectionName=item.title;collectionCover=item.cover;
         }else detail=item;
@@ -549,7 +551,7 @@ final class DiscoverView extends LinearLayout {
             collectionSource=previousSource=null;
             // Only a search that is visible and already submitted follows the quick switch.
             if(!active){
-                searching=false;showSearch(false);input.setText("");query="";
+                searching=false;showSearch();input.setText("");query="";
             }
         }
         input.setHint(a.platform()==MusicPlatform.BILIBILI?"搜索视频、用户或 BV 号":"搜索"+a.platform().title);
@@ -579,14 +581,9 @@ final class DiscoverView extends LinearLayout {
         state.putLong("previousCollection",previousCollection);
         state.putString("previousName",previousName);
     }
-    private void showSearch(boolean focus){
-        if(focus)searching=true;
+    private void showSearch(){
         header.setVisibility(searching?GONE:VISIBLE);
         search.setVisibility(searching?VISIBLE:GONE);
-        if(focus){
-            input.setSelection(input.length());
-            a.revealSearch(input);a.focusSearch(input);
-        }
     }
     void display(boolean show, PlayerService service){
         active=show;
@@ -599,7 +596,7 @@ final class DiscoverView extends LinearLayout {
     }
     private void submit(){
         String text=input.getText().toString().trim();
-        if(text.isEmpty()){a.focusSearch(input);return;}
+        if(text.isEmpty()){a.searchPanel(search,searchPlatform,"");return;}
         if(query.isEmpty()){
             previousCollection=collection;previousName=collectionName;
             previousSource=source();previousCover=collectionCover;
@@ -620,20 +617,38 @@ final class DiscoverView extends LinearLayout {
         resetCollection();
         profile=true;groupIndex=0;anchors.remove("profile");
     }
-    void beginSearch(){showSearch(true);}
+    void beginSearch(){a.searchPanel(header,topPlatform,"");}
+    void restoreSearch(String text){
+        a.searchPanel(searching?search:header,searching?searchPlatform:topPlatform,text);
+    }
+    void suggest(Set<String> terms){
+        for(Track t:songs){
+            if(t.platform!=a.platform())continue;
+            if(!t.artist.isEmpty())terms.add(t.artist);
+            if(t.title.length()<18)terms.add(t.title);
+            if(terms.size()>=12)break;
+        }
+    }
+    void searchFor(String text){
+        searching=started=true;
+        input.setText(text);
+        showSearch();
+        submit();
+    }
     void resetCollection(){
         remember();++revision;
         if(feedRequest!=null)feedRequest.cancel(true);
-        searching=false;showSearch(false);input.setText("");
+        searching=false;showSearch();input.setText("");
         started=false;pageKey=null;query="";collection=previousCollection=0;
         previousSource=collectionSource=null;previousCover=previousName="";
         profile=fromProfile=searchFromProfile=false;returnQuery="";detail=null;searchType=0;
     }
     boolean back(){
         if(searching){
-            a.foldSearch(input);
+            ImageButton origin=previousCollection==0 && !searchFromProfile?a.searchReturnButton():null;
+            a.returnSearchLogo(searchPlatform,origin!=null?origin:topPlatform);
             searching=false;
-            showSearch(false);
+            showSearch();
             a.enter(caption,-14,0);
             a.dismissKeyboard();
             input.setText("");
@@ -643,6 +658,7 @@ final class DiscoverView extends LinearLayout {
                 profile=searchFromProfile && collection==0;
                 fromProfile=searchFromProfile && collection!=0;
                 searchFromProfile=false;
+                if(collection==0 && !profile && a.leaveCollection()){resetCollection();return true;}
                 slide=-28;reload(false);
             }
             return true;
@@ -650,7 +666,7 @@ final class DiscoverView extends LinearLayout {
         if(!returnQuery.isEmpty() || fromProfile){
             detail=null;collection=0;profile=fromProfile;fromProfile=false;
             query=returnQuery;returnQuery="";searching=!query.isEmpty();input.setText(query);
-            showSearch(false);slide=-26;reload(false);return true;
+            showSearch();slide=-26;reload(false);return true;
         }
         if(profile){
             resetCollection();
@@ -787,7 +803,9 @@ final class DiscoverView extends LinearLayout {
             try {
                 CatalogItem.Detail info=entity==null?null:entity.load(platform);
                 List<Track> result=info!=null?info.songs:id==DAILY?CloudMusic.daily(a,platform):
-                        personal?recommend(platform,affinity):CloudMusic.songs(platform,chart,id,text);
+                        personal?recommend(platform,affinity):
+                        landing && platform==MusicPlatform.BILIBILI && chart==0?Bilibili.homeVideos():
+                        CloudMusic.songs(platform,chart,id,text);
                 main.post(()->{
                     if(closed || generation!=revision)return;
                     if(info!=null)description.setText(info.description);
@@ -896,7 +914,7 @@ final class DiscoverView extends LinearLayout {
     }
     void openCollection(CloudMusic.Playlist p){
         fromProfile=false;searchFromProfile=false;previousCollection=0;profile=false;detail=null;returnQuery="";
-        searching=false;showSearch(false);input.setText("");
+        searching=false;showSearch();input.setText("");
         query="";collectionSource=p.platform;collection=p.id;collectionName=p.name;collectionCover=p.cover;slide=0;
         if(started)reload(false);
     }
@@ -935,7 +953,8 @@ final class DiscoverView extends LinearLayout {
                 pool.addAll(CloudMusic.songs(platform,0,pick.id,""));
             }
         }catch(Exception unavailable){if(Thread.currentThread().isInterrupted())throw unavailable;}
-        if(pool.isEmpty())pool.addAll(CloudMusic.songs(platform,platform==MusicPlatform.BILIBILI?0:1,0,""));
+        if(pool.isEmpty())pool.addAll(platform==MusicPlatform.BILIBILI?
+                Bilibili.homeVideos():CloudMusic.songs(platform,1,0,""));
         Collections.shuffle(pool);
         pool.sort(Comparator.comparingInt((Track t)->affinity.getOrDefault(t.artist,0)).reversed());
         return new ArrayList<>(pool.subList(0,Math.min(pool.size(),40)));
@@ -950,15 +969,17 @@ final class DiscoverView extends LinearLayout {
                     personal=CloudMusic.daily(a,platform);
                 }catch(Exception unavailable){ /* The daily entry reports failure independently. */ }
                 boolean daily=!personal.isEmpty();
-                List<Track> result=daily?personal:CloudMusic.songs(platform,0,0,"");
+                List<Track> result=daily?personal:platform==MusicPlatform.BILIBILI?
+                        Bilibili.homeVideos():CloudMusic.songs(platform,0,0,"");
+                if(result.isEmpty() && platform==MusicPlatform.BILIBILI)throw new java.io.IOException("Empty public chart");
                 main.post(()->{if(!closed && generation==homeRevision)home.onlineSongs(result,daily);});
-            }catch(Exception error){main.post(()->{if(!closed && generation==homeRevision)home.onlineSongs(Collections.emptyList(),false);});}
+            }catch(Exception error){main.post(()->{if(!closed && generation==homeRevision)home.failed(true,error);});}
         });
         if(needLists)homeLists=requests.submit(()->{
             try{
                 List<CloudMusic.Playlist> result=CloudMusic.featured(platform);
                 main.post(()->{if(!closed && generation==homeRevision)home.onlineLists(result);});
-            }catch(Exception error){main.post(()->{if(!closed && generation==homeRevision)home.onlineLists(Collections.emptyList());});}
+            }catch(Exception error){main.post(()->{if(!closed && generation==homeRevision)home.failed(false,error);});}
         });
     }
     void parts(Track song,boolean inline){
@@ -999,7 +1020,7 @@ final class DiscoverView extends LinearLayout {
         if(!mix.isEmpty())play(mix.get(0),mix,true);
     }
     void play(Track song,List<Track> current){
-        play(song,current,false);
+        if(!a.expandCurrent(song))play(song,current,false);
     }
     private void play(Track song,List<Track> current,boolean any){
         if(player==null || !player.ready() || loading==song.id)return;

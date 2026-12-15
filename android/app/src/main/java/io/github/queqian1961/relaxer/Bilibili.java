@@ -143,7 +143,8 @@ final class Bilibili {
     }
     static List<CloudMusic.Playlist> folders(MusicAccount account)throws IOException,JSONException{
         List<CloudMusic.Playlist> result=new ArrayList<>();
-        JSONArray rows=get("v3/fav/folder/created/list-all?up_mid="+account.uid).optJSONArray("list");
+        // Bind the folder owner and the request session to the same account snapshot.
+        JSONArray rows=data(request("v3/fav/folder/created/list-all?up_mid="+account.uid,account).json()).optJSONArray("list");
         for(int i=0;rows!=null && i<rows.length();i++){
             JSONObject item=rows.getJSONObject(i);
             if(item.optLong("id")<=0)continue;
@@ -177,6 +178,38 @@ final class Bilibili {
     static List<Track> uploads(long mid)throws IOException,JSONException{
         return videos(query("space/wbi/arc/search","mid",""+mid,"pn","1","ps","20","order","pubdate")
                 .getJSONObject("list").optJSONArray("vlist"));
+    }
+    static boolean transientHomeFailure(Exception error){
+        if(error instanceof MusicHttp.HttpError){
+            int status=((MusicHttp.HttpError)error).status;
+            return status==408 || status>=500 && status<=599;
+        }
+        if(error instanceof CloudMusic.StreamError)return false;
+        return error instanceof IOException || error instanceof JSONException;
+    }
+    static List<Track> homeVideos(Transport publicFeed)throws IOException,JSONException{
+        // The public charts need no account. Only the favorites rail needs a login.
+        try{
+            List<Track> items=videos(data(publicFeed.load("web-interface/popular?pn=1&ps=30").json()).optJSONArray("list"));
+            if(!items.isEmpty())return items;
+        }catch(IOException | JSONException unavailable){
+            if(!transientHomeFailure(unavailable) || Thread.currentThread().isInterrupted())throw unavailable;
+        }
+        return videos(data(publicFeed.load("web-interface/ranking/v2?rid=3&type=all").json()).optJSONArray("list"));
+    }
+    // Only public metadata is shared across sign-in transitions. Private lists never enter this snapshot.
+    private static List<Track> publicVideos=Collections.emptyList();
+    private static long refreshedAt;
+    static synchronized List<Track> recentVideos(){
+        return android.os.SystemClock.elapsedRealtime()-refreshedAt<3600000?publicVideos:Collections.emptyList();
+    }
+    static List<Track> homeVideos()throws IOException,JSONException{
+        List<Track> videos=homeVideos(path->request(path,null));
+        if(!videos.isEmpty())synchronized(Bilibili.class){
+            publicVideos=Collections.unmodifiableList(new ArrayList<>(videos));
+            refreshedAt=android.os.SystemClock.elapsedRealtime();
+        }
+        return videos;
     }
     static List<Track> songs(int feed,long folder,String text)throws IOException,JSONException{
         if(!text.isEmpty()){
