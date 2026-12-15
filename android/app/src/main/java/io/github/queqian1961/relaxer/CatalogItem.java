@@ -13,7 +13,7 @@ final class CatalogItem {
     final int type;
     boolean subscribed,vip;
     int count=-1;
-    private CatalogItem member(boolean value){vip=value;return this;}
+    CatalogItem member(boolean value){vip=value;return this;}
     final long id;
     final String mid,title,cover,subtitle;
     CatalogItem(int type,long id,String mid,String title,String cover,String subtitle){
@@ -30,6 +30,8 @@ final class CatalogItem {
     }
     static List<CatalogItem> search(MusicPlatform platform,int type,String query)throws IOException,JSONException{
         if(platform==MusicPlatform.BILIBILI)return Bilibili.users(query);
+        if(platform==MusicPlatform.KUGOU)return Kugou.search(type,query);
+        if(platform==MusicPlatform.QISHUI)return Qishui.search(type,query);
         if(platform==MusicPlatform.QQ)return qqSearch(type,query);
         String field=type==LIST?"playlists":type==ALBUM?"albums":"artists";
         String params="s="+Uri.encode(query)+"&type="+(type==LIST?1000:type==ALBUM?10:100)+"&limit=40&offset=0";
@@ -78,6 +80,8 @@ final class CatalogItem {
         Detail(List<Track> songs,String description){this.songs=songs;this.description=description;}
     }
     Detail load(MusicPlatform p)throws IOException,JSONException{
+        if(p==MusicPlatform.KUGOU)return Kugou.detail(this);
+        if(p==MusicPlatform.QISHUI)return Qishui.detail(this);
         if(p==MusicPlatform.BILIBILI)return new Detail(Bilibili.uploads(id),subtitle);
         boolean artist=type==ARTIST;
         if(p==MusicPlatform.QQ){
@@ -98,6 +102,8 @@ final class CatalogItem {
                 (identity.optInt("vip")>0 || identity.optInt("svip")>0);
     }
     static CatalogItem profile(MusicAccount account)throws IOException,JSONException{
+        if(account.platform==MusicPlatform.KUGOU)return Kugou.profile(account);
+        if(account.platform==MusicPlatform.QISHUI)return Qishui.profile(account);
         MusicPlatform p=account.platform;
         JSONObject info;
         if(p==MusicPlatform.BILIBILI){

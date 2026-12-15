@@ -116,12 +116,20 @@ final class QQMusic {
             JSONArray names=track.optJSONArray("singer");
             if(names!=null)for(int j=0;j<names.length();j++)artist.add(names.getJSONObject(j).optString("name"));
             JSONObject pay=track.optJSONObject("pay");
-            songs.add(new Track(QQ,id,track.optString("name",track.optString("songname","未知歌曲")),
+            Track song=new Track(QQ,id,track.optString("name",track.optString("songname","未知歌曲")),
                     artist.length()==0?"未知歌手":artist.toString(),album==null?track.optString("albumname"):album.optString("name"),
                     track.optLong("interval")*1000,cover,mid,media.matches("[a-zA-Z0-9]{1,48}")?media:mid+mid,track.optInt("type"))
-                    .membership(pay!=null && (pay.optInt("pay_play")!=0 || pay.optInt("payplay")!=0)));
+                    .membership(pay!=null && (pay.optInt("pay_play")!=0 || pay.optInt("payplay")!=0));
+            song.previewStartMs=tryStart(file==null?track:file,song);
+            songs.add(song);
         }
         return songs;
+    }
+    // QQ's file.try_begin is already in milliseconds. Keep it separate from the media ID.
+    private static long tryStart(JSONObject info,Track song){
+        long start=info.optLong("try_begin");
+        return start>0 && start<=Integer.MAX_VALUE && (song.duration<=0 || start<song.duration)
+                ?start:song.previewStartMs;
     }
     static long dailyId(Object node,int depth){
         if(depth>16)return 0;
@@ -145,31 +153,46 @@ final class QQMusic {
         if(id<=0)throw new IOException();
         return songs(0,id,"");
     }
-    static Map<Long,String> streams(List<Track> songs,int quality)throws IOException,JSONException {
+    static Map<Long,Quality.Source> streams(List<Track> songs,int quality)throws IOException,JSONException {
+        return requestSources(songs,quality,false);
+    }
+    static Map<Long,Quality.Source> requestSources(List<Track> songs,int quality,boolean trial)throws IOException,JSONException{
         MusicAccount account=MusicAccount.current(QQ);
         JSONArray mids=new JSONArray(),types=new JSONArray(),files=new JSONArray();
-        Map<String,Long> ids=new HashMap<>();
+        Map<String,Track> byMid=new HashMap<>();
         for(Track song:songs){
-            mids.put(song.mid);types.put(song.songType);String prefix=new String[]{"M500","M800","F000","RS01"}[quality];
-            files.put(prefix+song.mediaMid+(quality>=2?".flac":".mp3"));
-            ids.put(song.mid,song.cloudId);
+            mids.put(song.mid);types.put(song.songType);String prefix=trial?"RS02":new String[]{"M500","M800","F000","RS01"}[quality];
+            files.put(prefix+(song.mediaMid.isEmpty()?song.mid+song.mid:song.mediaMid)+(quality>=2?".flac":".mp3"));
+            byMid.put(song.mid,song);
         }
         JSONObject reply=data("music.vkey.GetVkey","UrlGetVkey",new JSONObject().put("guid",String.valueOf(new Random().nextInt()&0xffffffffL))
                 .put("uin",account==null?"0":account.uid).put("songmid",mids).put("songtype",types).put("filename",files)
                 .put("ctx",0).put("loginflag",1).put("platform","20").put("xcdn",1),account);
+        return parseSources(reply,byMid,quality,trial);
+    }
+    static Map<Long,Quality.Source> parseSources(JSONObject reply,Map<String,Track> byMid,int quality,boolean trial)throws JSONException{
         JSONArray servers=reply.optJSONArray("sip"),entries=reply.getJSONArray("midurlinfo");
-        Map<Long,String> found=new HashMap<>();
+        Map<Long,Quality.Source> found=new HashMap<>();
         for(int i=0;i<entries.length();i++){
             JSONObject item=entries.getJSONObject(i);
-            String path=item.optString("purl");
-            Long id=ids.get(item.optString("songmid"));
-            if(id==null || path.isEmpty() || item.optInt("result")!=0 || item.optBoolean("is_try") ||
-                    item.optBoolean("is_preview") || item.optInt("is_try")!=0 || item.optInt("is_preview")!=0)continue;
+            String path=item.isNull("purl")?"":item.optString("purl");
+            Track song=byMid.get(item.optString("songmid"));
+            if(song==null || path.isEmpty() || item.optInt("result")!=0)continue;
             String url=QQ.media(path,true);
-            if(servers!=null && path.matches("^(M500|M800|F000|RS01)[a-zA-Z0-9].*")){
-                for(int j=0;j<servers.length() && url.isEmpty();j++)url=QQ.media(servers.optString(j)+path,true);
+            if(servers!=null && path.matches("^/?[a-zA-Z0-9][a-zA-Z0-9_./?=&%+~-]*")){
+                java.net.URI relative;
+                try{relative=java.net.URI.create(path);}catch(IllegalArgumentException invalid){continue;}
+                for(int j=0;j<servers.length() && url.isEmpty();j++){
+                    String base=QQ.media(servers.optString(j),true);
+                    if(!base.isEmpty())url=QQ.media(java.net.URI.create(base).resolve(relative).toString(),true);
+                }
             }
-            if(!url.isEmpty())found.put(id,url);
+            if(url.isEmpty())continue;
+            String mediaPath=java.net.URI.create(url).getPath().toLowerCase(Locale.ROOT);
+            boolean preview=trial || item.optBoolean("is_try") || item.optBoolean("is_preview") ||
+                    item.optInt("is_try")!=0 || item.optInt("is_preview")!=0 ||
+                    mediaPath.contains("/rs02") || mediaPath.contains("/trial/");
+            CloudMusic.offer(found,song.cloudId,new Quality.Source(url,quality,preview,!preview,tryStart(item,song),0));
         }
         return found;
     }

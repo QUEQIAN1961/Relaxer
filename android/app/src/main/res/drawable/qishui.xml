@@ -1,0 +1,21 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="32dp" android:height="32dp" android:viewportWidth="33" android:viewportHeight="33">
+    <!-- Android vector equivalent of resources/music-platforms/qishui.svg. -->
+    <path android:fillColor="#000000" android:pathData="M7,0 H26 A7,7 0,0 1,33 7 V26 A7,7 0,0 1,26 33 H7 A7,7 0,0 1,0 26 V7 A7,7 0,0 1,7 0 Z"/>
+    <path android:pathData="M24.9979 19.2473H21.3522C21.3207 18.99 21.2723 18.7326 21.205 18.4732L19.3822 11.5681H23.8373L22.6326 7H13.3965L15.2382 13.9819C14.7568 13.9881 14.269 14.0504 13.7812 14.1749C11.6262 14.7291 10.0451 16.3562 9.46907 18.3238H13.1904L6 20.1709H9.23149C9.24621 20.613 9.30928 21.0592 9.42702 21.5055C10.2743 24.7162 13.5983 26.6422 16.8529 25.8038C19.2077 25.1977 20.8792 23.309 21.3018 21.0945H17.8117L25 19.2473H24.9979Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="21.8358" android:startY="6.65962" android:endX="11.4623" android:endY="28.5836">
+                <item android:offset="0" android:color="#C5F400"/>
+                <item android:offset="0.14" android:color="#84F000"/>
+                <item android:offset="0.32" android:color="#3DEB00"/>
+                <item android:offset="0.44" android:color="#10E900"/>
+                <item android:offset="0.5" android:color="#00E800"/>
+                <item android:offset="0.58" android:color="#05EB20"/>
+                <item android:offset="0.87" android:color="#1BF79D"/>
+                <item android:offset="1" android:color="#24FDCF"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

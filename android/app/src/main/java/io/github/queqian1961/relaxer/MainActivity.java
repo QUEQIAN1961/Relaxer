@@ -252,6 +252,32 @@ public final class MainActivity extends Activity {
                 finder.show(header,both?homePlatform:null,state.getBoolean("localDraft"),both,draft);
             }
         }
+        if(state==null)receiveShare(getIntent());
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        receiveShare(intent);
+    }
+    private void receiveShare(Intent intent){
+        if(intent==null || !Intent.ACTION_SEND.equals(intent.getAction()) || !"text/plain".equals(intent.getType()))return;
+        CharSequence raw=intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        MusicShare share=raw!=null && raw.length()<=8192?MusicShare.parse(raw.toString()):null;
+        if(share==null){notice("未识别到酷狗或汽水的公开歌曲、歌单链接");return;}
+        acceptShare(share);
+    }
+    void acceptShare(MusicShare share){
+        String source=share.provider.title;
+        boolean switchPlatform=platform()!=share.provider;
+        String kind=share.shortLink?"分享内容":share.playlist?"歌单":"歌曲";
+        confirm("来自"+source+"的"+kind,(switchPlatform?"切换到"+source+"，":"")+"查看公开"+kind+"。当前播放和队列会保留。",
+                switchPlatform?"切换并查看":"查看",()->{
+                    finder.dismiss();menu.dismiss();
+                    if(settingsActive())closeSettings();
+                    if(expanded)expand(false);
+                    discover.resetCollection();
+                    if(switchPlatform)platforms.select(share.provider);
+                    runSearch(share.link,false);
+                });
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         finder.save(state);
@@ -623,8 +649,7 @@ public final class MainActivity extends Activity {
         if((preferences.getInt(key+"Areas",31)&area)==0)mode=0;
         Drawable icon=null;
         if(mode!=0 && provider!=null){
-            int id=mode==1?R.drawable.cloud:provider==MusicPlatform.BILIBILI?R.drawable.bilibili:
-                    provider==MusicPlatform.QQ?R.drawable.qq:R.drawable.netease;
+            int id=mode==1?R.drawable.cloud:platforms.icon(provider);
             icon=getDrawable(id).mutate();
             if(mode==1)palette.tint(icon,ACCENT);
         }
@@ -668,6 +693,8 @@ public final class MainActivity extends Activity {
             line.setSpan(new android.text.style.ImageSpan(new VipBadge(),android.text.style.ImageSpan.ALIGN_BOTTOM),
                     start,start+3,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
+        boolean current=service!=null && service.current()!=null && service.current().id==song.id;
+        if(current?service.preview():song.preview)line.append("试听 · ");
         label.setText(line.append(text));
     }
     PlayerService player(){return service;}
@@ -956,6 +983,7 @@ public final class MainActivity extends Activity {
     SmoothShape rounded(Tone color, int radius) {
         SmoothShape g = new SmoothShape();
         if(color==WHITE || color==CLEAR)g.setColor(palette.color(color));
+        else if(color==PRIMARY)palette.primaryFill(g);
         else palette.bind(g,d->d.setColor(palette.color(color)));
         g.setCornerRadius(dp(radius));
         return g;
@@ -1731,7 +1759,7 @@ public final class MainActivity extends Activity {
         buttonBg(button,CLEAR,12);
         Tone color=icon==R.drawable.trash?DANGER:INK;
         ImageView mark=glyph(icon,color);
-        if(icon==R.drawable.netease || icon==R.drawable.qq || icon==R.drawable.bilibili)palette.icon(mark,null);
+        if(icon==R.drawable.netease || icon==R.drawable.qq || icon==R.drawable.bilibili || icon==R.drawable.kugou || icon==R.drawable.qishui)palette.icon(mark,null);
         add(button,mark,22,22,0);
         TextView t=label(text,16,color,false);
         pad(t,16,0);
@@ -1836,7 +1864,8 @@ public final class MainActivity extends Activity {
         Track source=service.origin(t);
         String provider=t.midi?"MIDI · FluidSynth":source==null || source.platform==null?"本地音乐":source.platform.title;
         boolean offline=t.cloudId!=0 && service.match(t)!=null;
-        TextView info=label(provider+(t.album.isEmpty()?"":" · "+t.album)+(offline?" · 本地优先":""),13,MUTED,false);
+        boolean preview=!offline && (service.current()!=null && service.current().id==t.id?service.preview():t.preview);
+        TextView info=label(provider+(preview?" · 试听":"")+(t.album.isEmpty()?"":" · "+t.album)+(offline?" · 本地优先":""),13,MUTED,false);
         pad(info,23,0);add(actions,info,FILL,40,0);
         if(!offline && t.cloudId>0 && PlaybackCache.enabled(this)){
             art.execute(()->{
@@ -1849,7 +1878,7 @@ public final class MainActivity extends Activity {
         option(actions,R.drawable.playlists,"添加到歌单",()->playlists.addSong(t));
         if(t.hasPicture())option(actions,R.drawable.play,"播放视频",()->showVideo(t));
         if(t.isBili())option(actions,R.drawable.menu,"查看分P",()->requestParts(t,true));
-        if(t.cloudId>0)option(actions,R.drawable.download,offline?"已匹配本地音乐 · 重新下载":"下载到本地音乐",
+        if(t.cloudId>0)option(actions,R.drawable.download,offline?"已匹配本地音乐 · 重新下载":preview?"检查完整版下载权限":"下载到本地音乐",
                 ()->service.download(t));
         if(!t.midi && !t.isBili())option(actions,R.drawable.lyrics,"歌词显示与延时",()->lyricSettings(t));
         if(t.cloudId==0 && !t.midi)option(actions,R.drawable.wave,"转换音频格式",()->convert(t));
@@ -1874,7 +1903,7 @@ public final class MainActivity extends Activity {
         presentSheet();
     }
     int lyricMode(){return preferences.getInt("lyricMode",0);}
-    int lyricDelay(){return preferences.getInt("delay."+currentId,0);}
+    int lyricDelay(){return preferences.getInt("delay."+currentId,0)-(service==null?0:service.lyricOffset());}
     private void lyricSettings(Track t){
         LinearLayout panel=sheetContent("歌词 · "+t.title);
         String[] modes={"全部","原文","中文译文"};
@@ -2297,11 +2326,12 @@ public final class MainActivity extends Activity {
         }
         if(t.id!=currentId && t.id!=videoOverride)videoOverride=0;
         title.setText(t.title);
-        artist.setText(credit(t));
+        String artistLine=(service.preview()?"试听 · ":"")+credit(t);
+        artist.setText(artistLine);
         intro.setText(t.title);
         String stageLabel=t.hasPicture()?(t.isBili() && !t.album.isEmpty()?"查看分P":"视频画面"):"显示歌词";
         cover.setContentDescription(stageLabel);picture.setContentDescription(stageLabel);
-        sub.setText(credit(t));
+        sub.setText(artistLine);
         detailMenu.setImageResource(R.drawable.more);
         detailMenu.setContentDescription("歌曲操作");
         lyricLink.setText(t.isBili()?"查看视频分P":t.cloudId>0 ? "在"+t.platform.title+"查看歌词" : "关联LRC或文本歌词");

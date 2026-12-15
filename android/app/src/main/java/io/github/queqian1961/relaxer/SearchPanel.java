@@ -44,7 +44,7 @@ final class SearchPanel extends FrameLayout {
         a.palette.icon(library,ACCENT);a.pad(library,10,11);a.add(bar,library,44,48,0);
         input=new EditText(a);a.styleInput(input);a.palette.input(input);
         input.setBackground(null);input.setSingleLine();input.setTextSize(15);a.pad(input,2,0);
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(80)});
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(320)});
         input.setImeOptions(EditorInfo.IME_ACTION_SEARCH|EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         input.setOnEditorActionListener((v,id,event)->{
             if(event==null || event.getAction()==KeyEvent.ACTION_DOWN)submit();
@@ -165,7 +165,7 @@ final class SearchPanel extends FrameLayout {
         if(!open())return;
         logo.setVisibility(local?GONE:VISIBLE);
         library.setVisibility(local?VISIBLE:GONE);
-        input.setHint(local?"歌曲、歌手或专辑":a.platform()==MusicPlatform.BILIBILI?"视频、用户或 BV 号":"搜索"+a.platform().title);
+        input.setHint(local?"歌曲、歌手或专辑":a.platform()==MusicPlatform.BILIBILI?"视频、用户或 BV 号":a.platform().additional()?"歌名或分享链接":"搜索"+a.platform().title);
         key="recentSearch."+(local?"local":a.platform().name());
         history.clear();
         try{
@@ -179,13 +179,20 @@ final class SearchPanel extends FrameLayout {
         if(closing || !open())return;
         String text=input.getText().toString().trim();
         if(text.isEmpty()){a.focusSearch(input);return;}
-        history.removeIf(item->item.equalsIgnoreCase(text));
-        history.add(0,text);
-        if(history.size()>12)history.remove(history.size()-1);
-        save();
+        MusicShare shared=local?null:MusicShare.parse(text);
+        if(shared!=null && shared.provider!=a.platform()){
+            dismiss();a.acceptShare(shared);return;
+        }
+        if(shared!=null || local || !text.contains("://")){
+            String term=shared==null?text:shared.link;
+            history.removeIf(item->item.equalsIgnoreCase(term));
+            history.add(0,term);
+            if(history.size()>12)history.remove(history.size()-1);
+            save();
+        }
         if(motion!=null)motion.cancel();
         hide();
-        a.runSearch(text,local);
+        a.runSearch(shared==null?text:shared.link,local);
     }
     private TextView action(LinearLayout row,String label,Runnable onTap){
         TextView t=a.label(label,13,ACCENT,true);a.pad(t,8,0);
@@ -200,6 +207,10 @@ final class SearchPanel extends FrameLayout {
     }
     private void populate(){
         body.removeAllViews();scroll.scrollTo(0,0);
+        if(!local && a.platform().additional()){
+            String hint=a.platform()==MusicPlatform.QISHUI?"汽水公开曲库 · 可粘贴歌曲链接或编号":"酷狗公开曲库 · 支持歌曲分享链接";
+            a.add(body,a.label(hint,13,MUTED,false),-1,32,0);
+        }
         LinearLayout recent=section("搜索历史");
         if(!history.isEmpty()){
             ImageButton trash=a.icon(R.drawable.trash,"清空搜索历史",v->{

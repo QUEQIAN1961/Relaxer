@@ -265,7 +265,11 @@ final class LyricView extends FrameLayout {
     private void commit(){
         if(!browsing || lyrics==null || focus<0 || focus>=lyrics.times.size() || a.player()==null || a.player().lyrics()!=lyrics)return;
         list.smoothScrollBy(0,0);
-        int ms=(int)Math.max(0,Math.min(Integer.MAX_VALUE,lyrics.times.get(focus)+a.lyricDelay()));
+        long target=lyrics.times.get(focus)+a.lyricDelay();
+        if(a.player().preview() && (target<0 || target>=a.player().duration())){
+            a.notice("这句歌词在试听范围外");return;
+        }
+        int ms=(int)Math.max(0,Math.min(Integer.MAX_VALUE,target));
         a.player().seek(ms);
         if(!a.player().active())a.player().toggle();
         playing=focus;follow(true);

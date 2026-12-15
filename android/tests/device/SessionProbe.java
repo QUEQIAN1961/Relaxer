@@ -154,8 +154,33 @@ public final class SessionProbe extends Instrumentation {
             if(i==4)item.put("url",JSONObject.NULL);
             sources.put(item);
         }
-        java.util.Map<Long,String> accepted=CloudMusic.neteaseUrls(new JSONObject().put("code",200).put("data",sources));
-        check(accepted.size()==1 && "https://m7.music.126.net/test.mp3".equals(accepted.get(100L)));
+        java.util.Map<Long,Quality.Source> accepted=CloudMusic.neteaseUrls(new JSONObject().put("code",200).put("data",sources),2);
+        check(accepted.size()==2 && "https://m7.music.126.net/test.mp3".equals(accepted.get(100L).url));
+        check(!accepted.get(100L).preview && accepted.get(101L).preview && !accepted.get(101L).downloadable);
+        CloudMusic.offer(accepted,101L,new Quality.Source("full",0));
+        CloudMusic.offer(accepted,101L,new Quality.Source("clip",3,true,true));
+        check("full".equals(accepted.get(101L).url));
+        Quality.Source window=new Quality.Source("sample",0,true,true,61200,60000);
+        check(!window.downloadable && window.mediaStart(60000)==0 && window.mediaLength(60000)==60000);
+        check(window.mediaStart(121200)==61200 && window.mediaLength(121200)==60000);
+        check(window.mediaStart(240000)==61200 && window.mediaLength(240000)==60000);
+        Track qq=QQMusic.parseSongs(new org.json.JSONArray(
+                "[{id:1,mid:'x',interval:180,file:{media_mid:'media123',try_begin:61200}}]")).get(0);
+        check(!qq.preview && qq.previewStartMs==61200 && qq.mediaMid.equals("media123"));
+        java.util.Map<String,Track> songs=java.util.Collections.singletonMap(qq.mid,qq);
+        JSONObject reply=new JSONObject("{sip:['https://aqqmusic.tc.qq.com/'],midurlinfo:[{songmid:'x',result:0}]}");
+        JSONObject sourceEntry=reply.getJSONArray("midurlinfo").getJSONObject(0);
+        for(String path:new String[]{"RS02a.mp3","/audio/rs02a.mp3","https://aqqmusic.tc.qq.com/audio/RS02a.mp3"}){
+            sourceEntry.put("purl",path);
+            Quality.Source trial=QQMusic.parseSources(reply,songs,0,false).get(1L);
+            check(trial.preview && !trial.downloadable && trial.previewStartMs==61200 && trial.mediaStart(30000)==0);
+        }
+        sourceEntry.put("purl","M500a.mp3?x=/RS02a.mp3");
+        Quality.Source full=QQMusic.parseSources(reply,songs,0,false).get(1L);
+        check(!full.preview && full.downloadable && full.previewStartMs==0);
+        check(QQMusic.parseSources(reply,songs,0,true).get(1L).previewStartMs==61200);
+        sourceEntry.put("purl","RS02broken%.mp3");
+        check(QQMusic.parseSources(reply,songs,0,false).isEmpty());
         try{
             new NeteaseApi(getTargetContext()).playback("[1]",new MusicAccount(QQ,"fixture","1","",2));
             throw new AssertionError();
@@ -370,23 +395,33 @@ public final class SessionProbe extends Instrumentation {
                         long id=db.writePlaylist(Playlist.NONE,"Mix",java.util.Collections.singletonList(1L),false);
                         Track net=new Track(33,"N","Artist","",1000,"");
                         Track qq=new Track(QQ,33,"Q","Artist","",1111,"","m","media",1);
-                        db.appendSongs(id,null,java.util.Arrays.asList(net,qq,net));
-                        check(db.playlists().get(0).ids.equals(java.util.Arrays.asList(1L,net.id,qq.id)));
+                        qq.previewStartMs=61200;
+                        Track kg=new Track(KUGOU,33,"K","Singer","",210000,"","hash","123|h|||slug|0",0);
+                        Track soda=new Track(QISHUI,33,"S","Singer","",123000,"","7714189045069498420","",0);
+                        db.appendSongs(id,null,java.util.Arrays.asList(net,qq,net,kg,soda));
+                        check(db.playlists().get(0).ids.equals(java.util.Arrays.asList(1L,net.id,qq.id,kg.id,soda.id)));
+                        db.onlineActivity(new Track(KUGOU,33,"K","Singer","",210000,"","hash","||sq|||345",0),true,0);
+                        db.onlineActivity(kg,true,0);
                     }
                     break;
                 case "mixedRead":
                     try(MusicLibrary db=new MusicLibrary(getTargetContext())){
                         Playlist mix=db.playlists().get(0);
-                        check(db.all().size()==1 && mix.ids.size()==3);
+                        check(db.all().size()==1 && mix.ids.size()==5);
                         check(db.savedCloud().get(QQ.trackId(33)).mediaMid.equals("media"));
+                        check(db.savedCloud().get(QQ.trackId(33)).previewStartMs==61200);
+                        check(db.savedCloud().get(KUGOU.trackId(33)).mediaMid.equals("123|h|sq||slug|345"));
+                        check(db.savedCloud().get(QISHUI.trackId(33)).mid.equals("7714189045069498420"));
                         db.writePlaylist(mix.id,null,mix.ids,true);
                         check(db.playlists().get(0).ids.equals(mix.ids));
                         db.removeMember(mix.id,NETEASE.trackId(33));
-                        check(db.savedCloud().size()==1 && db.all().size()==1);
+                        check(db.savedCloud().size()==3 && db.all().size()==1);
                         db.deletePlaylist(mix.id);
                         check(db.savedCloud().isEmpty() && db.all().size()==1);
                     }
                     break;
+                case "kugouFixtures":Kugou.fixtures();break;
+                case "qishuiFixtures":Qishui.fixtures();break;
                 case "biliFixtures":
                     biliFixtures();
                     break;
@@ -491,6 +526,10 @@ public final class SessionProbe extends Instrumentation {
                     for(MusicPlatform p:values()){
                         MusicAccount account=MusicAccount.current(p);
                         check(account!=null && account.platform==p && account.token.equals("fixture-"+p.name()));
+                        if(p.additional()){
+                            try{account.cookies();throw new AssertionError();}catch(IllegalStateException separate){}
+                            continue;
+                        }
                         check(account.cookies().contains(p==BILIBILI?"SESSDATA=":p==QQ?"qm_keyst=":"MUSIC_U="));
                         check(!account.cookies().contains(p.other().name()));
                     }
@@ -501,7 +540,7 @@ public final class SessionProbe extends Instrumentation {
                     check(!MusicAccount.saved(NETEASE) && MusicAccount.current(QQ)!=null);
                     store.edit().putString("NETEASE",store.getString("QQ",null)).commit();
                     check(MusicAccount.current(NETEASE)==null);
-                    MusicAccount.forget(NETEASE);MusicAccount.forget(QQ);MusicAccount.forget(BILIBILI);
+                    for(MusicPlatform provider:values())MusicAccount.forget(provider);
                     break;
                 case "clear":
                     for(MusicPlatform p:values())check(!MusicAccount.saved(p) && MusicAccount.current(p)==null);

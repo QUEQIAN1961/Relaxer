@@ -45,6 +45,8 @@ final class CloudMusic {
             if(user==null && MusicAccount.saved(platform))throw new IOException("Account not ready");
             return user==null?Collections.emptyList():Bilibili.folders(user);
         }
+        if(platform==MusicPlatform.KUGOU)return Kugou.featured();
+        if(platform==MusicPlatform.QISHUI)return Qishui.featured();
         if(platform==MusicPlatform.QQ)return QQMusic.featured();
         if(MusicAccount.current(platform)!=null)try{
             JSONArray rows=json("discovery/recommend/resource","").getJSONArray("recommend");
@@ -66,6 +68,8 @@ final class CloudMusic {
 
     static List<Playlist> mine(MusicAccount account)throws IOException,JSONException {
         if(account.platform==MusicPlatform.BILIBILI)return Bilibili.folders(account);
+        if(account.platform==MusicPlatform.KUGOU)return Kugou.mine(account);
+        if(account.platform==MusicPlatform.QISHUI)return Qishui.mine(account);
         if(account.platform==MusicPlatform.QQ)return QQMusic.mine(account);
         List<Playlist> lists=new ArrayList<>();
         Set<Long> seen=new HashSet<>();
@@ -88,6 +92,7 @@ final class CloudMusic {
         return lists;
     }
     static int playlistSize(Playlist p)throws IOException,JSONException{
+        if(p.platform.additional())return p.count;
         if(p.platform==MusicPlatform.BILIBILI)return Bilibili.size(p.id);
         if(p.platform==MusicPlatform.QQ)return QQMusic.data("music.srfDissInfo.DissInfo","CgiGetDiss",
                 new JSONObject().put("disstid",p.id).put("dirid",0).put("song_begin",0).put("song_num",1),
@@ -95,6 +100,8 @@ final class CloudMusic {
         return json("v6/playlist/detail?id="+p.id+"&n=1&s=0",null).getJSONObject("playlist").optInt("trackCount",-1);
     }
     static List<Track> daily(android.content.Context context,MusicPlatform platform)throws IOException,JSONException{
+        if(platform==MusicPlatform.KUGOU)return Kugou.daily();
+        if(platform==MusicPlatform.QISHUI)return Qishui.daily();
         MusicAccount account=MusicAccount.current(platform);
         if(account==null || platform==MusicPlatform.BILIBILI)throw new IOException();
         if(platform==MusicPlatform.QQ)return QQMusic.daily(account);
@@ -105,6 +112,8 @@ final class CloudMusic {
     static List<Track> songs(MusicPlatform platform,int feed,long collection,String query) throws IOException, JSONException {
         if(platform==MusicPlatform.BILIBILI)return Bilibili.songs(feed,collection,query);
         if(collection==-1)throw new IOException();
+        if(platform==MusicPlatform.KUGOU)return Kugou.songs(feed,collection,query);
+        if(platform==MusicPlatform.QISHUI)return Qishui.songs(feed,collection,query);
         if(platform==MusicPlatform.QQ)return QQMusic.songs(feed,collection,query);
         long playlist=collection!=0?collection:feed==1?HOT:feed==2?RISING:0;
         if (query.isEmpty()) return fetch(playlist, query, null);
@@ -208,32 +217,51 @@ final class CloudMusic {
         } catch(IOException | JSONException ignored) { /* Keep the search results without covers. */ }
     }
 
+    // A full stream at a lower bitrate takes precedence over any preview.
+    static void offer(Map<Long,Quality.Source> found,long id,Quality.Source next){
+        Quality.Source old=found.get(id);
+        if(old==null || old.preview && !next.preview || old.preview==next.preview && next.level>old.level)
+            found.put(id,next);
+    }
+    static Quality.Source additional(Track t,int ceiling,boolean download)throws IOException,JSONException{
+        Quality.Source source=t.platform==MusicPlatform.KUGOU?Kugou.resolve(t,ceiling,download):
+                Qishui.resolve(t,ceiling,download);
+        if(source!=null && (source.level<0 || source.level>ceiling || !validSource(t,source.url)))
+            throw new StreamError(t.platform.title+"未提供可用音频");
+        return source;
+    }
     // Authorize just the visible collection, not arbitrary tracks or downloaded audio.
     static Map<Long,Quality.Source> streams(android.content.Context context,List<Track> tracks,int ceiling) throws IOException, JSONException {
         if(tracks.isEmpty())return Collections.emptyMap();
         MusicPlatform platform=tracks.get(0).platform;
         for(Track t:tracks)if(t.platform!=platform || t.cloudId<=0)throw new IOException("Mixed providers");
-        if(platform==MusicPlatform.BILIBILI){
+        if(platform==MusicPlatform.BILIBILI || platform.additional()){
             Track t=tracks.get(0);
-            Quality.Source url=Bilibili.resolve(context,t,false,ceiling);
+            Quality.Source url=platform.additional()?additional(t,ceiling,false):Bilibili.resolve(context,t,false,ceiling);
             return url==null?Collections.emptyMap():Collections.singletonMap(t.cloudId,url);
         }
         Map<Long,Quality.Source> result=new HashMap<>();
         for(int quality=ceiling;quality>=0;quality--){
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
             List<Track> missing=new ArrayList<>();
-            for(Track t:tracks)if(!result.containsKey(t.cloudId))missing.add(t);
+            for(Track t:tracks)if(!result.containsKey(t.cloudId) || result.get(t.cloudId).preview)missing.add(t);
             if(missing.isEmpty())break;
             try{
-                Map<Long,String> found=platform==MusicPlatform.QQ?QQMusic.streams(missing,quality):
-                        neteaseStreams(context,missing,Quality.LEVEL[quality]);
-                for(Map.Entry<Long,String> e:found.entrySet())
-                    result.put(e.getKey(),new Quality.Source(e.getValue(),quality));
+                Map<Long,Quality.Source> found=platform==MusicPlatform.QQ?QQMusic.streams(missing,quality):
+                        neteaseStreams(context,missing,quality);
+                for(Map.Entry<Long,Quality.Source> e:found.entrySet())offer(result,e.getKey(),e.getValue());
             }catch(IOException | JSONException e){if(quality==0 && result.isEmpty())throw e;}
+        }
+        if(platform==MusicPlatform.QQ){
+            List<Track> pending=new ArrayList<>();
+            for(Track t:tracks)if(!result.containsKey(t.cloudId))pending.add(t);
+            if(!pending.isEmpty())try{result.putAll(QQMusic.requestSources(pending,0,true));}
+            catch(IOException | JSONException failure){if(result.isEmpty())throw failure;}
         }
         return result;
     }
-    private static Map<Long,String> neteaseStreams(android.content.Context context,List<Track> tracks,String level)throws IOException,JSONException{
+    private static Map<Long,Quality.Source> neteaseStreams(android.content.Context context,List<Track> tracks,int quality)throws IOException,JSONException{
+        String level=Quality.LEVEL[quality];
         MusicPlatform platform=MusicPlatform.NETEASE;
         MusicAccount account=MusicAccount.current(platform);
         StringJoiner ids=new StringJoiner(",","[","]");
@@ -242,17 +270,22 @@ final class CloudMusic {
         JSONObject response=account!=null?new NeteaseApi(context).playback(ids.toString(),account,level):
                 MusicHttp.fetch(API+"song/enhance/player/url/v1","ids="+Uri.encode(ids.toString())+
                         "&level="+level+"&encodeType=aac",null,MusicHttp.MAX_JSON).json();
-        return neteaseUrls(response);
+        return neteaseUrls(response,quality);
     }
-    static Map<Long,String> neteaseUrls(JSONObject response) throws IOException,JSONException {
+    static Map<Long,Quality.Source> neteaseUrls(JSONObject response,int quality) throws IOException,JSONException {
         if(response.optInt("code")!=200)throw new IOException();
         JSONArray data=response.getJSONArray("data");
-        Map<Long,String> found=new HashMap<>();
+        Map<Long,Quality.Source> found=new HashMap<>();
         for(int i=0;i<data.length();i++){
             JSONObject entry=data.getJSONObject(i);
-            if(entry.optInt("code")!=200 || !entry.isNull("freeTrialInfo")) continue;
+            if(entry.optInt("code")!=200)continue;
             String url=MusicPlatform.NETEASE.media(entry.optString("url"),true);
-            if(!url.isEmpty()) found.put(entry.optLong("id"),url);
+            JSONObject clip=entry.optJSONObject("freeTrialInfo");
+            boolean preview=!entry.isNull("freeTrialInfo");
+            long start=clip==null?0:Math.max(0,clip.optLong("start"))*1000L;
+            long stop=clip==null?0:clip.optLong("end")*1000L;
+            if(!url.isEmpty())offer(found,entry.optLong("id"),
+                    new Quality.Source(url,quality,preview,false,start,stop-start));
         }
         return found;
     }
@@ -270,6 +303,8 @@ final class CloudMusic {
     static Map<String,String> headers(Track song){
         if(song.isBili())return Bilibili.headers();
         Map<String,String> out=audioHeaders();
+        if(song.platform==MusicPlatform.KUGOU)out.put("Referer","https://www.kugou.com/");
+        if(song.platform==MusicPlatform.QISHUI)out.put("Referer","https://www.douyin.com/");
         if(song.platform==MusicPlatform.QQ)out.put("Referer",MusicHttp.QQ+"/");
         return out;
     }
@@ -324,6 +359,8 @@ final class CloudMusic {
         long id=track.cloudId;
         try {
             if(track.isBili())return Lyrics.parse(null);
+            if(track.platform==MusicPlatform.KUGOU)return Kugou.lyrics(track);
+            if(track.platform==MusicPlatform.QISHUI)return Qishui.lyrics(track);
             if(track.platform==MusicPlatform.QQ)return QQMusic.lyrics(track);
             JSONObject data=json("song/lyric?id="+id+"&lv=-1&tv=-1",null);
             JSONObject lrc=data.optJSONObject("lrc"),tr=data.optJSONObject("tlyric");
@@ -338,10 +375,11 @@ final class CloudMusic {
     static Bitmap image(String path,int size) {
         boolean qq=!MusicPlatform.QQ.media(path,false).isEmpty();
         boolean bili=!MusicPlatform.BILIBILI.media(path,false).isEmpty();
-        if(!qq && !bili && cdn(path).isEmpty())return null;
+        boolean extra=!MusicPlatform.KUGOU.media(path,false).isEmpty() || !MusicPlatform.QISHUI.media(path,false).isEmpty();
+        if(!qq && !bili && !extra && cdn(path).isEmpty())return null;
         if(qq && size>300)path=path.replace("T002R300x300","T002R800x800");
         try {
-            byte[] bytes=MusicHttp.fetch(qq || bili?path:path+(path.contains("?")?"&":"?")+"param="+size+"y"+size,
+            byte[] bytes=MusicHttp.fetch(qq || bili || extra?path:path+(path.contains("?")?"&":"?")+"param="+size+"y"+size,
                     null,null,2*1024*1024).bytes;
             BitmapFactory.Options opt=new BitmapFactory.Options();
             opt.inJustDecodeBounds=true;

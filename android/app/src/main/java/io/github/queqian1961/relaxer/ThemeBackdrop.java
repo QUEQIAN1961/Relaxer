@@ -5,10 +5,10 @@ import android.graphics.*;
 import android.graphics.drawable.Drawable;
 import static io.github.queqian1961.relaxer.Tone.*;
 
-/** Two soft pools of color behind the toolbar. Fade completely before the main list. */
+/** Platform light behind the toolbar, fading completely before the main list. */
 final class ThemeBackdrop extends Drawable {
     private final Paint haze=new Paint(Paint.DITHER_FLAG), glow=new Paint(Paint.DITHER_FLAG);
-    private final Paint bar=new Paint();
+    private final Paint bar=new Paint(),aura=new Paint(Paint.DITHER_FLAG);
     private final Appearance palette;
     private final int depth;
     private int topInset,bottomInset;
@@ -78,10 +78,14 @@ final class ThemeBackdrop extends Drawable {
         float height=Math.min(depth,(r.height()+topInset)*.59f);
         ellipse(haze,0,-topInset,r.width()*1.25f,height,palette.color(HAZE));
         ellipse(glow,r.width()*.96f,height*.07f-topInset,r.width()*.84f,height*.94f,palette.color(GLOW));
+        int center=palette.color(AURA);
+        if(Color.alpha(center)>0)ellipse(aura,r.width()*.55f,-topInset,r.width()*.46f,height*.82f,center);
+        else aura.setShader(null);
         invalidateSelf();
     }
     private static void ellipse(Paint p,float x,float y,float rx,float ry,int color){
-        RadialGradient light=new RadialGradient(0,0,1,new int[]{color,(color&0xffffff)|0x96000000,color&0xffffff},
+        int middle=(color&0xffffff)|(Color.alpha(color)*150/255<<24);
+        RadialGradient light=new RadialGradient(0,0,1,new int[]{color,middle,color&0xffffff},
                 new float[]{0,.52f,1},Shader.TileMode.CLAMP);
         Matrix m=new Matrix();m.setScale(rx,ry);m.postTranslate(x,y);
         light.setLocalMatrix(m);p.setShader(light);
@@ -96,6 +100,10 @@ final class ThemeBackdrop extends Drawable {
         haze.setAlpha(tint);glow.setAlpha(tint);
         c.drawRect(0,0,r.width(),depth,haze);
         c.drawRect(0,0,r.width(),depth,glow);
+        if(aura.getShader()!=null){
+            aura.setAlpha(tint);
+            c.drawRect(0,0,r.width(),depth,aura);
+        }
         if(mix>0){
             // Limit the brightest dark-mode and darkest light-mode covers behind the controls.
             artwork.setAlpha(Math.round(mix*(93+Color.red(palette.color(BG))*.085f)));

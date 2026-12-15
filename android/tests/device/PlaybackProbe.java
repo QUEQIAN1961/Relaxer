@@ -36,6 +36,8 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("lyricStress".equals(phase)) lyricStress(result);
             else if ("uiPolish".equals(phase)) uiPolish();
             else if ("localVideo".equals(phase)) localVideo(result);
+            else if ("excerptRestore".equals(phase)) excerptRestore(result);
+            else if (phase.startsWith("kg") || phase.startsWith("qs")) publicTrack(phase,result);
             else if ("cacheWrite".equals(phase)) cacheWrite(result);
             else if ("cacheOffline".equals(phase)) cacheOffline(result);
             else if ("portrait".equals(phase) || "videoSync".equals(phase)) videoSync(result);
@@ -503,6 +505,90 @@ public final class PlaybackProbe extends Instrumentation {
         }
     }
     private File cacheState(){return new File(context.getCacheDir(),"qa-cache-state");}
+    private void excerptRestore(Bundle result)throws Exception{
+        bindAndLaunch();
+        Object song=ui(()->method(service.getClass(),"current").invoke(service));
+        require(song!=null && "7714189045069498420".equals(field(song,"mid")),"restored share ID");
+        Method position=method(service.getClass(),"position");
+        int stored=ui(()->(Integer)position.invoke(service));
+        result.putInt("originalPositionMs",stored);
+        require(stored>=91000 && stored<103000,"original checkpoint");
+        ui(()->{method(service.getClass(),"resume").invoke(service);return null;});
+        await(()->(Boolean)field(service,"playing"),"restarted excerpt");
+        int relative=ui(()->(Integer)position.invoke(service));
+        result.putInt("relativePositionMs",relative);
+        require(Math.abs(relative+81408-stored)<1300 && (Boolean)field(service,"preview"),"relative playhead after restart");
+        ui(()->{method(service.getClass(),"stopPlayback").invoke(service);return null;});
+    }
+    private void publicTrack(String phase,Bundle report)throws Exception{
+        bindAndLaunch();
+        String pkg=context.getPackageName();
+        Class<?> tc=loader.loadClass(pkg+".Track"),cloud=loader.loadClass(pkg+".CloudMusic"),
+                platform=loader.loadClass(pkg+".MusicPlatform"),cache=loader.loadClass(pkg+".PlaybackCache"),
+                files=loader.loadClass(pkg+".MusicFiles");
+        boolean kg=phase.startsWith("kg"),full=phase.equals("kgFull"),middle=phase.endsWith("Middle");
+        String term=full?"周杰伦":kg?"https://m.kugou.com/mixsong/"+(middle?"j3uem17":"j75pvef")+".html":
+                middle?"7714189045069498420":"6716961204960512001";
+        Object p=platform.getEnumConstants()[kg?3:4];
+        Method play=method(service.getClass(),"playCatalog",List.class,tc,boolean.class);
+        Method songs=method(cloud,"songs",platform,int.class,long.class,String.class);
+        Method cached=method(cache,"available",Context.class,tc);
+        Method duration=method(service.getClass(),"duration"),position=method(service.getClass(),"position");
+        Method seek=method(service.getClass(),"seek",int.class);
+        List<?> matches=(List<?>)songs.invoke(null,p,0,0L,term);
+        Object candidate=null;
+        for(Object t:matches)if(!full || "千山万水".equals(field(t,"title"))){candidate=t;break;}
+        require(candidate!=null,"public test song not found");
+        Object song=candidate;
+        long id=(Long)field(song,"id"),original=(Long)field(song,"duration");
+        report.putString("title",(String)field(song,"title"));
+        report.putLong("originalMs",original);
+        method(cache,"clear",Context.class,platform).invoke(null,context,p);
+        await(()->!(Boolean)cached.invoke(null,context,song),"cache reset");
+        ui(()->{play.invoke(service,Collections.singletonList(song),song,false);return null;});
+        await(()->currentId()==id && (Boolean)field(service,"playing"),"streaming started");
+        int len=ui(()->(Integer)duration.invoke(service)),base=(Integer)field(service,"clipBase"),
+                offset=(Integer)field(service,"lyricOffset");
+        boolean trial=(Boolean)field(service,"preview");
+        report.putBoolean("preview",trial);
+        report.putInt("durationMs",len);report.putInt("mediaBaseMs",base);report.putInt("lyricMs",offset);
+        require(trial!=full,"incorrect stream type");
+        require(Math.abs(len-(full?original:kg?60000:30000))<1800,"incorrect stream length");
+        require(Math.abs(offset-(middle?kg?61200:81408:0))<100,"lyric offset");
+        require(base==(kg && middle?61200:0),"file start");
+        int start=ui(()->(Integer)position.invoke(service));
+        Thread.sleep(1250);
+        int step=ui(()->(Integer)position.invoke(service))-start;
+        report.putInt("progressMs",step);
+        require(start<3000 && step>=500 && step<2600,"actual playback clock");
+        ui(()->{seek.invoke(service,10300);return null;});
+        await(()->Math.abs((Integer)position.invoke(service)-10300)<1300,"seek inside excerpt");
+        int raw=ui(()->((android.media.MediaPlayer)field(service,"player")).getCurrentPosition());
+        report.putInt("seekInFileMs",raw);
+        require(Math.abs(raw-base-10300)<1800,"native seek mismatch");
+        await(()->((Map<?,?>)field(service,"savedCloud")).get(id)!=null,"recent persisted");
+        Object saved=ui(()->((Map<?,?>)field(service,"savedCloud")).get(id));
+        require(Math.abs((Long)field(saved,"duration")-original)<1800 && field(song,"mid").equals(field(saved,"mid")),"recording metadata");
+        if(trial){
+            require(field(service,"audioStream")==null && !(Boolean)cached.invoke(null,context,song),"sample leaked into cache");
+            try{
+                method(files,"address",Context.class,tc,int.class).invoke(null,context,song,0);
+                throw new AssertionError("preview allowed for download");
+            }catch(InvocationTargetException ex){
+                Throwable cause=ex.getCause();
+                require(cause instanceof IOException && cause.getMessage()!=null && cause.getMessage().contains("试听"),"denied for wrong reason");
+                report.putBoolean("downloadRejected",true);
+            }
+        }else{
+            await(()->(Boolean)cached.invoke(null,context,song),"full stream cached");
+            report.putBoolean("completeCache",true);
+        }
+        ui(()->{
+            method(service.getClass(),"stopPlayback").invoke(service);
+            method(service.getClass(),"saveOnExit").invoke(service);
+            return null;
+        });
+    }
     private void cacheWrite(Bundle result)throws Exception{
         bindAndLaunch();
         String pkg=context.getPackageName();

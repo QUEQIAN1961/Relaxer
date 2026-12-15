@@ -100,6 +100,14 @@ final class Appearance {
             if(v instanceof SeekBar)((SeekBar)v).setThumbTintList(active);
         });
     }
+    void primaryFill(SmoothShape shape){
+        shape.setOrientation(GradientDrawable.Orientation.TL_BR);
+        bind(shape,v->{
+            int start=color(ACTION_START),end=color(ACTION_END);
+            if(start==end)v.setColor(start);
+            else v.setColors(new int[]{start,end});
+        });
+    }
     SmoothShape gradient(GradientDrawable.Orientation direction,Tone... tones){
         SmoothShape d=new SmoothShape();
         d.setOrientation(direction);

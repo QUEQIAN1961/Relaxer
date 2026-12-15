@@ -28,6 +28,7 @@ final class ScanLogin {
     private MusicAccount account;
     enum State {WAIT, SCANNED, EXPIRED, CANCELED, APPROVED}
     ScanLogin(MusicPlatform p,android.content.Context context){
+        if(p.additional())throw new IllegalArgumentException("Official authorization required");
         platform=p;
         net=p==MusicPlatform.NETEASE?new NeteaseApi(context):null;
     }

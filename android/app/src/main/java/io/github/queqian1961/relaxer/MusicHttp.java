@@ -47,6 +47,9 @@ final class MusicHttp {
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
         URL target=new URL(url);
         String host=target.getHost();
+        boolean kg=host.endsWith(".kugou.com") || host.equals("kugou.com");
+        boolean soda=host.endsWith(".douyin.com") || host.endsWith(".qishui.com") ||
+                !MusicPlatform.QISHUI.media(url,false).isEmpty();
         boolean eapi=NeteaseApi.endpoint(url);
         boolean bili=host.equals("api.bilibili.com") || host.equals("passport.bilibili.com") || host.endsWith(".hdslb.com");
         boolean net=eapi || host.equals("music.163.com") || host.endsWith(".music.126.net");
@@ -59,7 +62,7 @@ final class MusicHttp {
         HttpsURLConnection conn=(HttpsURLConnection)target.openConnection();
         conn.setConnectTimeout(6500);conn.setReadTimeout(8500);
         conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
-        conn.setRequestProperty("Referer",(bili?"https://www.bilibili.com":login?"https://xui.ptlogin2.qq.com":net?NET:QQ)+"/");
+        conn.setRequestProperty("Referer",(kg?"https://www.kugou.com":soda?"https://www.douyin.com":bili?"https://www.bilibili.com":login?"https://xui.ptlogin2.qq.com":net?NET:QQ)+"/");
         conn.setRequestProperty("User-Agent",bili?"Mozilla/5.0":eapi?NeteaseApi.AGENT:"Relaxer/0.2.7 Android");
         if(cookie!=null)conn.setRequestProperty("Cookie",cookie);
         try{

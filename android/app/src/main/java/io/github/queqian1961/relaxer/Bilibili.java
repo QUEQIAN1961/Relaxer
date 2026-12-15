@@ -245,7 +245,7 @@ final class Bilibili {
             JSONObject o=rows.optJSONObject(i);if(o==null)continue;
             long aid=o.optLong("aid",o.optLong("id"));
             String bv=o.optString("bvid",o.optString("bv_id"));
-            if(aid<=0 || aid>=(Long.MAX_VALUE-BILIBILI.base)/1024 || !bv.matches("BV[a-zA-Z0-9]{10}") || !seen.add(aid))continue;
+            if(aid<=0 || aid>=(MusicPlatform.KUGOU.base-BILIBILI.base)/1024 || !bv.matches("BV[a-zA-Z0-9]{10}") || !seen.add(aid))continue;
             JSONObject author=o.optJSONObject("upper");if(author==null)author=o.optJSONObject("owner");
             String artist=author==null?o.optString("author"):author.optString("name");
             String art=BILIBILI.media(o.optString("pic",o.optString("cover")),false);
@@ -388,7 +388,7 @@ final class Bilibili {
 
         JSONObject data=query("player/wbi/playurl","bvid",song.mid,"cid",song.mediaMid,"qn",""+(video?ceiling:Quality.video(c)),
                 "fnval","4048","fnver","0","fourk","1");
-        if(data.optBoolean("is_preview") || data.optInt("is_preview")!=0)return null;
+        boolean preview=data.optBoolean("is_preview") || data.optInt("is_preview")!=0;
         JSONObject dash=data.optJSONObject("dash");
         if(dash==null)return null;
         List<Quality.Source> urls=candidates(dash,ceiling,video);
@@ -397,7 +397,7 @@ final class Bilibili {
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
             try{
                 String playable=available(candidate.url);
-                if(playable!=null)return new Quality.Source(playable,candidate.level);
+                if(playable!=null)return new Quality.Source(playable,candidate.level,preview,!preview);
             }catch(IOException offline){ /* Try another CDN from the same response. */ }
         }
         throw new CloudMusic.StreamError("哔哩哔哩媒体线路暂不可用，请稍后重试");

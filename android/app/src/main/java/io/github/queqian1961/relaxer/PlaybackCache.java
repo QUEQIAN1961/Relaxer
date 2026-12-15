@@ -30,7 +30,9 @@ final class PlaybackCache {
     private static String key(Track t,int quality){
         MusicAccount user=MusicAccount.current(t.platform);
         if(user==null && MusicAccount.saved(t.platform))return null;
-        String identity=(user==null?"guest":user.uid)+"|"+t.id+"|"+t.mid+"|"+t.mediaMid+"|"+quality;
+        // KuGou's recording hash is stable across charts, search and share pages.
+        String media=t.platform==MusicPlatform.KUGOU?"":t.mediaMid;
+        String identity=(user==null?"guest":user.uid)+"|"+t.id+"|"+t.mid+"|"+media+"|"+quality;
         try{
             StringBuilder out=new StringBuilder(t.platform.name()).append('-');
             for(byte b:MessageDigest.getInstance("SHA-256").digest(identity.getBytes(StandardCharsets.UTF_8)))
@@ -95,7 +97,7 @@ final class PlaybackCache {
     // For range-capable servers one reader feeds both MediaPlayer and the cache.
     // Unsupported responses / low disk space leave the system's network player in charge.
     static Stream open(Context c,Track t,Quality.Source source,int target){
-        if(!enabled(c) || !CloudMusic.validSource(t,source.url))return null;
+        if(source.preview || !enabled(c) || !CloudMusic.validSource(t,source.url))return null;
         int ticket=generation;
         String id=key(t,target);
         if(id==null)return null;

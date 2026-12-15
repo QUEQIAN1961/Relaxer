@@ -70,11 +70,13 @@ final class MusicAccount {
         vault.edit().putString(account.platform.name(),sealed).apply();
     }
     String cookies(){
+        if(platform.additional())throw new IllegalStateException("Provider does not use shared login cookies");
         if(platform==MusicPlatform.BILIBILI)return "SESSDATA="+token;
         return platform==MusicPlatform.NETEASE?"MUSIC_U="+token:
                 "uin="+uid+"; qqmusic_uin="+uid+"; qm_keyst="+token+"; qqmusic_key="+token+"; tmeLoginType="+type;
     }
     MusicAccount verified() throws IOException,JSONException {
+        if(platform.additional())return null;
         if(platform==MusicPlatform.BILIBILI){
             JSONObject data=Bilibili.nav(this);
             String id=data.optString("mid");

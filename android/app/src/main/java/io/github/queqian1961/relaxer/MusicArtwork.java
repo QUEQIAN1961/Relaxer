@@ -120,7 +120,7 @@ final class MusicArtwork extends Drawable {
         fill();
         grad(0,y-r,0,y+r,0xfffff6d7,colors[2],colors[1]);
         c.drawCircle(x,y,r,p);
-        color(0xff3f214d); stroke(.7f);
+        color(wide?colors[4]:0xff3f214d); stroke(.7f);
         for(int i=0;i<3;i++){
             float bx=x-r-7-i*5, by=y-12+i*3+(i==1?2:0);
             path.reset(); path.moveTo(bx-2,by); path.quadTo(bx,by,bx+.5f,by+1.4f);

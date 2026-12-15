@@ -29,8 +29,22 @@ public final class DailyPlatformTest {
             try{Playlist.clean(bad);check(false);}catch(IllegalArgumentException expected){check(true);}
         }
         check(read("")==NETEASE && read("QQ")==QQ && read("NETEASE")==NETEASE);
-        check(QQ.other()==BILIBILI && BILIBILI.other()==NETEASE && NETEASE.other()==QQ);
+        check(QQ.other()==BILIBILI && BILIBILI.other()==KUGOU && KUGOU.other()==QISHUI && QISHUI.other()==NETEASE && NETEASE.other()==QQ);
         check(QQ.trackId(5)!=NETEASE.trackId(5));
+        check(read("KUGOU")==KUGOU && read("QISHUI")==QISHUI);
+        check(KUGOU.trackId(999_999_999_999L)<QISHUI.trackId(1));
+        check(stableId("7340020000471009167")!=stableId("7340020000471009168"));
+        check(!KUGOU.media("https://sharefs.kugou.com/a",true).isEmpty());
+        check(!QISHUI.media("https://v3.douyinvod.com/a",true).isEmpty());
+        MusicShare kg=MusicShare.parse("分享 https://m.kugou.com/plist/list/3tdppbc/?from=abc 给你");
+        check(kg.provider==KUGOU && kg.playlist && kg.key.equals("3tdppbc") && !kg.link.contains("?"));
+        check(MusicShare.parse("https://www.kugou.com/yy/special/single/collection_3_2132029040_287_0.html").playlist);
+        check(MusicShare.parse("https://m.kugou.com/mixsong/j75pvef.html?share=1").key.equals("j75pvef"));
+        MusicShare qs=MusicShare.parse("https://music.douyin.com/qishui/share/playlist?from=app&playlist_id=7031084035897870344&x=abc");
+        check(qs.provider==QISHUI && qs.playlist && qs.key.equals("7031084035897870344") && !qs.link.contains("?"));
+        check(MusicShare.parse("https://qishui.douyin.com/s/iQrXfpep/").shortLink);
+        check(!MusicShare.parse("https://music.douyin.com/qishui/share/track?track_id=7714189045069498420").playlist);
+        check(MusicShare.parse("https://music.douyin.com.evil.test/qishui/share/playlist/7031084035897870344")==null);
         check(QQ.link(5,"abc").endsWith("/abc") && NETEASE.link(5,"").endsWith("id=5"));
         check(QQ.media("http://aqqmusic.tc.qq.com/a",true).equals("https://aqqmusic.tc.qq.com/a"));
         check(NETEASE.media("https://p3.music.126.net/a",false).length()>0);

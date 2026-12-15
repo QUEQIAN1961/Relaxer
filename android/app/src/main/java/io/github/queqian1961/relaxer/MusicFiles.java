@@ -15,6 +15,7 @@ import org.json.*;
 final class MusicFiles {
     private static final long LIMIT=1024L*1024*1024;
     private static Quality.Source address(Context c,Track t,int ceiling)throws IOException,JSONException{
+        if(t.platform.additional())return CloudMusic.additional(t,ceiling,true);
         if(t.platform==MusicPlatform.NETEASE){
             MusicAccount user=MusicAccount.current(t.platform);
             if(user==null)throw new CloudMusic.StreamError("请先登录网易云音乐再下载");
@@ -48,10 +49,16 @@ final class MusicFiles {
             Quality.Source source=video?Bilibili.resolve(c,t,true,ceiling):address(c,t,ceiling);
             if(source==null)break;
             ceiling=video?Quality.lowerVideo(source.level):source.level-1;
+            if(source.preview || !source.downloadable){
+                last=new CloudMusic.StreamError(source.preview?"平台仅提供试听片段，无法下载完整歌曲":
+                        t.platform.title+"仅允许在线播放，请在官方应用中查看下载权限");
+                continue;
+            }
             if(!tried.add(source.url) || !CloudMusic.validSource(t,source.url))continue;
             try{
                 transferOne(t,file,source.url);
-                if(!video)new Info(file);
+                if(!video && source.clipped(t.duration,new Info(file).ms))
+                    throw new CloudMusic.StreamError("平台返回了片段，未保存为完整歌曲");
                 return;
             }catch(IOException failed){last=failed;}
         }

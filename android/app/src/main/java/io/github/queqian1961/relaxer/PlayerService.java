@@ -151,6 +151,7 @@ public final class PlayerService extends Service {
             Track item = new Track(platform, song, info.getString("title"), info.optString("artist"),
                     info.optString("album"), Math.max(0,info.optLong("duration")), "",
                     info.optString("mid"), info.optString("media"), info.optInt("kind"));
+            item.previewStartMs=Math.max(0,info.optLong("previewStart"));
             item=savedCloud.getOrDefault(item.id,item);
             online.put(item.id, item);
             queue.setMode(info.optInt("mode", PlayQueue.LIST_LOOP));
@@ -316,6 +317,39 @@ public final class PlayerService extends Service {
     boolean ready() { return ready; }
     Collection<Track> library() { return Collections.unmodifiableCollection(tracks.values()); }
     private boolean counted,finishedTrack;
+    private Quality.Source playingSource;
+    private boolean preview;
+    private int clipBase,clipLength,lyricOffset;
+    // Checkpoints always refer to the original song. The next authorization can
+    // return a different clip, a full stream, or a downloaded copy.
+    private int originalPosition(int relative){
+        return (int)Math.min(Integer.MAX_VALUE,(long)Math.max(0,relative)+lyricOffset);
+    }
+    boolean preview(){return preview;}
+    int lyricOffset(){return lyricOffset;}
+    private final Runnable clipEnd=new Runnable(){
+        @Override public void run(){
+            if(!preview || !playing || !prepared || !wantsPlay || initialSeek)return;
+            int left=clipLength-(player.getCurrentPosition()-clipBase);
+            if(left>0){main.postDelayed(this,Math.min(left,300));return;}
+            player.pause();
+            completed(player);
+        }
+    };
+    private void scheduleClipEnd(){
+        main.removeCallbacks(clipEnd);
+        if(preview && playing && clipLength>0 && clipBase+clipLength<player.getDuration())
+            main.postDelayed(clipEnd,Math.max(1,Math.min(300,clipLength-position())));
+    }
+    private void completed(MediaPlayer mp){
+        if(player!=mp || !wantsPlay || finishedTrack)return;
+        main.removeCallbacks(clipEnd);
+        sample(true);
+        finishedTrack=true;playing=false;
+        save(false);
+        if(stopAfterSong){sleep.run();seek(0);}
+        else advance(false);
+    }
     private final ListeningSession listening=new ListeningSession();
     private List<Track> resolvedParts=Collections.emptyList();
     List<Track> partsFor(Track video){
@@ -403,9 +437,13 @@ public final class PlayerService extends Service {
     Lyrics lyrics() { return lyrics; }
     boolean active() { return wantsPlay; }
     int mode() { return queue.mode(); }
-    int position() { return prepared && !initialSeek ? Math.max(0, player.getCurrentPosition()) : pendingMs; }
+    int position() {
+        if(!prepared || initialSeek)return pendingMs;
+        int ms=Math.max(0,player.getCurrentPosition()-clipBase);
+        return clipLength>0?Math.min(ms,clipLength):ms;
+    }
     int duration() {
-        if (prepared) return Math.max(0, player.getDuration());
+        if (prepared) return clipLength>0?clipLength:Math.max(0, player.getDuration());
         return current() == null ? 0 : (int) Math.min(current().duration, Integer.MAX_VALUE);
     }
     void message(String text) {
@@ -867,32 +905,33 @@ public final class PlayerService extends Service {
             if (player != mp) return;
             clearStreamDeadline();
             prepared = true;
-            if(audioStream!=null)audioStream.prepared(mp.getDuration());
+            int fileMs=mp.getDuration();
+            preview=playingSource!=null && playingSource.clipped(t.duration,fileMs);
+            if(preview){
+                clipBase=playingSource.mediaStart(fileMs);
+                clipLength=playingSource.mediaLength(fileMs);
+                lyricOffset=(int)Math.min(Integer.MAX_VALUE,playingSource.previewStartMs);
+                if(clipLength<=0){onlineFailed("平台未提供有效的试听时长");return;}
+                pendingMs=Quality.resumePosition(pendingMs,lyricOffset,clipLength);
+            }
+            if(t.cloudId>0 && t.preview!=preview){t.preview=preview;libraryVersion++;}
+            if(audioStream!=null && !preview)audioStream.prepared(fileMs);
             applyTone();
-            if (pendingMs > 0) {
+            if (pendingMs > 0 || clipBase>0) {
                 initialSeek = true;
                 seek(pendingMs);
                 publish();
             } else if (wantsPlay) startPrepared();
             else publish();
         });
-        p.setOnCompletionListener(mp -> {
-            if (player == mp && wantsPlay) {
-                sample(true);
-                finishedTrack=true;
-                playing = false;
-                save(false);
-                if(stopAfterSong){sleep.run();seek(0);}
-                else advance(false);
-            }
-        });
+        p.setOnCompletionListener(this::completed);
         p.setOnSeekCompleteListener(mp -> {
             if (mp == player && prepared) {
-                pendingMs = mp.getCurrentPosition();
+                pendingMs = Math.max(0,mp.getCurrentPosition()-clipBase);
                 boolean startAfterSeek = initialSeek && wantsPlay;
                 initialSeek = false;
                 save(false);
-                if (startAfterSeek) startPrepared(); else publish();
+                if (startAfterSeek) startPrepared(); else {scheduleClipEnd();publish();}
             }
         });
         p.setOnErrorListener((mp, what, extra) -> {
@@ -946,6 +985,7 @@ public final class PlayerService extends Service {
                     main.post(()->{
                         if(player!=p || destroyed){if(data!=null)data.close();return;}
                         streamLevel=source==null?-1:source.level;
+                        playingSource=source;
                         audioStream=data;
                         stream(p,t,source==null?null:source.url);
                     });
@@ -1066,6 +1106,7 @@ public final class PlayerService extends Service {
             if (prepared) {
                 try { resumeMs = position(); } catch (IllegalStateException ignored) {}
             }
+            resumeMs=originalPosition(resumeMs);
             streams.remove(track.id);
             releasePlayer();
             wantsPlay = true;
@@ -1098,13 +1139,14 @@ public final class PlayerService extends Service {
             if(finishedTrack){finishedTrack=false;counted=false;listening.reset(sound().getInt("threshold",80));}
             int startedAt=position();
             listening.start(startedAt);
+            scheduleClipEnd();
             if(fadeIn)ramp(1,null);
             final long id = queue.current();
             if (transientQueue && current() != null && current().cloudId > 0)
                 confirmedOnlineId = id;
             save(false);
             if(!counted && online.containsKey(id)){
-                recordCloud(current(),false,duration());
+                recordCloud(current(),false,preview?0:duration());
             }else if(!counted){
                 final int length=duration();
                 background(() -> {
@@ -1145,10 +1187,10 @@ public final class PlayerService extends Service {
         if (current() == null) return;
         if(!initialSeek){sample(false);listening.seek();}
         pendingMs = Math.max(0, Math.min(ms, Math.max(0, duration() - 1)));
-        if (prepared) player.seekTo(pendingMs, MediaPlayer.SEEK_CLOSEST);
+        if (prepared) player.seekTo((long)clipBase+pendingMs, MediaPlayer.SEEK_CLOSEST);
         if (sound().getBoolean("remember", true)) {
             if (transientQueue) saveOnline(pendingMs);
-            else prefs.edit().putInt(durableMix ? "mix_position" : "position", pendingMs).apply();
+            else prefs.edit().putInt(durableMix ? "mix_position" : "position", originalPosition(pendingMs)).apply();
         }
         publish();
     }
@@ -1158,7 +1200,7 @@ public final class PlayerService extends Service {
     }
     private void failed(String hint) {
         if (prepared) {
-            try { pendingMs = position(); } catch (IllegalStateException ignored) {}
+            try { pendingMs = originalPosition(position()); } catch (IllegalStateException ignored) {}
         }
         streams.remove(queue.current());
         releasePlayer();
@@ -1166,7 +1208,7 @@ public final class PlayerService extends Service {
         message(hint);
     }
     private void sample(boolean end){
-        if(!playing || playingTrack==null || !prepared || initialSeek || finishedTrack)return;
+        if(!playing || preview || playingTrack==null || !prepared || initialSeek || finishedTrack)return;
         int ms,length;
         try{ms=position();length=duration();}catch(IllegalStateException invalid){return;}
         Track owner=playingTrack;
@@ -1184,7 +1226,8 @@ public final class PlayerService extends Service {
     }
     private void releasePlayer() {
         sample(false);
-        playingTrack=null;
+        playingTrack=null;playingSource=null;preview=false;
+        clipBase=clipLength=lyricOffset=0;main.removeCallbacks(clipEnd);
         cancelFade();++partRequest;resolvingParts=false;
         clearStreamDeadline();
         if(streamRequest!=null){streamRequest.cancel(true);streamRequest=null;}
@@ -1249,7 +1292,8 @@ public final class PlayerService extends Service {
             JSONObject info = new JSONObject().put("platform", track.platform.name()).put("song", track.cloudId)
                     .put("title", track.title).put("artist", track.artist).put("album", track.album)
                     .put("duration", track.duration).put("mid", track.mid).put("media", track.mediaMid)
-                    .put("kind", track.songType).put("mode", queue.mode()).put("position", Math.max(0, ms));
+                    .put("kind", track.songType).put("mode", queue.mode()).put("position",originalPosition(ms));
+            if(track.previewStartMs>0)info.put("previewStart",track.previewStartMs);
             writeCheckpoint(prefs.edit().remove("position").remove("mix_position").putString("online_resume", info.toString()), flush);
         } catch (JSONException ignored) { /* Keep the previous valid checkpoint. */ }
     }
@@ -1271,7 +1315,7 @@ public final class PlayerService extends Service {
                 .putBoolean("resume_mixed", durableMix)
                 .putLong(prefix+"current", queue.current()).putInt(prefix+"mode", queue.mode());
         if (sound().getBoolean("remember", true))
-            editor.putInt(prefix+"position", initialSeek ? pendingMs : position());
+            editor.putInt(prefix+"position",originalPosition(position()));
         else editor.remove(prefix+"position");
         if (structure) {
             editor.putString(prefix+"queue", serialize(queue.items()));
@@ -1296,7 +1340,7 @@ public final class PlayerService extends Service {
         Track t = current();
         return new Notification.Builder(this, CHANNEL)
                 .setContentIntent(openApp()).setOnlyAlertOnce(true).setOngoing(wantsPlay)
-                .setContentTitle(t.title).setContentText(t.artist).setSmallIcon(R.drawable.note)
+                .setContentTitle(t.title).setContentText((preview?"试听 · ":"")+t.artist).setSmallIcon(R.drawable.note)
                 .setLargeIcon(cover).setVisibility(Notification.VISIBILITY_PUBLIC)
                 .addAction(action(android.R.drawable.ic_media_previous, "上一首", "previous"))
                 .addAction(action(wantsPlay ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
@@ -1311,7 +1355,7 @@ public final class PlayerService extends Service {
         if (t != null && session.isActive()) {
             session.setMetadata(new MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, t.title)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, t.artist)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, (preview?"试听 · ":"")+t.artist)
                     .putLong(MediaMetadata.METADATA_KEY_DURATION, duration())
                     .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cover).build());
             int state = playing ? PlaybackState.STATE_PLAYING :

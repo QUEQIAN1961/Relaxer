@@ -1,6 +1,6 @@
 # Runs against the independently signed preview only on the RelaxerTest emulator.
 param([string]$JavaHome = 'C:\Software\Java17',
-      [switch]$Restart, [switch]$UiPolish, [switch]$Interaction, [switch]$LyricStress, [switch]$PlaylistBackdrop, [switch]$PinnedSources, [switch]$VideoSync, [ValidatePattern('^BV[a-zA-Z0-9]{10}$')][string]$PortraitBv, [switch]$PlaybackCache, [switch]$LocalVideo, [ValidateSet('480x360','1080x1920','720x1280','rotated')][string]$VideoSize='480x360', [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
+      [switch]$NewPlatforms, [switch]$Restart, [switch]$UiPolish, [switch]$Interaction, [switch]$LyricStress, [switch]$PlaylistBackdrop, [switch]$PinnedSources, [switch]$VideoSync, [ValidatePattern('^BV[a-zA-Z0-9]{10}$')][string]$PortraitBv, [switch]$PlaybackCache, [switch]$LocalVideo, [ValidateSet('480x360','1080x1920','720x1280','rotated')][string]$VideoSize='480x360', [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
 $ErrorActionPreference = 'Stop'
 $sdk = Join-Path $Workspace 'tooling\sdk'
 $platform = "$sdk\platforms\android-35\android.jar"
@@ -56,6 +56,17 @@ try {
         $report=OnTest shell am instrument -w -e phase localVideo -e size $VideoSize "$probe/$probe.PlaybackProbe"
         $report
         if(!($report -match 'result=PASS actual PlayerService localVideo')){throw 'Local video failed.'}
+        return
+    }
+    if($NewPlatforms){
+        $errors=@()
+        foreach($phase in @('kgStart','kgMiddle','kgFull','qsStart','qsMiddle','excerptRestore')){
+            OnTest shell am force-stop io.github.queqian1961.relaxer
+            $report=OnTest shell am instrument -w -e phase $phase "$probe/$probe.PlaybackProbe"
+            $report
+            if(!($report -match "result=PASS actual PlayerService $phase")){$errors+=$phase}
+        }
+        if($errors){throw "Public playback failed: $errors"}
         return
     }
     if($PlaybackCache){

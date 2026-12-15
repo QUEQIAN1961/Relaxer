@@ -96,7 +96,7 @@ final class DailyHome extends ScrollView {
         page.setOnClickListener(v->{
             if(!internet){a.notice("可在设置中开启首页在线推荐");return;}
             if(a.platform()==MusicPlatform.BILIBILI){a.openDiscover();return;}
-            if(!MusicAccount.saved(a.platform())){a.platforms().show();return;}
+            if(!a.platform().additional() && !MusicAccount.saved(a.platform())){a.platforms().show();return;}
             if(loadingSongs){a.notice("正在读取每日推荐…");return;}
             if(recommendations.isEmpty()){requestedSongs=false;bind();a.notice("正在重新获取每日推荐");return;}
             a.catalog().daily(recommendations);
@@ -234,7 +234,8 @@ final class DailyHome extends ScrollView {
         PlayerService p=a.player();if(p==null || !p.ready())return;
         boolean useCloud=internet && (!online.isEmpty() || p.library().isEmpty());
         daily.setVisibility(internet?VISIBLE:GONE);
-        daily.setText(a.platform()==MusicPlatform.BILIBILI?"发现视频  ›":!MusicAccount.saved(a.platform())?"登录看日推  ›":
+        daily.setText(a.platform()==MusicPlatform.BILIBILI?"发现视频  ›":a.platform().additional()?
+                loadingSongs?"读取中…":recommendations.isEmpty()?"重新加载  ›":"今日精选  ›":!MusicAccount.saved(a.platform())?"登录看日推  ›":
                 loadingSongs?"读取日推…":recommendations.isEmpty()?"重试日推  ›":"每日推荐  ›");
         Collection<Track> pool=useCloud?online:p.library();
         mix=DailyMusic.sample(pool,day,songBatch,3);

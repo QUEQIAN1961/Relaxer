@@ -27,7 +27,16 @@ final class PlatformPanel {
         selected=MusicPlatform.read(a.getSharedPreferences("catalog",0).getString("source",""));
     }
     MusicPlatform current(){return selected;}
-    int icon(MusicPlatform p){return p==MusicPlatform.BILIBILI?R.drawable.bilibili:p==MusicPlatform.QQ?R.drawable.qq:R.drawable.netease;}
+    int icon(MusicPlatform p){
+        switch(p){
+            case BILIBILI:return R.drawable.bilibili;
+            case KUGOU:return R.drawable.kugou;
+            case QISHUI:return R.drawable.qishui;
+            case QQ:return R.drawable.qq;
+            default:return R.drawable.netease;
+        }
+    }
+    private static final int ALL=(1<<MusicPlatform.values().length)-1;
     List<MusicPlatform> order(){
         List<MusicPlatform> result=new ArrayList<>();
         for(String name:a.sound().getString("platformOrder","").split(",")){
@@ -38,12 +47,12 @@ final class PlatformPanel {
         return result;
     }
     boolean included(MusicPlatform p){
-        return (a.sound().getInt("quickPlatforms",7)&(1<<p.ordinal()))!=0;
+        return (a.sound().getInt("quickPlatforms",ALL)&(1<<p.ordinal()))!=0;
     }
     void configure(List<MusicPlatform> order,MusicPlatform toggle){
         StringJoiner list=new StringJoiner(",");
         for(MusicPlatform p:order)list.add(p.name());
-        int mask=a.sound().getInt("quickPlatforms",7);
+        int mask=a.sound().getInt("quickPlatforms",ALL);
         if(toggle!=null)mask^=1<<toggle.ordinal();
         a.sound().edit().putString("platformOrder",list.toString()).putInt("quickPlatforms",mask).apply();
         for(ImageButton button:icons)update(button);
@@ -87,7 +96,7 @@ final class PlatformPanel {
         LinearLayout rows=a.column();
         ScrollView scroll=new ScrollView(a);scroll.addView(rows);
         boolean compact=a.availableDp()<318;
-        a.add(panel,scroll,FILL,Math.min(compact?160:282,Math.max(96,a.availableDp()-116)),0);
+        a.add(panel,scroll,FILL,Math.min(compact?160:MusicPlatform.values().length*80+42,Math.max(96,a.availableDp()-116)),0);
         for(MusicPlatform p:MusicPlatform.values()){
             boolean on=p==selected;
             LinearLayout row=a.row();a.buttonBg(row,on?SELECTED:SOFT,18);
@@ -98,10 +107,10 @@ final class PlatformPanel {
             TextView status=a.label(on?"当前使用":"点击切换",13,on?ACCENT:MUTED,false);
             a.add(info,status,FILL,21,0);a.add(row,info,0,WRAP,1);a.margin(info,11,0,5,0);
             boolean saved=MusicAccount.saved(p);
-            TextView login=a.label(saved?"账号":"登录",14,on?ACCENT:INK,true);
+            TextView login=a.label(saved?"账号":p.additional()?"官方应用":"登录",14,on?ACCENT:INK,true);
             login.setGravity(Gravity.CENTER);a.buttonBg(login,on?EMPHASIS:RAISED,22);
-            login.setContentDescription((saved?"管理":"登录")+p.title+(saved?"账号":""));
-            a.add(row,login,64,44,0);
+            login.setContentDescription(p.additional()?p.title+"官方应用与登录说明":(saved?"管理":"登录")+p.title+(saved?"账号":""));
+            a.add(row,login,p.additional()?78:64,44,0);
             row.setOnClickListener(v->{a.dismissSheet();select(p);});
             login.setOnClickListener(v->{if(saved)manage(p);else login(p);});
             if(saved){
@@ -183,8 +192,26 @@ final class PlatformPanel {
         dialog.setOnDismissListener(d->task.cancel(true));
     }
     void login(MusicPlatform p){
+        if(p.additional()){officialLogin(p);return;}
         if(p==MusicPlatform.QQ){webLogin(false);return;}
         qrLogin(p);
+    }
+    private void officialLogin(MusicPlatform p){
+        LinearLayout panel=a.sheetContent(p.title+" · 账号与歌单");
+        String packageName=p==MusicPlatform.KUGOU?"com.kugou.android":"com.luna.music";
+        android.content.Intent app=a.getPackageManager().getLaunchIntentForPackage(packageName);
+        String url=p==MusicPlatform.KUGOU?"https://www.kugou.com/":"https://www.qishui.com/";
+        TextView note=a.label("公开曲目可以直接听。登录官方应用后，可把公开歌单分享给Relaxer，或将链接粘贴到搜索框。会员权益、私人歌单和下载权限不会同步。",14,MUTED,false);
+        note.setSingleLine(false);a.pad(note,21,9);a.add(panel,note,FILL,WRAP,0);
+        if(app!=null)a.option(panel,icon(p),"打开"+p.title+"登录",()->launch(app));
+        a.option(panel,R.drawable.external,p==MusicPlatform.KUGOU?"前往酷狗官网登录":"前往官网下载汽水音乐",()->
+            launch(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(url))));
+        a.option(panel,icon(p),"使用"+p.title+"公开曲库",()->select(p));
+        a.presentSheet();
+    }
+    private void launch(android.content.Intent target){
+        try{a.startActivity(target);}
+        catch(android.content.ActivityNotFoundException | SecurityException unavailable){a.notice("无法打开，请安装官方应用或浏览器");}
     }
     private void webLogin(boolean wechat){
         new MusicAuthorization(a,workers,wechat).show(()->webLogin(!wechat),()->webLogin(wechat),

@@ -14,7 +14,10 @@ public final class Track {
     final int songType;
     final String artworkUrl;
     final boolean midi;
-    boolean video,vip;
+    boolean video,vip,preview;
+    // Catalog hint only. A song with an audition window may still resolve to a full stream.
+    long previewStartMs;
+    Track preview(boolean value){preview=value;return this;}
     Track membership(boolean value){vip=value;return this;}
     int playCount;
     long sourceId;

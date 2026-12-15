@@ -37,7 +37,7 @@ public final class MusicLibrary extends SQLiteOpenHelper {
     private final ContentResolver resolver;
 
     public MusicLibrary(Context context) {
-        super(context.getApplicationContext(), "relaxer.db", null, 6);
+        super(context.getApplicationContext(), "relaxer.db", null, 7);
         this.context = context.getApplicationContext();
         this.resolver = this.context.getContentResolver();
     }
@@ -51,7 +51,7 @@ public final class MusicLibrary extends SQLiteOpenHelper {
                 + "last_played INTEGER NOT NULL DEFAULT 0, lyrics BLOB, midi INTEGER NOT NULL DEFAULT 0)");
         createPlaylists(db);
         mixedMembers(db);
-        listening(db);mediaFlags(db);
+        listening(db);mediaFlags(db);previewOffsets(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
@@ -60,6 +60,10 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         if (from < 4) mixedMembers(db);
         if (from < 5) listening(db);
         if (from < 6) mediaFlags(db);
+        if (from < 7) previewOffsets(db);
+    }
+    private static void previewOffsets(SQLiteDatabase db){
+        db.execSQL("ALTER TABLE cloud_tracks ADD COLUMN preview_start INTEGER NOT NULL DEFAULT 0");
     }
     private static void mediaFlags(SQLiteDatabase db){
         db.execSQL("ALTER TABLE tracks ADD COLUMN video INTEGER NOT NULL DEFAULT 0");
@@ -93,11 +97,11 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         Map<Long,Track> result=new HashMap<>();
         SQLiteDatabase db=getWritableDatabase();
         db.execSQL("DELETE FROM cloud_tracks WHERE last_played=0 AND favorite=0 AND local_id IS NULL AND queued=0 AND NOT EXISTS (SELECT 1 FROM members WHERE cloud=cloud_tracks.id)");
-        try(Cursor c=db.rawQuery("SELECT platform,song,title,artist,album,duration,art,mid,media,kind,favorite,last_played,plays,local_id,vip FROM cloud_tracks",null)){
+        try(Cursor c=db.rawQuery("SELECT platform,song,title,artist,album,duration,art,mid,media,kind,favorite,last_played,plays,local_id,vip,preview_start FROM cloud_tracks",null)){
             while(c.moveToNext()){
                 Track t=new Track(MusicPlatform.read(c.getString(0)),c.getLong(1),c.getString(2),c.getString(3),
                         c.getString(4),c.getLong(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getInt(10)!=0,c.getLong(11));
-                t.playCount=c.getInt(12);t.sourceId=c.getLong(13);t.vip=c.getInt(14)!=0;
+                t.playCount=c.getInt(12);t.sourceId=c.getLong(13);t.vip=c.getInt(14)!=0;t.previewStartMs=c.getLong(15);
                 result.put(t.id,t);
             }
         }
@@ -107,6 +111,17 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         db.execSQL("INSERT OR IGNORE INTO cloud_tracks(id,platform,song,title,artist,album,duration,art,mid,media,kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 new Object[]{t.id,t.platform.name(),t.cloudId,t.title,t.artist,t.album,t.duration,t.artworkUrl,t.mid,t.mediaMid,t.songType});
         if(t.vip)db.execSQL("UPDATE cloud_tracks SET vip=1 WHERE id=?",new Object[]{t.id});
+        if(t.previewStartMs>0)db.execSQL("UPDATE cloud_tracks SET preview_start=? WHERE id=?",
+                new Object[]{t.previewStartMs,t.id});
+        if(t.platform==MusicPlatform.KUGOU){
+            try(Cursor row=db.rawQuery("SELECT media FROM cloud_tracks WHERE id=? AND mid=?",
+                    new String[]{Long.toString(t.id),t.mid})){
+                if(row.moveToFirst()){
+                    String old=row.isNull(0)?"":row.getString(0),merged=Kugou.mergeMedia(old,t.mediaMid);
+                    if(!merged.equals(old))db.execSQL("UPDATE cloud_tracks SET media=? WHERE id=?",new Object[]{merged,t.id});
+                }
+            }
+        }
         if(t.isBili() && !t.mediaMid.isEmpty())db.execSQL(
                 "UPDATE cloud_tracks SET media=?,kind=?,title=?,album=?,duration=?,art=? WHERE id=? AND (media IS NULL OR media='')",
                 new Object[]{t.mediaMid,t.songType,t.title,t.album,t.duration,t.artworkUrl,t.id});
