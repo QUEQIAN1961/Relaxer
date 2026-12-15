@@ -418,6 +418,12 @@ final class DiscoverView extends LinearLayout {
     }
     void loadProfile(boolean force){
         MusicPlatform p=a.platform();
+        if(p==MusicPlatform.KUGOU && a.platforms().kugouAccount()){
+            profileEntry.setVisibility(VISIBLE);
+            bindProfile(a.sound().getString("kugou.web.name",p.title),"酷狗音乐 · 网页账号",
+                    a.sound().getString("kugou.web.avatar",""));
+            return;
+        }
         boolean saved=MusicAccount.saved(p);
         profileEntry.setVisibility(saved?VISIBLE:GONE);
         if(!saved){accountLoaded=null;return;}
@@ -1159,6 +1165,9 @@ final class DiscoverView extends LinearLayout {
         adapter.notifyDataSetChanged();
     }
     void openSong(Track song){
+        if(song.platform==MusicPlatform.KUGOU && a.platforms().kugouAccount()){
+            a.platforms().kugouWeb("song",song.mid);return;
+        }
         try {
             a.startActivity(new Intent(Intent.ACTION_VIEW,
                     Uri.parse(song.platform.link(song.cloudId,song.mid))));

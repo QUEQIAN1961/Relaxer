@@ -37,6 +37,7 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("uiPolish".equals(phase)) uiPolish();
             else if ("localVideo".equals(phase)) localVideo(result);
             else if ("excerptRestore".equals(phase)) excerptRestore(result);
+            else if ("kgProfileFixture".equals(phase)) kugouProfileFixture();
             else if (phase.startsWith("kg") || phase.startsWith("qs")) publicTrack(phase,result);
             else if ("cacheWrite".equals(phase)) cacheWrite(result);
             else if ("cacheOffline".equals(phase)) cacheOffline(result);
@@ -505,6 +506,40 @@ public final class PlaybackProbe extends Instrumentation {
         }
     }
     private File cacheState(){return new File(context.getCacheDir(),"qa-cache-state");}
+    // Exercise only the Android result handler. No provider login or credentials are involved.
+    private void kugouProfileFixture()throws Exception{
+        bindAndLaunch();
+        SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        String key="kugou.web.name";
+        require(!prefs.contains(key),"fixture requires an unsigned test device");
+        ui(()->{
+            Object panel=field(activity,"platforms");
+            Object previous=field(panel,"selected");
+            Method select=method(panel.getClass(),"select",previous.getClass());
+            Method callback=method(activity.getClass(),"onActivityResult",int.class,int.class,Intent.class);
+            Field fieldId=loader.loadClass(context.getPackageName()+".KugouWeb").getDeclaredField("REQUEST");
+            fieldId.setAccessible(true);
+            int request=fieldId.getInt(null);
+            try{
+                Intent display=new Intent().putExtra("name","Relaxer QA").putExtra("avatar","");
+                callback.invoke(activity,request,android.app.Activity.RESULT_CANCELED,display);
+                callback.invoke(activity,request,android.app.Activity.RESULT_OK,new Intent().putExtra("name","  "));
+                require(!prefs.contains(key),"invalid result ignored");
+                callback.invoke(activity,request,android.app.Activity.RESULT_OK,display);
+                require("Relaxer QA".equals(prefs.getString(key,"")) &&
+                        "KUGOU".equals(field(panel,"selected").toString()),"profile and source");
+                method(activity.getClass(),"openProfile").invoke(activity);
+                require(((android.app.Dialog)field(activity,"sheet")).isShowing(),"account sheet");
+                method(activity.getClass(),"dismissSheet").invoke(activity);
+                callback.invoke(activity,request,android.app.Activity.RESULT_OK,new Intent().putExtra("logout",true));
+                require(!prefs.contains(key) && !prefs.contains("kugou.web.avatar"),"profile cleared");
+            }finally{
+                prefs.edit().remove(key).remove("kugou.web.avatar").apply();
+                select.invoke(panel,previous);
+            }
+            return null;
+        });
+    }
     private void excerptRestore(Bundle result)throws Exception{
         bindAndLaunch();
         Object song=ui(()->method(service.getClass(),"current").invoke(service));

@@ -6,7 +6,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <queries>
-        <package android:name="com.kugou.android"/>
         <package android:name="com.luna.music"/>
     </queries>
     <application android:label="Relaxer" android:icon="@drawable/relaxer" android:extractNativeLibs="true"
@@ -24,6 +23,8 @@
                 <data android:mimeType="text/plain"/>
             </intent-filter>
         </activity>
+        <activity android:name=".KugouWeb" android:exported="false" android:process=":kugou"
+            android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize"/>
         <service android:name=".PlayerService" android:exported="false"
             android:foregroundServiceType="mediaPlayback"/>
     </application>

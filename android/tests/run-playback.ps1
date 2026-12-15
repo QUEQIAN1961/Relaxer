@@ -1,6 +1,6 @@
 # Runs against the independently signed preview only on the RelaxerTest emulator.
 param([string]$JavaHome = 'C:\Software\Java17',
-      [switch]$NewPlatforms, [switch]$Restart, [switch]$UiPolish, [switch]$Interaction, [switch]$LyricStress, [switch]$PlaylistBackdrop, [switch]$PinnedSources, [switch]$VideoSync, [ValidatePattern('^BV[a-zA-Z0-9]{10}$')][string]$PortraitBv, [switch]$PlaybackCache, [switch]$LocalVideo, [ValidateSet('480x360','1080x1920','720x1280','rotated')][string]$VideoSize='480x360', [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
+      [switch]$KugouOnly, [switch]$NewPlatforms, [switch]$Restart, [switch]$UiPolish, [switch]$Interaction, [switch]$LyricStress, [switch]$PlaylistBackdrop, [switch]$PinnedSources, [switch]$VideoSync, [ValidatePattern('^BV[a-zA-Z0-9]{10}$')][string]$PortraitBv, [switch]$PlaybackCache, [switch]$LocalVideo, [ValidateSet('480x360','1080x1920','720x1280','rotated')][string]$VideoSize='480x360', [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
 $ErrorActionPreference = 'Stop'
 $sdk = Join-Path $Workspace 'tooling\sdk'
 $platform = "$sdk\platforms\android-35\android.jar"
@@ -58,9 +58,12 @@ try {
         if(!($report -match 'result=PASS actual PlayerService localVideo')){throw 'Local video failed.'}
         return
     }
-    if($NewPlatforms){
+    if($KugouOnly -or $NewPlatforms){
         $errors=@()
-        foreach($phase in @('kgStart','kgMiddle','kgFull','qsStart','qsMiddle','excerptRestore')){
+        $phases=@('kgStart','kgMiddle','kgFull')
+        if($KugouOnly){$phases+=@('kgProfileFixture')}
+        else{$phases+=@('qsStart','qsMiddle','excerptRestore')}
+        foreach($phase in $phases){
             OnTest shell am force-stop io.github.queqian1961.relaxer
             $report=OnTest shell am instrument -w -e phase $phase "$probe/$probe.PlaybackProbe"
             $report

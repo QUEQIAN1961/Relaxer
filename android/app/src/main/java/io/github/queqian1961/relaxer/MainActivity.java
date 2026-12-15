@@ -429,6 +429,7 @@ public final class MainActivity extends Activity {
     }
     void openLibrary(){navigate(LIBRARY,TRACKS);}
     void openProfile(){
+        if(platform()==MusicPlatform.KUGOU && platforms.kugouAccount()){platforms.kugouMenu();return;}
         if(!MusicAccount.saved(platform())){platforms.show();return;}
         collectionOrigin=PLAYLISTS;
         discover.openProfile();
@@ -2442,6 +2443,7 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (result != RESULT_OK || data == null) return;
+        if(request==KugouWeb.REQUEST){platforms.kugouResult(data);return;}
         if(request==FONT){if(data.getData()!=null)applyFont(data.getData());return;}
         if(request==MUSIC_TREE || request==DOWNLOAD_TREE){
             Uri tree=data.getData();
