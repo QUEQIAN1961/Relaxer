@@ -235,6 +235,7 @@ public final class MainActivity extends Activity {
                 v.setPadding(0,top,0,0);
                 menu.safeArea(0,top,0);
                 settingsBackground.insets(top,0);
+                updateChrome();
                 return insets;
             });
             getWindow().setStatusBarColor(Color.TRANSPARENT);
@@ -313,6 +314,7 @@ public final class MainActivity extends Activity {
         super.onStop();
     }
     @Override protected void onDestroy() {
+        browseBackground.playlist(null,false);
         finder.dispose();palette.dispose();
         menu.dispose();picture.close();
         if (sheet != null) sheet.dismiss();
@@ -899,7 +901,17 @@ public final class MainActivity extends Activity {
         updateChrome();
         if(expanded)updateTime();
     }
+    void refreshPlaylistBackdrop(){
+        Playlist list=page==PLAYLISTS?playlists.current:null;
+        Track first=list==null || list.ids.isEmpty() || service==null?null:service.local(list.ids.get(0));
+        Track source=first==null?null:service.origin(first);
+        discover.playlistBackdrop(source!=null?source:first);
+    }
+    void playlistBackground(Bitmap cover,boolean transition){
+        browseBackground.playlist(cover,transition && motion());
+    }
     private void updateChrome() {
+        browseBackground.playlistBand(root.getPaddingTop()+dp(topHeight()+90),settingsActive());
         visible(controls,!(showingParts && keyboard));
         boolean compact = keyboard && (page == SEARCH || page == DISCOVER || finder.open());
         // A single full-window crop extends behind the transparent status bar.
@@ -1372,6 +1384,7 @@ public final class MainActivity extends Activity {
             palette.icon(navIcon[i],on?PRIMARY:MUTED);
         }
         discover.display(page == DISCOVER, service);
+        if(page!=DISCOVER)refreshPlaylistBackdrop();
         if(landing)home.bind();
         if (page == DISCOVER || index || landing) {
             visible(songs,false);

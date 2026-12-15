@@ -29,6 +29,7 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("onlineWrite".equals(phase)) onlineWrite();
             else if ("onlineRestore".equals(phase)) onlineRestore();
             else if ("pins".equals(phase)) pinnedSources(result);
+            else if ("playlistBackdrop".equals(phase)) playlistBackdrop(result);
             else if ("interaction".equals(phase)) interaction(result);
             else if (phase.startsWith("launchTab")) checkLaunch(Integer.parseInt(phase.substring(9)),result);
             else if ("partRestore".equals(phase)) partRestore(result);
@@ -932,6 +933,90 @@ public final class PlaybackProbe extends Instrumentation {
         });
     }
 
+    @SuppressWarnings("unchecked")
+    private void playlistBackdrop(Bundle result)throws Exception{
+        bindAndLaunch();
+        String pkg=context.getPackageName();
+        Object catalog=field(activity,"discover"),bg=field(activity,"browseBackground");
+        Object net=loader.loadClass(pkg+".MusicPlatform").getEnumConstants()[0];
+        Class<?> entry=loader.loadClass(pkg+".CloudMusic$Playlist");
+        Constructor<?> make=entry.getDeclaredConstructor(net.getClass(),long.class,String.class,String.class);
+        make.setAccessible(true);
+        String a="https://p1.music.126.net/qa-red.jpg",b="https://p1.music.126.net/qa-blue.jpg";
+        Object red=make.newInstance(net,100L,"Red",a),blue=make.newInstance(net,101L,"Blue",b);
+        Object empty=make.newInstance(net,102L,"Empty","");
+        Method open=method(activity.getClass(),"openCollection",entry);
+        Method change=method(catalog.getClass(),"openCollection",entry);
+        Method refresh=method(activity.getClass(),"refreshPlaylistBackdrop");
+        android.util.LruCache<String,List<?>> pages=(android.util.LruCache<String,List<?>>)field(catalog,"pages");
+        android.util.LruCache<String,android.graphics.Bitmap> cache=
+                (android.util.LruCache<String,android.graphics.Bitmap>)field(catalog,"cache");
+        SharedPreferences settings=context.getSharedPreferences("sound",0);
+        String option="playlistBackground";
+        boolean existed=settings.contains(option),was=settings.getBoolean(option,true);
+        try{
+            ui(()->{
+                settings.edit().putBoolean(option,true).apply();
+                method(activity.getClass(),"openPlaylists").invoke(activity);
+                for(int n=100;n<=102;n++)pages.put("list:NETEASE:"+n,Collections.emptyList());
+                android.graphics.Bitmap square=android.graphics.Bitmap.createBitmap(200,200,android.graphics.Bitmap.Config.ARGB_8888);
+                square.eraseColor(0xffff0000);
+                android.graphics.Bitmap wide=android.graphics.Bitmap.createBitmap(320,180,android.graphics.Bitmap.Config.ARGB_8888);
+                wide.eraseColor(0xff0000ff);
+                cache.put("256:"+a,square);cache.put("256:"+b,wide);
+                open.invoke(activity,red);
+                change.invoke(catalog,blue);
+                return null;
+            });
+            await(()->(float)field(bg,"amount")==1,"cover fade in");
+            ui(()->{
+                android.graphics.Bitmap image=(android.graphics.Bitmap)field(bg,"cover");
+                require(image.getWidth()==192 && image.getHeight()==108,"wide aspect preserved");
+                require(image.getPixel(96,54)==0xff0000ff,"latest cover wins");
+                int h=(int)field(bg,"bandHeight");
+                android.graphics.drawable.Drawable drawable=(android.graphics.drawable.Drawable)bg;
+                int w=drawable.getBounds().width();
+                android.graphics.Bitmap sample=android.graphics.Bitmap.createBitmap(w,h+2,android.graphics.Bitmap.Config.ARGB_8888);
+                drawable.draw(new android.graphics.Canvas(sample));
+                int top=sample.getPixel(w/2,1),edge=sample.getPixel(w/2,h-1),below=sample.getPixel(w/2,h);
+                require(android.graphics.Color.blue(top)-android.graphics.Color.red(top)>60,"cover behind status bar");
+                require(Math.abs(android.graphics.Color.red(edge)-android.graphics.Color.red(below))<=2,"seamless lower edge");
+                result.putInt("bandHeightPx",h);
+                settings.edit().putBoolean(option,false).apply();refresh.invoke(activity);return null;
+            });
+            await(()->field(bg,"cover")==null,"background switch off");
+            ui(()->{settings.edit().putBoolean(option,true).apply();refresh.invoke(activity);return null;});
+            await(()->(float)field(bg,"amount")==1,"background switch on");
+            ui(()->{change.invoke(catalog,empty);return null;});
+            await(()->field(bg,"cover")==null,"empty playlist uses theme");
+            ui(()->{change.invoke(catalog,red);return null;});
+            await(()->(float)field(bg,"amount")==1,"square artwork");
+            ui(()->{
+                require(((android.graphics.Bitmap)field(bg,"cover")).getPixel(96,96)==0xffff0000,"square cover");
+                pages.put("search:0:piano",Collections.emptyList());
+                method(catalog.getClass(),"searchFor",String.class).invoke(catalog,"piano");return null;
+            });
+            await(()->field(bg,"cover")==null,"search restores theme");
+            ui(()->{activity.onBackPressed();return null;});
+            await(()->(float)field(bg,"amount")==1,"back restores cover");
+            ui(()->{activity.onBackPressed();return null;});
+            await(()->field(bg,"cover")==null,"leaving playlist clears image");
+            Class<?> track=loader.loadClass(pkg+".Track");
+            Object local=fixture(track,8_999_900_045L,"Local cover",100);
+            Method art=method(catalog.getClass(),"playlistBackdrop",track);
+            ui(()->{art.invoke(catalog,local);return null;});
+            await(()->(float)field(bg,"amount")==1,"generated cover for local audio without embedded art");
+            ui(()->{
+                android.graphics.Bitmap image=(android.graphics.Bitmap)field(bg,"cover");
+                require(image.getPixel(60,20)!=image.getPixel(60,172),"illustrated fallback has distinct colors");
+                refresh.invoke(activity);return null;
+            });
+            await(()->field(bg,"cover")==null,"back to library clears illustration");
+        }finally{
+            if(existed)settings.edit().putBoolean(option,was).commit();
+            else settings.edit().remove(option).commit();
+        }
+    }
     @SuppressWarnings("unchecked")
     private void pinnedSources(Bundle result)throws Exception{
         bindAndLaunch();

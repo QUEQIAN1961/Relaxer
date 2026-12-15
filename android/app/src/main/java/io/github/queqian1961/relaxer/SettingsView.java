@@ -312,6 +312,7 @@ final class SettingsView extends LinearLayout {
         choices(panel(),"launchTab",0,false,"首页","发现","我的");
         LinearLayout visual=panel();a.margin(visual,0,10,0,0);
         toggle(visual,R.drawable.note,ACCENT,"展开背景使用歌曲封面","coverBackground",true,a::refreshBlur);
+        toggle(visual,R.drawable.playlists,ACCENT,"歌单顶部使用封面","playlistBackground",true,a::refreshPlaylistBackdrop);
         toggle(visual,R.drawable.home,ACCENT,"Dock栏标识","dockLabels",true,a::updateDock);
         toggle(visual,R.drawable.lyrics,ACCENT,"歌词常亮","awake",false,a::keepLyricsAwake);
         item(visual,R.drawable.edit,ACCENT,"界面字体",prefs.getString("fontName","系统默认"),()->{

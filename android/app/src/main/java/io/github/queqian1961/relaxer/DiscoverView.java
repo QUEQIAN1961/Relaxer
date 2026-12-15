@@ -33,7 +33,9 @@ final class DiscoverView extends LinearLayout {
     private final MainActivity a;
     private final ExecutorService requests=Executors.newFixedThreadPool(3);
     private final ExecutorService images=Executors.newFixedThreadPool(4);
-    private Future<?> feedRequest, playlistRequest, selectionRequest;
+    private Future<?> feedRequest, playlistRequest, selectionRequest, backdropRequest;
+    private String backdropKey="";
+    private int backdropRevision;
     private final LruCache<String,List<Track>> pages=new LruCache<>(5);
     private final LruCache<String,int[]> anchors=new LruCache<>(6);
     private String pageKey;
@@ -591,6 +593,7 @@ final class DiscoverView extends LinearLayout {
         setVisibility(show?VISIBLE:GONE);
         if(!show){if(!a.homeShowing())cancelSelection();return;}
         if(!started){started=true; reload(false);}
+        else playlistBackdrop(null);
         long current=service==null || service.current()==null ? 0 : service.current().id;
         if(highlighted!=current){highlighted=current;adapter.notifyDataSetChanged();}
     }
@@ -711,9 +714,10 @@ final class DiscoverView extends LinearLayout {
         setChartLoading(false);
         top.setMinimumHeight(sameHeader && result.isEmpty() && offset<0?list.getHeight()-offset:0);
         songs=result;
-        if(collection>0){
-            a.playlistCount(source(),collection,result.size());
-            if(bili() && collectionCover.isEmpty() && !result.isEmpty())collectionCover=result.get(0).artworkUrl;
+        if(collection>0)a.playlistCount(source(),collection,result.size());
+        if(collection!=0 && collectionCover.isEmpty() && !result.isEmpty()){
+            collectionCover=result.get(0).artworkUrl;
+            if(active)playlistBackdrop(null);
         }
         playList.setEnabled(!result.isEmpty());copyList.setEnabled(!result.isEmpty());
         if(collection>0 || detail!=null)copyList.setContentDescription("歌单操作，共"+result.size()+"首");
@@ -738,6 +742,7 @@ final class DiscoverView extends LinearLayout {
         cancelSelection();
         remember();
         pageKey=key();
+        if(active)playlistBackdrop(null);
         if(refresh){pages.remove(pageKey);anchors.remove(pageKey);}
         if(feedRequest!=null)feedRequest.cancel(true);
         int direction=slide;slide=0;
@@ -857,8 +862,52 @@ final class DiscoverView extends LinearLayout {
         });
     }
 
+    // Use the same decoded tier as the playlist card, including pinned lists from another provider.
+    void playlistBackdrop(Track first){
+        if(closed)return;
+        boolean online=active && collection!=0;
+        String url=online?collectionCover:"";
+        String folder=online && bili()?"bili-folder:"+collection:"";
+        Bitmap card=folder.isEmpty()?null:cache.get(folder);
+        String source=card!=null?folder:first!=null?CoverStore.key(first):url;
+        if(first!=null && source.isEmpty())source="illustration:"+first.title.hashCode();
+        if(!a.sound().getBoolean("playlistBackground",true))source="";
+        if(source.equals(backdropKey))return;
+        backdropKey=source;
+        int generation=++backdropRevision;
+        if(backdropRequest!=null){backdropRequest.cancel(true);backdropRequest=null;}
+        if(source.isEmpty()){a.playlistBackground(null,true);return;}
+        String key="backdrop:"+source;
+        Bitmap ready=cache.get(key);
+        if(ready!=null){a.playlistBackground(ready,true);return;}
+        a.playlistBackground(null,false);
+        Bitmap cached=card!=null?card:cache.get("256:"+source);
+        backdropRequest=images.submit(()->{
+            Bitmap base=cached!=null?cached:first!=null?CoverStore.load(a,first,256):CoverStore.load(a,url,256);
+            if(Thread.currentThread().isInterrupted())return;
+            if(base==null && first!=null && first.cloudId==0){
+                // Match the generated illustration in the library when there is no embedded picture.
+                base=Bitmap.createBitmap(192,192,Bitmap.Config.ARGB_8888);
+                MusicArtwork illustration=new MusicArtwork(MusicArtwork.COVER,first.title.hashCode());
+                illustration.setBounds(0,0,base.getWidth(),base.getHeight());
+                illustration.draw(new android.graphics.Canvas(base));
+            }
+            if(base==null)return;
+            Bitmap blurred=CoverBlur.playlist(base);
+            if(blurred==null)return;
+            main.post(()->{
+                if(closed || generation!=backdropRevision)return;
+                cache.put(key,blurred);
+                a.playlistBackground(blurred,true);
+            });
+        });
+    }
     int coverCacheBytes(){return cache.size();}
     void clearCoverCache(){
+        ++backdropRevision;
+        if(backdropRequest!=null)backdropRequest.cancel(true);
+        backdropKey="";
+        a.playlistBackground(null,false);
         cache.evictAll();
         waiting.clear();
     }
