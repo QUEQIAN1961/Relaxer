@@ -245,6 +245,9 @@ final class LyricView extends FrameLayout {
         @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
             super.onLayout(changed,l,t,r,b);
             if(above>0)for(int i=0;i<getChildCount();i++)getChildAt(i).offsetTopAndBottom(above);
+            // Setting either pivot disables Android's automatic centering on both axes.
+            // Keep every scale animation centered, including after list row reuse and resizing.
+            setPivotX((r-l)*.5f);
             setPivotY(center);
         }
         void bind(String line,int index){

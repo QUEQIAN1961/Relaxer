@@ -222,13 +222,42 @@ public final class PlaybackProbe extends Instrumentation {
         if(row==null)return 10000;
         return Math.abs(row.getTop()+(int)field(row,"center")-list.getHeight()/2);
     }
+    // Check the visual center after the row transform. Gravity alone cannot catch
+    // a non-current line shrinking towards the left edge instead of its center.
+    private void checkLyricX(android.widget.ListView list,Bundle result){
+        int samples=result.getInt("lyricLinesChecked");
+        float max=result.getFloat("horizontalErrorPx");
+        for(int i=0;i<list.getChildCount();i++){
+            android.view.ViewGroup row=(android.view.ViewGroup)list.getChildAt(i);
+            for(int j=0;j<row.getChildCount();j++){
+                android.widget.TextView label=(android.widget.TextView)row.getChildAt(j);
+                if(label.getVisibility()!=0)continue;
+                android.text.Layout layout=label.getLayout();
+                require(layout!=null,"lyric label layout");
+                for(int l=0;l<layout.getLineCount();l++){
+                    float x=(layout.getLineLeft(l)+layout.getLineRight(l))*.5f;
+                    float[] point={label.getX()+label.getCompoundPaddingLeft()+x-label.getScrollX(),0};
+                    row.getMatrix().mapPoints(point);
+                    float dx=row.getLeft()+point[0]-list.getWidth()*.5f;
+                    max=Math.max(max,Math.abs(dx));
+                    require(Math.abs(dx)<=2,"lyric dx="+dx+"px scale="+row.getScaleX()+" pivot="+row.getPivotX());
+                    samples++;
+                }
+            }
+        }
+        result.putInt("lyricLinesChecked",samples);
+        result.putFloat("horizontalErrorPx",max);
+    }
     private void centeredLyrics(Bundle result)throws Exception{
         Object lines=field(activity,"lines");
         Class<?> type=loader.loadClass(context.getPackageName()+".Lyrics");
         Method bind=method(lines.getClass(),"bind",type),position=method(lines.getClass(),"position",int.class);
         StringBuilder text=new StringBuilder();
         for(int i=0;i<32;i++)text.append("[00:").append(i).append("]Line ").append(i).append(i%5==0?" longer lyrics that wrap over two lines":"").append("\n");
-        Object lyrics=method(type,"parse",byte[].class).invoke(null,(Object)text.toString().getBytes("UTF-8"));
+        Method parse=method(type,"parse",byte[].class);
+        Object original=parse.invoke(null,(Object)text.toString().getBytes("UTF-8"));
+        Object translated=parse.invoke(null,(Object)"[00:01]第一段译文\n[00:15]中间的译文\n[00:31]最后一句".getBytes("UTF-8"));
+        Object lyrics=method(type,"translated",type).invoke(original,translated);
         android.widget.ListView list=(android.widget.ListView)field(lines,"list");
         ui(()->{
             setField(activity,"showLyrics",false);
@@ -240,8 +269,10 @@ public final class PlaybackProbe extends Instrumentation {
         Thread.sleep(450);
         for(int i:new int[]{0,1,30,31,15}){
             ui(()->{position.invoke(lines,i*1000+100);return null;});
-            Thread.sleep(450);
-            int diff=ui(()->centerError(list,i));
+            Thread.sleep(110);
+            ui(()->{checkLyricX(list,result);return null;});
+            Thread.sleep(340);
+            int diff=ui(()->{checkLyricX(list,result);return centerError(list,i);});
             result.putInt("centerPx"+i,diff);
             require(diff<=2,"lyric "+i+" center error "+diff);
         }
@@ -256,6 +287,7 @@ public final class PlaybackProbe extends Instrumentation {
             require((Boolean)field(lines,"browsing"),"finger held more than 3s");
             int focus=(int)field(lines,"focus");
             require(focus!=15,"manual drag preview");
+            checkLyricX(list,result);
             position.invoke(lines,16100);
             require((int)field(lines,"focus")==focus,"clock never steals preview");
             sendTouch(list,t,SystemClock.uptimeMillis(),1,list.getHeight()*.45f);
@@ -273,6 +305,7 @@ public final class PlaybackProbe extends Instrumentation {
         Thread.sleep(2650);
         ui(()->{
             require((Boolean)field(lines,"browsing"),"second drag restarts the timer");
+            checkLyricX(list,result);
             position.invoke(lines,20100);
             return null;
         });
@@ -281,7 +314,8 @@ public final class PlaybackProbe extends Instrumentation {
         result.putLong("returnAfterMs",elapsed);
         require(elapsed>=2950 && elapsed<3400,"release countdown "+elapsed);
         Thread.sleep(450);
-        require(ui(()->centerError(list,20))<=2,"latest playing row recentered");
+        require(ui(()->{checkLyricX(list,result);return centerError(list,20);})<=2,"latest playing row recentered");
+        require(result.getInt("lyricLinesChecked")>0,"measured horizontal alignment");
     }
     private void exercise() throws Exception {
         bindAndLaunch();
