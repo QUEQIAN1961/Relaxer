@@ -386,6 +386,7 @@ public final class SessionProbe extends Instrumentation {
         Bundle report=new Bundle();
         try {
             check(getTargetContext().getPackageName().equals("io.github.queqian1961.relaxer.sessionprobe"));
+            KugouTransport.desktop=phase.startsWith("desktopKg");
             MusicAccount.init(getTargetContext());
             SharedPreferences store=getTargetContext().getSharedPreferences("music_sessions",0);
             switch(phase){
@@ -420,6 +421,46 @@ public final class SessionProbe extends Instrumentation {
                         check(db.savedCloud().isEmpty() && db.all().size()==1);
                     }
                     break;
+                case "desktopKgLogin":{
+                    ScanLogin scan=new ScanLogin(KUGOU,getTargetContext());
+                    check(scan.start().getWidth()>80);
+                    check(scan.desktopState(new JSONObject("{status:5}"))==ScanLogin.State.EXPIRED);
+                    check(scan.desktopState(new JSONObject("{status:3}"))==ScanLogin.State.CANCELED);
+                    try{scan.desktopState(new JSONObject("{status:4,userid:123}"));throw new AssertionError();}
+                    catch(ScanLogin.Failure expected){}
+                    check(scan.poll()==ScanLogin.State.WAIT && scan.poll()==ScanLogin.State.SCANNED);
+                    check(!MusicAccount.saved(KUGOU));
+                    check(scan.poll()==ScanLogin.State.APPROVED && scan.poll()==ScanLogin.State.APPROVED);
+                    check(KugouTransport.polls==3);
+                    MusicAccount user=scan.verify();
+                    check(user.name.equals("昵称") && user.type==1 && user.uid.equals("123"));
+                    MusicAccount.accept(user,user.seal());
+                    check(!store.getString("KUGOU","").contains("sample-only"));
+                    java.util.List<CatalogItem> mine=CatalogItem.mine(KUGOU);
+                    check(mine.size()==2 && !mine.get(0).subscribed && mine.get(1).subscribed);
+                    store.edit().putLong("desktop_list",mine.get(0).id).commit();
+                    break;
+                }
+                case "desktopKgRestore":{
+                    MusicAccount user=MusicAccount.current(KUGOU);
+                    check(user.verified().name.equals("更新昵称"));
+                    CatalogItem info=CatalogItem.profile(user);
+                    check(info.title.equals("更新昵称") && info.vip && info.cover.endsWith("avatar.jpg"));
+                    long id=store.getLong("desktop_list",0);
+                    java.util.List<Track> songs=CloudMusic.songs(KUGOU,0,id,"");
+                    check(songs.size()==2 && songs.get(0).title.equals("测试") && songs.get(1).artist.equals("乙") && songs.get(0).vip);
+                    check(CloudMusic.daily(getTargetContext(),KUGOU).get(0).id==songs.get(0).id);
+                    Quality.Source full=Kugou.resolve(songs.get(0),3,false);
+                    check(!full.preview && !full.downloadable && KugouTransport.mediaCalls==4);
+                    Quality.Source allowed=Kugou.resolve(songs.get(0),1,true);
+                    check(!allowed.preview && allowed.downloadable && KugouTransport.mediaCalls==6);
+                    MusicAccount other=new MusicAccount(KUGOU,"other-test","102","other",0);
+                    MusicAccount.accept(other,other.seal());
+                    try{CloudMusic.songs(KUGOU,0,id,"");throw new AssertionError();}
+                    catch(CloudMusic.StreamError expected){}
+                    MusicAccount.forget(KUGOU);
+                    break;
+                }
                 case "kugouFixtures":{
                     Kugou.fixtures();
                     String id="0123456789abcdef0123456789abcdef";

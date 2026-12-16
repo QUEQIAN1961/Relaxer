@@ -253,6 +253,13 @@ public final class MainActivity extends Activity {
             }
         }
         if(state==null)receiveShare(getIntent());
+        else if(getLastNonConfigurationInstance() instanceof PlatformPanel.KugouScan){
+            PlatformPanel.KugouScan previous=(PlatformPanel.KugouScan)getLastNonConfigurationInstance();
+            root.post(()->{if(!isFinishing() && !isDestroyed())platforms.resumeKugou(previous);});
+        }
+    }
+    @Override public Object onRetainNonConfigurationInstance(){
+        return platforms.activeKugou();
     }
     @Override protected void onNewIntent(Intent intent){
         super.onNewIntent(intent);

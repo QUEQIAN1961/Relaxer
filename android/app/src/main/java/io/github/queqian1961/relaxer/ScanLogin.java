@@ -36,10 +36,14 @@ final class ScanLogin {
         if(platform!=MusicPlatform.QQ){
             String link;
             if(platform==MusicPlatform.KUGOU){
-                JSONObject data=KugouApi.data(KugouApi.call("/qr",null,new JSONObject()));
-                key=data.getString("ticket");link=data.getString("qrcode");
+                if(KugouApi.desktop()){
+                    key=KugouDesktop.challenge();link=KugouDesktop.link(key);
+                }else{
+                    JSONObject data=KugouApi.data(KugouApi.call("/qr",null,new JSONObject()));
+                    key=data.isNull("ticket")?"":data.getString("ticket");link=data.getString("qrcode");
+                }
                 Uri target=Uri.parse(link);
-                if(key.isEmpty() || data.isNull("ticket") || !"https".equals(target.getScheme()) ||
+                if(key.isEmpty() || !"https".equals(target.getScheme()) ||
                         target.getHost()==null || !(target.getHost().equals("kugou.com") || target.getHost().endsWith(".kugou.com")))
                     throw new Failure("酷狗二维码无效，请刷新");
             }else if(platform==MusicPlatform.BILIBILI){
@@ -138,6 +142,24 @@ final class ScanLogin {
             default:throw NeteaseApi.rejected(code);
         }
     }
+    State desktopState(JSONObject result)throws IOException{
+        String state=result.optString("status");
+        switch(state){
+            case "0":case "5":case "expired":return State.EXPIRED;
+            case "3":case "refused":case "canceled":return State.CANCELED;
+            case "1":case "new":return State.WAIT;
+            case "2":case "scanned":return State.SCANNED;
+            case "4":
+                String uid=Kugou.text(result,"userid"),token=Kugou.text(result,"token");
+                if(!uid.matches("[1-9][0-9]{0,17}") || token.isEmpty())
+                    throw new Failure("酷狗未返回完整登录信息，请重新扫码");
+                String name=KugouDesktop.profileName(result);
+                account=new MusicAccount(platform,token,uid,name.isEmpty()?"酷狗账号 "+uid:name,
+                        KugouDesktop.member(result)?1:0,KugouDesktop.picture(result));
+                return State.APPROVED;
+            default:throw new Failure("酷狗扫码状态异常，请刷新二维码");
+        }
+    }
     State kugouState(JSONObject reply)throws IOException,JSONException{
         switch(reply.getInt("error_code")){
             case 200300:case 200304:return State.WAIT;
@@ -153,8 +175,9 @@ final class ScanLogin {
                 return State.APPROVED;
         }
     }
-    State poll() throws IOException,JSONException {
-        if(platform==MusicPlatform.KUGOU)return kugouState(KugouApi.call("/poll",null,new JSONObject().put("ticket",key)));
+    synchronized State poll() throws IOException,JSONException {
+        if(platform==MusicPlatform.KUGOU && account!=null)return State.APPROVED;
+        if(platform==MusicPlatform.KUGOU)return KugouApi.desktop()?desktopState(KugouDesktop.poll(key)):kugouState(KugouApi.call("/poll",null,new JSONObject().put("ticket",key)));
         if(platform==MusicPlatform.BILIBILI){
             return biliState(biliRequest(key));
         }
@@ -240,6 +263,9 @@ final class ScanLogin {
     }
     MusicAccount verify() throws IOException,JSONException {
         if(account==null)throw new Failure("未取得音乐账号，请重新扫码");
+        // The desktop QR confirmation itself returns the verified identity. Catalogue
+        // availability must not decide whether a successful login is saved.
+        if(platform==MusicPlatform.KUGOU && KugouApi.desktop())return account;
         MusicAccount verified=account.verified();
         if(verified==null)throw new Failure("已确认扫码，但账号验证未通过，请重新扫码");
         return verified;

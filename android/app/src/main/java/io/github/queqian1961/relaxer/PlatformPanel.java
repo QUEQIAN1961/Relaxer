@@ -109,12 +109,12 @@ final class PlatformPanel {
             boolean saved=MusicAccount.saved(p);
             boolean browser=p==MusicPlatform.KUGOU && kugouAccount();
             if(browser)status.setText(a.sound().getString("kugou.web.name","酷狗网页账号"));
-            TextView login=a.label(saved || browser?"账号":p==MusicPlatform.QISHUI?"官方应用":"登录",14,on?ACCENT:INK,true);
+            TextView login=a.label(browser?"同步":saved?"账号":p==MusicPlatform.QISHUI?"官方应用":"登录",14,on?ACCENT:INK,true);
             login.setGravity(Gravity.CENTER);a.buttonBg(login,on?EMPHASIS:RAISED,22);
-            login.setContentDescription(browser?"管理酷狗网页账号":p==MusicPlatform.KUGOU && !saved?"酷狗音乐扫码登录":p==MusicPlatform.QISHUI?p.title+"官方应用与登录说明":(saved?"管理":"登录")+p.title+(saved?"账号":""));
+            login.setContentDescription(browser?"扫码同步酷狗歌单":p==MusicPlatform.KUGOU && !saved?"酷狗音乐扫码登录":p==MusicPlatform.QISHUI?p.title+"官方应用与登录说明":(saved?"管理":"登录")+p.title+(saved?"账号":""));
             a.add(row,login,p==MusicPlatform.QISHUI?78:64,44,0);
             row.setOnClickListener(v->{a.dismissSheet();select(p);});
-            login.setOnClickListener(v->{if(browser)kugouMenu();else if(saved)manage(p);else login(p);});
+            login.setOnClickListener(v->{if(saved)manage(p);else login(p);});
             if(saved){
                 workers.execute(()->{
                     MusicAccount account=MusicAccount.current(p);
@@ -149,6 +149,7 @@ final class PlatformPanel {
         TextView state=a.label("正在验证登录状态…",14,MUTED,false);
         a.add(panel,state,FILL,40,0);a.margin(state,22,0,16,0);
         a.option(panel,R.drawable.playlists,"我的云端歌单",()->mine(p));
+        if(p==MusicPlatform.KUGOU)a.option(panel,R.drawable.playlists,"导入桌面歌单",a::importKugouList);
         a.option(panel,R.drawable.refresh,"重新登录",()->login(p));
         a.option(panel,R.drawable.close,"退出登录",()->a.confirm("退出"+p.title+"？",
                 "清除此设备上的登录信息和该平台的在线播放队列。其他平台账号和本地歌单会保留。","退出登录",()->{
@@ -195,7 +196,6 @@ final class PlatformPanel {
         dialog.setOnDismissListener(d->task.cancel(true));
     }
     void login(MusicPlatform p){
-        if(p==MusicPlatform.KUGOU && !KugouApi.enabled()){kugouWeb("login","");return;}
         if(p==MusicPlatform.QISHUI){officialLogin(p);return;}
         if(p==MusicPlatform.QQ){webLogin(false);return;}
         qrLogin(p);
@@ -203,7 +203,7 @@ final class PlatformPanel {
     boolean hasProfile(){
         return MusicAccount.saved(selected) || selected==MusicPlatform.KUGOU && kugouAccount();
     }
-    boolean kugouAccount(){return !KugouApi.enabled() && a.sound().contains("kugou.web.name");}
+    boolean kugouAccount(){return !MusicAccount.saved(MusicPlatform.KUGOU) && a.sound().contains("kugou.web.name");}
     void kugouWeb(String mode,String hash){
         a.dismissSheet();
         a.startActivityForResult(new android.content.Intent(a,KugouWeb.class)
@@ -231,12 +231,13 @@ final class PlatformPanel {
     }
     void kugouMenu(){
         LinearLayout panel=a.sheetContent(a.sound().getString("kugou.web.name","酷狗音乐"));
-        TextView info=a.label("酷狗网页登录仅在内置网页中生效。",14,MUTED,false);
+        TextView info=a.label("扫码登录后可查看酷狗自建和收藏歌单。",14,MUTED,false);
         a.pad(info,22,0);a.add(panel,info,FILL,40,0);
         if(selected==MusicPlatform.KUGOU && !a.catalog().atProfile())
             a.option(panel,R.drawable.playlists,"我的酷狗歌单",a::openProfile);
+        a.option(panel,R.drawable.playlists,"导入桌面歌单",a::importKugouList);
         a.option(panel,R.drawable.kugou,"查看酷狗网页账号",()->kugouWeb("account",""));
-        a.option(panel,R.drawable.refresh,"重新登录",()->kugouWeb("again",""));
+        a.option(panel,R.drawable.refresh,"扫码同步云端歌单",()->login(MusicPlatform.KUGOU));
         a.option(panel,R.drawable.close,"退出登录",()->kugouWeb("logout",""));
         a.presentSheet();
     }
@@ -264,7 +265,28 @@ final class PlatformPanel {
     private void biliWeb(){
         new MusicAuthorization(a,workers,false).showBilibili(this::biliWeb,()->qrLogin(MusicPlatform.BILIBILI));
     }
+    // Keep a live challenge across rotation only. Never persist QR codes or the Activity.
+    static final class KugouScan {
+        final ScanLogin login=new ScanLogin(MusicPlatform.KUGOU,null);
+        Bitmap code;
+        long expires;
+        boolean scanned;
+        volatile boolean finished;
+        synchronized Bitmap start()throws Exception{
+            if(code==null){code=login.start();expires=SystemClock.elapsedRealtime()+150000;}
+            return code;
+        }
+    }
+    private KugouScan currentScan;
+    private Dialog currentDialog;
+    KugouScan activeKugou(){
+        return currentScan!=null && !currentScan.finished && alive(currentDialog)?currentScan:null;
+    }
+    void resumeKugou(KugouScan scan){qrLogin(MusicPlatform.KUGOU,scan);}
     private void qrLogin(MusicPlatform p){
+        qrLogin(p,p==MusicPlatform.KUGOU?new KugouScan():null);
+    }
+    private void qrLogin(MusicPlatform p,KugouScan pending){
         LinearLayout panel=a.sheetContent("登录"+p.title);
         boolean wide=a.landscape();
         int size=Math.max(124,Math.min(wide?178:212,a.availableDp()-(wide?120:245)));
@@ -295,18 +317,19 @@ final class PlatformPanel {
         }
         // Allow a single phone to use the provider's album scanner. Never save an image automatically.
         Dialog dialog=a.presentSheet();
+        if(pending!=null){currentScan=pending;currentDialog=dialog;}
         Future<?> task=workers.submit(()->{
             try{
-                ScanLogin scan=new ScanLogin(p,a);
-                Bitmap bitmap=p==MusicPlatform.QQ?scan.withRetry(scan::start,"无法获取QQ二维码，请检查网络后刷新"):scan.start();
+                ScanLogin scan=pending!=null?pending.login:new ScanLogin(p,a);
+                Bitmap bitmap=pending!=null?pending.start():p==MusicPlatform.QQ?scan.withRetry(scan::start,"无法获取QQ二维码，请检查网络后刷新"):scan.start();
                 String waiting="请用"+(p==MusicPlatform.QQ?"手机QQ":p.title+"App")+"扫码并确认";
                 ui.post(()->{
                     if(!alive(dialog))return;
                     image.setImageBitmap(bitmap);image.setVisibility(View.VISIBLE);
-                    status.setText(waiting);
+                    status.setText(pending!=null && pending.scanned?"已扫码，请在手机上确认":waiting);
                 });
-                long expires=SystemClock.elapsedRealtime()+150000;
-                boolean scanned=false;
+                long expires=pending!=null?pending.expires:SystemClock.elapsedRealtime()+150000;
+                boolean scanned=pending!=null && pending.scanned;
                 while(SystemClock.elapsedRealtime()<expires){
                     Thread.sleep(1900);
                     if(SystemClock.elapsedRealtime()>=expires)break;
@@ -317,6 +340,7 @@ final class PlatformPanel {
                     if(result==ScanLogin.State.CANCELED){end(dialog,image,status,"登录已取消，可刷新重试");return;}
                     if(result==ScanLogin.State.SCANNED || result==ScanLogin.State.WAIT){
                         scanned|=result==ScanLogin.State.SCANNED;
+                        if(pending!=null)pending.scanned=scanned;
                         String text=scanned?"已扫码，请在手机上确认":waiting;
                         ui.post(()->{if(alive(dialog) && !text.contentEquals(status.getText()))status.setText(text);});
                         continue;
@@ -333,6 +357,7 @@ final class PlatformPanel {
                     ui.post(()->{
                         if(!alive(dialog))return;
                         MusicAccount.accept(account,encrypted);
+                        if(p==MusicPlatform.KUGOU)a.sound().edit().remove("kugou.web.name").remove("kugou.web.avatar").apply();
                         dialog.dismiss();
                         if(p==selected)a.platformChanged(false);else select(p);
                         a.notice(p.title+"登录成功"+(account.name.isEmpty()?"":" · "+account.name));
@@ -344,12 +369,16 @@ final class PlatformPanel {
             catch(ScanLogin.Failure failure){end(dialog,image,status,failure.getMessage());}
             catch(Exception | LinkageError unavailable){end(dialog,image,status,"无法获取登录二维码，请检查网络后刷新");}
         });
-        dialog.setOnDismissListener(d->{task.cancel(true);image.setImageDrawable(null);});
+        dialog.setOnDismissListener(d->{
+            task.cancel(true);image.setImageDrawable(null);
+            if(currentDialog==dialog){currentScan=null;currentDialog=null;}
+        });
         retry.setOnClickListener(v->qrLogin(p));
     }
     private void end(Dialog dialog,ImageView image,TextView status,String text){
         ui.post(()->{
             if(!alive(dialog))return;
+            if(currentDialog==dialog)currentScan.finished=true;
             image.setImageDrawable(null);image.setBackground(a.rounded(SOFT,18));
             image.setVisibility(View.VISIBLE);image.setImageResource(R.drawable.refresh);a.palette.icon(image,MUTED);
             a.pad(image,48,48);status.setText(text);

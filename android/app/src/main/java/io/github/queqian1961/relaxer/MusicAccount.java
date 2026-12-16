@@ -17,9 +17,13 @@ final class MusicAccount {
     private static final EnumMap<MusicPlatform,MusicAccount> accounts=new EnumMap<>(MusicPlatform.class);
     private static SharedPreferences vault;
     final MusicPlatform platform;
-    final String token,uid,name;
+    final String token,uid,name,avatar;
     final int type;
     MusicAccount(MusicPlatform p,String token,String uid,String name,int type) throws IOException {
+        this(p,token,uid,name,type,"");
+    }
+    MusicAccount(MusicPlatform p,String token,String uid,String name,int type,String avatar)throws IOException{
+        this.avatar=avatar;
         if(token==null || token.isEmpty() || token.length()>8192 || token.matches("(?s).*[;\\s\\p{Cntrl}].*")
                 || !uid.matches("[0-9]{1,22}"))throw new IOException("Invalid session");
         this.platform=p;this.token=token;this.uid=uid;this.name=name;this.type=type;
@@ -51,7 +55,7 @@ final class MusicAccount {
             cipher.updateAAD(binding(p));
             JSONObject json=new JSONObject(new String(cipher.doFinal(data,12,data.length-12),StandardCharsets.UTF_8));
             MusicAccount account=new MusicAccount(p,json.getString("token"),json.getString("uid"),
-                    json.optString("name"),json.optInt("type",2));
+                    json.optString("name"),json.optInt("type",2),json.optString("avatar"));
             accounts.put(p,account);return account;
         }catch(GeneralSecurityException | JSONException | IOException | RuntimeException invalid){return null;}
     }
@@ -63,7 +67,7 @@ final class MusicAccount {
         return (p==MusicPlatform.KUGOU?p.name()+":"+KugouApi.binding():p.name()).getBytes(StandardCharsets.UTF_8);
     }
     synchronized String seal() throws GeneralSecurityException,IOException,JSONException {
-        byte[] plain=new JSONObject().put("token",token).put("uid",uid).put("name",name).put("type",type)
+        byte[] plain=new JSONObject().put("token",token).put("uid",uid).put("name",name).put("type",type).put("avatar",avatar)
                 .toString().getBytes(StandardCharsets.UTF_8);
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE,key());
@@ -71,6 +75,16 @@ final class MusicAccount {
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         bytes.write(cipher.getIV());bytes.write(cipher.doFinal(plain));
         return Base64.encodeToString(bytes.toByteArray(),Base64.NO_WRAP);
+    }
+    static void updateKugouProfile(MusicAccount current,MusicAccount fresh)throws IOException,JSONException{
+        if(current.type==fresh.type && current.name.equals(fresh.name) && current.avatar.equals(fresh.avatar))return;
+        String sealed;
+        try{sealed=fresh.seal();}catch(GeneralSecurityException unavailable){return;}
+        synchronized(MusicAccount.class){
+            // Preserve identity checks on catalogue requests already in flight.
+            if(accounts.get(MusicPlatform.KUGOU)==current)
+                vault.edit().putString(MusicPlatform.KUGOU.name(),sealed).apply();
+        }
     }
     static synchronized void accept(MusicAccount account,String sealed){
         accounts.put(account.platform,account);
@@ -85,6 +99,9 @@ final class MusicAccount {
     MusicAccount verified() throws IOException,JSONException {
         if(platform==MusicPlatform.KUGOU){
             try{
+                if(KugouApi.desktop()){
+                    return KugouDesktop.profile(this);
+                }
                 CatalogItem profile=KugouApi.profile(this);
                 return new MusicAccount(platform,token,uid,profile.title,type);
             }catch(KugouApi.Expired expired){return null;}

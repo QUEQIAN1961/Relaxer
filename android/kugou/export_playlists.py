@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def export(database, destination):
-    fields = ("id", "title", "artist", "album", "albumId", "duration", "cover",
+    fields = ("id", "title", "artist", "album", "albumId", "audioId", "duration", "cover",
               "thumbnail", "requiresSubscription")
     db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)
     try:

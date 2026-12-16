@@ -185,7 +185,7 @@ final class DiscoverView extends LinearLayout {
         a.add(top,profileHeader,FILL,WRAP,0);a.margin(profileHeader,16,6,16,14);
         kugouActions=a.row();
         TextView manage=a.label("账号管理",14,INK,true);
-        TextView desktop=a.label("导入桌面歌单",14,ACCENT,true);
+        TextView desktop=a.label("扫码同步云端歌单",14,ACCENT,true);
         for(TextView action:new TextView[]{desktop,manage}){
             action.setGravity(Gravity.CENTER);
             a.buttonBg(action,action==manage?SOFT:SELECTED,18);
@@ -193,7 +193,7 @@ final class DiscoverView extends LinearLayout {
         }
         a.margin(manage,10,0,0,0);
         manage.setOnClickListener(v->a.platforms().kugouMenu());
-        desktop.setOnClickListener(v->a.importKugouList());
+        desktop.setOnClickListener(v->a.platforms().login(MusicPlatform.KUGOU));
         a.add(top,kugouActions,FILL,44,0);a.margin(kugouActions,16,0,16,14);
         kugouActions.setVisibility(GONE);
         groupIndex=state==null?0:state.getInt("profileGroup",0);

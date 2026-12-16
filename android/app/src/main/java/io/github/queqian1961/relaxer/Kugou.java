@@ -18,7 +18,7 @@ final class Kugou {
     private static MusicHttp.Reply get(String url)throws IOException{
         return MusicHttp.fetch(url,null,null,MusicHttp.MAX_JSON);
     }
-    private static String text(JSONObject o,String... keys){
+    static String text(JSONObject o,String... keys){
         if(o!=null)for(String key:keys){
             if(o.isNull(key))continue;
             String value=o.optString(key).trim();
@@ -30,7 +30,7 @@ final class Kugou {
         String value=text(o,keys);
         return value.matches(HASH)?value.toUpperCase(Locale.ROOT):"";
     }
-    private static String cover(String raw){
+    static String cover(String raw){
         return KUGOU.media(raw.replace("{size}","400")
                 .replace("http://imge.kugou.com/","https://imgessl.kugou.com/"),false);
     }
@@ -47,39 +47,79 @@ final class Kugou {
         if(!url.matches("https?://(?:www|m)\\.kugou\\.com/mixsong/[a-zA-Z0-9]{1,40}\\.html"))return "";
         return url.substring(url.lastIndexOf('/')+1,url.length()-5);
     }
-    private static Track track(JSONObject o){
+    private static String variant(JSONObject row,JSONObject audio,int level,String... keys){
+        for(JSONObject source:audio==row?new JSONObject[]{row}:new JSONObject[]{audio,row}){
+            String direct=hash(source,keys);
+            if(!direct.isEmpty())return direct;
+            JSONArray alternatives=source.optJSONArray("relate_goods");
+            for(int i=0;alternatives!=null && i<alternatives.length();i++){
+                JSONObject choice=alternatives.optJSONObject(i);
+                if(choice!=null && choice.optInt("level")==level)return hash(choice,"hash","FileHash","filehash");
+            }
+        }
+        return "";
+    }
+    private static String artistNames(JSONObject row){
+        for(String key:new String[]{"singerinfo","singer_info","singers","authors","artists","author_info"}){
+            JSONObject single=row.optJSONObject(key);
+            if(single!=null)return text(single,"name","author_name","singer_name");
+            JSONArray singers=row.optJSONArray(key);
+            if(singers==null)continue;
+            Set<String> names=new LinkedHashSet<>();
+            for(int i=0;i<singers.length();i++){
+                String name=singers.optJSONObject(i)==null?singers.optString(i,""):
+                        text(singers.optJSONObject(i),"name","author_name","singer_name");
+                if(!name.isEmpty())names.add(name);
+            }
+            if(!names.isEmpty())return String.join(" / ",names);
+        }
+        return "";
+    }
+    static Track track(JSONObject o){
         if(o==null)return null;
         JSONObject audio=o.optJSONObject("audio_info"),albumInfo=o.optJSONObject("album_info");
         if(audio==null)audio=o;
-        String id=hash(audio,"FileHash","hash","Hash","HASH");
+        String id=hash(audio,"FileHash","hash","Hash","HASH","hash_128","audio_hash","filehash");
+        if(id.isEmpty())id=hash(o,"hash","FileHash","filehash","fileHash","audio_hash","hash_128");
         if(id.isEmpty())return null;
         String title=clean(text(o,"SongName","songname","song_name","audio_name"));
         String artist=clean(text(o,"SingerName","singername","singer_name","author_name","h5_author_name"));
-        String file=clean(text(o,"FileName","filename"));
+        String file=clean(text(o,"FileName","filename","name"));
+        if(file.isEmpty())file=clean(text(audio,"audio_name","songname","name"));
+        if(title.contains(" - ") && artist.isEmpty() && o.has("audio_name")){file=title;title="";}
+        if(artist.isEmpty())artist=artistNames(o);
         int divider=file.indexOf(" - ");
         if(artist.isEmpty() && divider>0)artist=file.substring(0,divider).trim();
-        if(title.isEmpty())title=divider>0?file.substring(divider+3).trim():file;
+        if(title.isEmpty()){
+            title=divider>0?file.substring(divider+3).trim():file;
+            title=title.replaceFirst("(?i)\\.(mp3|flac|ogg|m4a|wav|aac|ape)$","").trim();
+        }
         if(title.isEmpty())return null;
         JSONObject meta=o.optJSONObject("trans_param");
         String art=text(meta,"union_cover");
         if(art.isEmpty())art=text(o,"album_sizable_cover","AlbumImage","Image","imgurl");
-        if(art.isEmpty())art=text(albumInfo,"cover");
+        if(art.isEmpty())art=text(albumInfo,"cover","sizable_cover","album_sizable_cover");
+        if(art.isEmpty())art=text(o,"cover","pic","album_img","sizable_cover");
         String album=text(o,"AlbumID","album_id"),name=text(o,"AlbumName","album_name","remark");
-        if(name.isEmpty())name=text(albumInfo,"album_name");
+        if(name.isEmpty())name=text(albumInfo,"album_name","name");
+        if(name.isEmpty())name=text(o.optJSONObject("albuminfo"),"name");
         long singer=o.optLong("author_id");
         JSONArray performers=o.optJSONArray("Singers");
         if(performers!=null && performers.optJSONObject(0)!=null)singer=performers.optJSONObject(0).optLong("id");
         String slug=slug(o);
+        String recording=text(o,"album_audio_id","MixSongID","mixsongid","add_mixsongid");
         // Public hashes are stable media identifiers. Never store the expiring CDN address.
         String variants=(album.matches("[0-9]{1,20}")?album:"")+"|"+
-                hash(audio,"HQFileHash","320hash","hash_320")+"|"+hash(audio,"SQFileHash","sqhash","hash_flac")+
-                "|"+hash(audio,"ResFileHash","hash_high")+"|"+slug+"|"+singer;
+                variant(o,audio,4,"HQFileHash","320hash","hash_320")+"|"+variant(o,audio,5,"SQFileHash","sqhash","hash_flac")+
+                "|"+variant(o,audio,6,"ResFileHash","hash_high","hash_hires","reshash")+"|"+slug+"|"+singer+
+                (recording.matches("[1-9][0-9]{0,19}")?"|"+recording:"");
         long ms=audio==o?o.optLong("timelength"):audio.optLong("duration");
-        if(ms<=0)ms=o.optLong("Duration",o.optLong("duration"))*1000L;
+        if(ms<=0)ms=o.optLong("timelen",o.optLong("duration_ms",o.optLong("durationMs")));
+        if(ms<=0)ms=o.optLong("Duration",o.optLong("duration",o.optLong("time_length")))*1000L;
         if(ms<0 || ms>Integer.MAX_VALUE)ms=0;
         int privilege=o.optInt("Privilege",o.optInt("privilege"));
         JSONObject goods=o.optJSONObject("goods_info");
-        boolean vip=goods!=null && goods.optInt("audio_pay_type")>0 || privilege==10 || privilege==11 || o.optInt("PayType",o.optInt("pay_type"))>0;
+        boolean vip=goods!=null && goods.optInt("audio_pay_type")>0 || privilege==8 || o.optInt("feetype")!=0 || privilege==10 || privilege==11 || o.optInt("PayType",o.optInt("pay_type"))>0;
         return new Track(KUGOU,MusicPlatform.stableId(id),title,artist,name,
                 ms,cover(art),id,variants,0).membership(vip).preview(yes(o,"is_preview") || yes(o,"is_free_part"));
     }
@@ -116,7 +156,7 @@ final class Kugou {
             if(id.isEmpty() || title.isEmpty())continue;
             JSONObject normalized=new JSONObject().put("hash",id).put("song_name",title)
                     .put("singer_name",text(row,"artist")).put("album_name",text(row,"album"))
-                    .put("timelength",row.optLong("duration")).put("album_id",text(row,"albumId"))
+                    .put("timelength",row.optLong("duration")).put("album_id",text(row,"albumId")).put("album_audio_id",text(row,"audioId"))
                     .put("imgurl",text(row,"cover","thumbnail")).put("HQFileHash",hash(hashes,"exhigh"))
                     .put("SQFileHash",hash(hashes,"lossless")).put("ResFileHash",hash(hashes,"hires"));
             Track t=track(normalized);
@@ -128,9 +168,11 @@ final class Kugou {
     // One recording can arrive without a share slug or HQ hash on some catalogue pages.
     static String mergeMedia(String known,String incoming){
         String[] old=known.split("\\|",-1),next=incoming.split("\\|",-1);
-        if(next.length!=6)return known;
-        if(old.length!=6)return incoming;
-        for(int n=0;n<next.length;n++)if(next[n].isEmpty() || "0".equals(next[n]))next[n]=old[n];
+        if(next.length<6 || next.length>7)return known;
+        if(old.length<6 || old.length>7)return incoming;
+        for(int n=0;n<Math.min(next.length,old.length);n++)
+            if(next[n].isEmpty() || "0".equals(next[n]))next[n]=old[n];
+        if(next.length==6 && old.length==7)return String.join("|",next)+"|"+old[6];
         return String.join("|",next);
     }
     private static List<Track> parse(JSONArray data){
@@ -339,7 +381,7 @@ final class Kugou {
         }
         return "";
     }
-    private static Quality.Source source(Track song,JSONObject reply,boolean download){
+    static Quality.Source source(Track song,JSONObject reply,boolean download){
         boolean trial=reply.optInt("status")==2 || yes(reply,"audition_status") || yes(reply,"is_free_part")
                 || yes(reply,"is_preview") || yes(reply,"is_try");
         String url=KUGOU.media(text(reply,"url","play_url"),true);
@@ -388,6 +430,22 @@ final class Kugou {
         String slug=fields.length>4?fields[4]:"";
         Quality.Source fallback=null;
         IOException last=null;
+        MusicAccount account=KugouApi.desktop()?MusicAccount.current(KUGOU):null;
+        if(account!=null){
+            for(int q=Math.min(3,ceiling);q>=0;q--){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+                String h=q>0 && fields.length>q && fields[q].matches(HASH)?fields[q]:t.mid;
+                try{
+                    Quality.Source src=KugouDesktop.audio(account,t,h,fields,q,download);
+                    if(src==null || src.level>ceiling)continue;
+                    if(!src.preview && (!download || src.downloadable))return src;
+                    if(fallback==null || fallback.preview && !src.preview)fallback=src;
+                }catch(IOException|JSONException unavailable){
+                    if(Thread.currentThread().isInterrupted() || account!=MusicAccount.current(KUGOU))throw new InterruptedIOException();
+                    break;
+                }
+            }
+        }
         Set<String> tried=new HashSet<>();
         for(int q=Math.min(3,ceiling);q>=0;q--){
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
