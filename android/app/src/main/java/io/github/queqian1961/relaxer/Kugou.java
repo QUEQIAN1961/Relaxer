@@ -248,14 +248,30 @@ final class Kugou {
         if(tracks.isEmpty())throw new CloudMusic.StreamError("酷狗未公开这张专辑的曲目，请在酷狗音乐中查看");
         return new CatalogItem.Detail(tracks,item.subtitle+" · 公开曲目");
     }
-    static List<CloudMusic.Playlist> mine(MusicAccount account)throws IOException{
-        throw new CloudMusic.StreamError("请在酷狗音乐中查看个人歌单");
-    }
-    static CatalogItem profile(MusicAccount account)throws IOException{
-        if(account==null || account.platform!=KUGOU)throw new CloudMusic.StreamError("请先登录酷狗音乐");
-        return new CatalogItem(0,0,"",account.name,"","酷狗音乐");
+    // OpenAPI identifies a recording by song_id. Resolve public media only for an exact
+    // match and never substitute another recording with the same title.
+    static Track publicRecording(Track t)throws IOException,JSONException{
+        if(!t.mid.startsWith("kg:"))return t;
+        JSONArray hits=find("song_search_v2",t.title+" "+t.artist);
+        String id=t.mid.substring(3);
+        for(int i=0;i<hits.length();i++){
+            JSONObject row=hits.getJSONObject(i);
+            boolean sameAlbum=!t.mediaMid.isEmpty() && !"0".equals(t.mediaMid) &&
+                    t.mediaMid.equals(text(row,"AlbumID","album_id"));
+            // SongID can be shared by studio and live versions. It needs an album match.
+            if(!id.equals(text(row,"Audioid","AudioID","audio_id")) &&
+                    !id.equals(text(row,"MixSongID")) &&
+                    !(sameAlbum && id.equals(text(row,"SongID","song_id"))))continue;
+            Track match=track(row);
+            if(match!=null && t.title.equalsIgnoreCase(match.title) &&
+                    (t.artist.isEmpty() || t.artist.equalsIgnoreCase(match.artist)) &&
+                    (sameAlbum || t.album.isEmpty() || t.album.equalsIgnoreCase(match.album)) &&
+                    (t.duration<=0 || match.duration<=0 || Math.abs(t.duration-match.duration)<=2500))return match;
+        }
+        throw new CloudMusic.StreamError("酷狗未提供这条录音的可用播放资源");
     }
     static Lyrics lyrics(Track t)throws IOException{
+        if(t.mid.startsWith("kg:"))try{t=publicRecording(t);}catch(JSONException ignored){return Lyrics.parse(null);}
         if(!t.mid.matches(HASH))return Lyrics.parse(null);
         byte[] data=MusicHttp.fetch(MOBILE+"/app/i/krc.php?cmd=100&keyword="+Uri.encode(t.artist+" - "+t.title)+
                 "&hash="+t.mid+"&timelength="+t.duration+"&d=0",null,null,512*1024).bytes;
@@ -323,6 +339,7 @@ final class Kugou {
         return result;
     }
     static Quality.Source resolve(Track t,int ceiling,boolean download)throws IOException,JSONException{
+        if(t.mid.startsWith("kg:"))t=publicRecording(t);
         if(t.platform!=KUGOU || !t.mid.matches(HASH))throw new CloudMusic.StreamError("缺少酷狗歌曲标识");
         String[] fields=t.mediaMid.split("\\|",-1);
         String album=fields[0].matches("[0-9]{1,20}")?"&album_id="+fields[0]:"";

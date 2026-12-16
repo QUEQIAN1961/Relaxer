@@ -23,7 +23,7 @@
                 <data android:mimeType="text/plain"/>
             </intent-filter>
         </activity>
-        <activity android:name=".KugouWeb" android:exported="false" android:process=":kugou"
+        <activity android:name=".KugouWeb" android:theme="@style/KugouSheet" android:exported="false" android:process=":kugou"
             android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize"/>
         <service android:name=".PlayerService" android:exported="false"
             android:foregroundServiceType="mediaPlayback"/>

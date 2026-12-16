@@ -109,10 +109,10 @@ final class PlatformPanel {
             boolean saved=MusicAccount.saved(p);
             boolean browser=p==MusicPlatform.KUGOU && kugouAccount();
             if(browser)status.setText(a.sound().getString("kugou.web.name","酷狗网页账号"));
-            TextView login=a.label(saved || browser?"账号":p==MusicPlatform.KUGOU?"扫码登录":p.additional()?"官方应用":"登录",14,on?ACCENT:INK,true);
+            TextView login=a.label(saved || browser?"账号":p==MusicPlatform.QISHUI?"官方应用":"登录",14,on?ACCENT:INK,true);
             login.setGravity(Gravity.CENTER);a.buttonBg(login,on?EMPHASIS:RAISED,22);
-            login.setContentDescription(browser?"管理酷狗网页账号":p==MusicPlatform.KUGOU?"酷狗音乐扫码登录":p.additional()?p.title+"官方应用与登录说明":(saved?"管理":"登录")+p.title+(saved?"账号":""));
-            a.add(row,login,p.additional()?78:64,44,0);
+            login.setContentDescription(browser?"管理酷狗网页账号":p==MusicPlatform.KUGOU && !saved?"酷狗音乐扫码登录":p==MusicPlatform.QISHUI?p.title+"官方应用与登录说明":(saved?"管理":"登录")+p.title+(saved?"账号":""));
+            a.add(row,login,p==MusicPlatform.QISHUI?78:64,44,0);
             row.setOnClickListener(v->{a.dismissSheet();select(p);});
             login.setOnClickListener(v->{if(browser)kugouMenu();else if(saved)manage(p);else login(p);});
             if(saved){
@@ -195,16 +195,17 @@ final class PlatformPanel {
         dialog.setOnDismissListener(d->task.cancel(true));
     }
     void login(MusicPlatform p){
-        if(p==MusicPlatform.KUGOU){kugouWeb("login","");return;}
+        if(p==MusicPlatform.KUGOU && !KugouApi.enabled()){kugouWeb("login","");return;}
         if(p==MusicPlatform.QISHUI){officialLogin(p);return;}
         if(p==MusicPlatform.QQ){webLogin(false);return;}
         qrLogin(p);
     }
-    boolean kugouAccount(){return a.sound().contains("kugou.web.name");}
+    boolean kugouAccount(){return !KugouApi.enabled() && a.sound().contains("kugou.web.name");}
     void kugouWeb(String mode,String hash){
         a.dismissSheet();
         a.startActivityForResult(new android.content.Intent(a,KugouWeb.class)
-                .putExtra("account",mode.equals("account")).putExtra("logout",mode.equals("logout"))
+                .putExtra("account",mode.equals("account")).putExtra("logout",mode.equals("logout") || mode.equals("again"))
+                .putExtra("again",mode.equals("again")).putExtra("motion",a.fullMotion())
                 .putExtra("song",hash).putExtra("mode",a.sound().getString("appearance","")),KugouWeb.REQUEST);
     }
     void kugouResult(android.content.Intent result){
@@ -213,6 +214,7 @@ final class PlatformPanel {
             a.sound().edit().remove("kugou.web.name").remove("kugou.web.avatar").apply();
             if(selected==MusicPlatform.KUGOU)a.platformChanged(false);
             if(expired){a.notice("酷狗网页版登录已过期，请重新扫码");login(MusicPlatform.KUGOU);}
+            else if(result.getBooleanExtra("again",false))login(MusicPlatform.KUGOU);
             else a.notice("已退出酷狗网页版");
             return;
         }
@@ -229,7 +231,8 @@ final class PlatformPanel {
         TextView info=a.label("酷狗网页登录仅在内置网页中生效。",14,MUTED,false);
         a.pad(info,22,0);a.add(panel,info,FILL,40,0);
         a.option(panel,R.drawable.kugou,"查看酷狗网页账号",()->kugouWeb("account",""));
-        a.option(panel,R.drawable.close,"退出网页登录",()->kugouWeb("logout",""));
+        a.option(panel,R.drawable.refresh,"重新登录",()->kugouWeb("again",""));
+        a.option(panel,R.drawable.close,"退出登录",()->kugouWeb("logout",""));
         a.presentSheet();
     }
     private void officialLogin(MusicPlatform p){

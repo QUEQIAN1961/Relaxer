@@ -61,7 +61,7 @@ try {
     if($KugouOnly -or $NewPlatforms){
         $errors=@()
         $phases=@('kgStart','kgMiddle','kgFull')
-        if($KugouOnly){$phases+=@('kgProfileFixture')}
+        if($KugouOnly){$phases+=@('kgListTrack','kgProfileFixture')}
         else{$phases+=@('qsStart','qsMiddle','excerptRestore')}
         foreach($phase in $phases){
             OnTest shell am force-stop io.github.queqian1961.relaxer

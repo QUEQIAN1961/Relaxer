@@ -420,7 +420,46 @@ public final class SessionProbe extends Instrumentation {
                         check(db.savedCloud().isEmpty() && db.all().size()==1);
                     }
                     break;
-                case "kugouFixtures":Kugou.fixtures();break;
+                case "kugouFixtures":{
+                    Kugou.fixtures();
+                    ScanLogin scan=new ScanLogin(KUGOU,getTargetContext());
+                    check(scan.start().getWidth()>80);
+                    check(scan.kugouState(new JSONObject("{error_code:200300}"))==ScanLogin.State.WAIT);
+                    check(scan.kugouState(new JSONObject("{error_code:200301}"))==ScanLogin.State.SCANNED);
+                    check(scan.kugouState(new JSONObject("{error_code:200302}"))==ScanLogin.State.EXPIRED);
+                    check(scan.kugouState(new JSONObject("{error_code:200303}"))==ScanLogin.State.CANCELED);
+                    try{scan.kugouState(new JSONObject("{error_code:0,data:{userid:101}}"));throw new AssertionError();}
+                    catch(ScanLogin.Failure expected){}
+                    check(!MusicAccount.saved(KUGOU) && scan.poll()==ScanLogin.State.APPROVED);
+                    MusicAccount account=scan.verify();
+                    check(!MusicAccount.saved(KUGOU) && account.name.equals("Test user"));
+                    MusicAccount.accept(account,account.seal());
+                    check(!store.getString("KUGOU","").contains("test-only"));
+                    java.util.List<CatalogItem> lists=CatalogItem.mine(KUGOU);
+                    check(lists.size()==3 && !lists.get(0).subscribed && lists.get(2).subscribed);
+                    check(!lists.get(0).title.isEmpty() && lists.get(0).id!=lists.get(2).id);
+                    store.edit().putLong("fixture_list",lists.get(0).id).commit();
+                    break;
+                }
+                case "kugouRestore":{
+                    MusicAccount user=MusicAccount.current(KUGOU);
+                    check(user!=null && user.verified().name.equals("Test user"));
+                    CatalogItem card=CatalogItem.profile(user);
+                    check(card.vip && !card.cover.isEmpty());
+                    long id=store.getLong("fixture_list",0);
+                    java.util.List<Track> songs=CloudMusic.songs(KUGOU,0,id,"");
+                    check(songs.size()==2 && songs.get(0).vip && songs.get(0).preview);
+                    check(CloudMusic.daily(getTargetContext(),KUGOU).size()==1);
+                    long pick=CloudMusic.featured(KUGOU).get(0).id;
+                    check(pick!=id && CloudMusic.songs(KUGOU,0,pick,"").size()==2);
+                    MusicAccount other=new MusicAccount(KUGOU,"other-test","102","other",0);
+                    MusicAccount.accept(other,other.seal());
+                    try{CloudMusic.songs(KUGOU,0,id,"");throw new AssertionError();}
+                    catch(CloudMusic.StreamError wrongOwner){}
+                    MusicAccount.forget(KUGOU);
+                    check(!MusicAccount.saved(KUGOU));
+                    break;
+                }
                 case "qishuiFixtures":Qishui.fixtures();break;
                 case "biliFixtures":
                     biliFixtures();

@@ -740,7 +740,7 @@ final class DiscoverView extends LinearLayout {
         if(collection>0 || detail!=null)copyList.setContentDescription("歌单操作，共"+result.size()+"首");
         playList.setAlpha(result.isEmpty()?.45f:1);
         if(!query.isEmpty())section.setText((source()==MusicPlatform.QISHUI?"汽水公开曲库":"搜索结果")+"  ·  "+result.size()+(bili()?" 个视频":" 首"));
-        if(!result.isEmpty() && collection!=0)section.setText(collectionName+" · "+(source().additional() && collection>0?"公开"+result.size()+"首":result.size()));
+        if(!result.isEmpty() && collection!=0)section.setText(collectionName+" · "+(source().additional() && collection>0 && !(source()==MusicPlatform.KUGOU && collection>=KugouApi.LIST_BASE)?"公开"+result.size()+"首":result.size()));
         status.setText(bili()?(query.isEmpty()?"暂无视频":"没有找到视频，试试其他关键词"):
                 query.isEmpty()?"暂无歌曲":source()==MusicPlatform.QISHUI?
                         "公开曲库里没找到，试试粘贴汽水分享链接":"没有找到歌曲，试试其他关键词");
@@ -777,7 +777,7 @@ final class DiscoverView extends LinearLayout {
         back.setVisibility(landing?GONE:VISIBLE);
         menu.setVisibility(landing?VISIBLE:GONE);
         caption.setText(landing?"发现":profile?"个人主页":detail!=null?bili()?"用户主页":
-                detail.type==CatalogItem.ARTIST?"歌手主页":"专辑":collection==DAILY?(source().additional()?"今日精选":"每日推荐"):collection>0?bili()?"收藏夹":"歌单":"在线搜索");
+                detail.type==CatalogItem.ARTIST?"歌手主页":"专辑":collection==DAILY?(KugouApi.publicFeed(source())?"今日精选":"每日推荐"):collection>0?bili()?"收藏夹":"歌单":"在线搜索");
         if(direction!=0 && !searching)a.enter(caption,direction/2,0);
         section.setText(profile?bili()?"我的收藏夹":"我的云端歌单":detail!=null?bili()?"投稿视频":
                 detail.type==CatalogItem.ARTIST?"热门歌曲":"专辑曲目":collection==DAILY?a.platform().title:collection>0?collectionName:query);
@@ -1012,7 +1012,7 @@ final class DiscoverView extends LinearLayout {
     }
     void daily(List<Track> tracks){
         pages.put(listKey(a.platform(),DAILY),tracks);
-        a.openCollection(new CloudMusic.Playlist(a.platform(),DAILY,a.platform().additional()?"今日精选":"每日推荐",tracks.get(0).artworkUrl));
+        a.openCollection(new CloudMusic.Playlist(a.platform(),DAILY,KugouApi.publicFeed(a.platform())?"今日精选":"每日推荐",tracks.get(0).artworkUrl));
     }
     void cancelHome(){
         homeRevision++;
@@ -1054,7 +1054,7 @@ final class DiscoverView extends LinearLayout {
                 List<Track> result=daily?personal:platform==MusicPlatform.BILIBILI?
                         Bilibili.homeVideos():CloudMusic.songs(platform,0,0,"");
                 if(result.isEmpty() && platform==MusicPlatform.BILIBILI)throw new java.io.IOException("Empty public chart");
-                main.post(()->{if(!closed && generation==homeRevision)home.onlineSongs(result,daily || platform.additional() && !result.isEmpty());});
+                main.post(()->{if(!closed && generation==homeRevision)home.onlineSongs(result,daily || KugouApi.publicFeed(platform) && !result.isEmpty());});
             }catch(Exception error){main.post(()->{if(!closed && generation==homeRevision)home.failed(true,error);});}
         });
         if(needLists)homeLists=requests.submit(()->{
@@ -1165,6 +1165,15 @@ final class DiscoverView extends LinearLayout {
         adapter.notifyDataSetChanged();
     }
     void openSong(Track song){
+        if(song.platform==MusicPlatform.KUGOU && song.mid.startsWith("kg:")){
+            requests.submit(()->{
+                try{
+                    Track exact=Kugou.publicRecording(song);
+                    main.post(()->{if(!closed)openSong(exact);});
+                }catch(Exception error){main.post(()->{if(!closed)a.notice("酷狗未提供这条录音的公开链接");});}
+            });
+            return;
+        }
         if(song.platform==MusicPlatform.KUGOU && a.platforms().kugouAccount()){
             a.platforms().kugouWeb("song",song.mid);return;
         }

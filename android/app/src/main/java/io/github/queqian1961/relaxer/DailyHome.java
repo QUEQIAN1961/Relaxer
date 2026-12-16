@@ -234,7 +234,7 @@ final class DailyHome extends ScrollView {
         PlayerService p=a.player();if(p==null || !p.ready())return;
         boolean useCloud=internet && (!online.isEmpty() || p.library().isEmpty());
         daily.setVisibility(internet?VISIBLE:GONE);
-        daily.setText(a.platform()==MusicPlatform.BILIBILI?"发现视频  ›":a.platform().additional()?
+        daily.setText(a.platform()==MusicPlatform.BILIBILI?"发现视频  ›":KugouApi.publicFeed(a.platform())?
                 loadingSongs?"读取中…":recommendations.isEmpty()?"重新加载  ›":"今日精选  ›":!MusicAccount.saved(a.platform())?"登录看日推  ›":
                 loadingSongs?"读取日推…":recommendations.isEmpty()?"重试日推  ›":"每日推荐  ›");
         Collection<Track> pool=useCloud?online:p.library();

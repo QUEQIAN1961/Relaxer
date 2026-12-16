@@ -25,7 +25,10 @@ final class MusicAccount {
         this.platform=p;this.token=token;this.uid=uid;this.name=name;this.type=type;
     }
     static synchronized void init(Context context){
-        if(vault==null)vault=context.getApplicationContext().getSharedPreferences("music_sessions",0);
+        if(vault==null){
+            vault=context.getApplicationContext().getSharedPreferences("music_sessions",0);
+            KugouApi.init(context);
+        }
     }
     private static SecretKey key() throws GeneralSecurityException,IOException {
         KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
@@ -35,8 +38,9 @@ final class MusicAccount {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
         return maker.generateKey();
     }
-    static synchronized boolean saved(MusicPlatform p){return vault.contains(p.name());}
+    static synchronized boolean saved(MusicPlatform p){return (p!=MusicPlatform.KUGOU || KugouApi.enabled()) && vault.contains(p.name());}
     static synchronized MusicAccount current(MusicPlatform p){
+        if(p==MusicPlatform.KUGOU && !KugouApi.enabled())return null;
         if(accounts.containsKey(p))return accounts.get(p);
         String sealed=vault.getString(p.name(),null);
         if(sealed==null)return null;
@@ -44,7 +48,7 @@ final class MusicAccount {
             byte[] data=Base64.decode(sealed,Base64.NO_WRAP);
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,data,0,12));
-            cipher.updateAAD(p.name().getBytes(StandardCharsets.UTF_8));
+            cipher.updateAAD(binding(p));
             JSONObject json=new JSONObject(new String(cipher.doFinal(data,12,data.length-12),StandardCharsets.UTF_8));
             MusicAccount account=new MusicAccount(p,json.getString("token"),json.getString("uid"),
                     json.optString("name"),json.optInt("type",2));
@@ -55,12 +59,15 @@ final class MusicAccount {
         accounts.remove(p);
         vault.edit().remove(p.name()).apply();
     }
+    private static byte[] binding(MusicPlatform p){
+        return (p==MusicPlatform.KUGOU?p.name()+":"+KugouApi.binding():p.name()).getBytes(StandardCharsets.UTF_8);
+    }
     synchronized String seal() throws GeneralSecurityException,IOException,JSONException {
         byte[] plain=new JSONObject().put("token",token).put("uid",uid).put("name",name).put("type",type)
                 .toString().getBytes(StandardCharsets.UTF_8);
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE,key());
-        cipher.updateAAD(platform.name().getBytes(StandardCharsets.UTF_8));
+        cipher.updateAAD(binding(platform));
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         bytes.write(cipher.getIV());bytes.write(cipher.doFinal(plain));
         return Base64.encodeToString(bytes.toByteArray(),Base64.NO_WRAP);
@@ -76,6 +83,12 @@ final class MusicAccount {
                 "uin="+uid+"; qqmusic_uin="+uid+"; qm_keyst="+token+"; qqmusic_key="+token+"; tmeLoginType="+type;
     }
     MusicAccount verified() throws IOException,JSONException {
+        if(platform==MusicPlatform.KUGOU){
+            try{
+                CatalogItem profile=KugouApi.profile(this);
+                return new MusicAccount(platform,token,uid,profile.title,type);
+            }catch(KugouApi.Expired expired){return null;}
+        }
         if(platform.additional())return null;
         if(platform==MusicPlatform.BILIBILI){
             JSONObject data=Bilibili.nav(this);

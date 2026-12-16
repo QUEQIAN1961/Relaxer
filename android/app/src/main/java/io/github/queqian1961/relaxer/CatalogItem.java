@@ -102,7 +102,7 @@ final class CatalogItem {
                 (identity.optInt("vip")>0 || identity.optInt("svip")>0);
     }
     static CatalogItem profile(MusicAccount account)throws IOException,JSONException{
-        if(account.platform==MusicPlatform.KUGOU)return Kugou.profile(account);
+        if(account.platform==MusicPlatform.KUGOU)return KugouApi.profile(account);
         if(account.platform==MusicPlatform.QISHUI)return Qishui.profile(account);
         MusicPlatform p=account.platform;
         JSONObject info;

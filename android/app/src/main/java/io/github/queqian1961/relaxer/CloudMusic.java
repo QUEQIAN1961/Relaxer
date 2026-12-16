@@ -45,7 +45,8 @@ final class CloudMusic {
             if(user==null && MusicAccount.saved(platform))throw new IOException("Account not ready");
             return user==null?Collections.emptyList():Bilibili.folders(user);
         }
-        if(platform==MusicPlatform.KUGOU)return Kugou.featured();
+        if(platform==MusicPlatform.KUGOU)return KugouApi.personal()?
+                KugouApi.playlists(MusicAccount.current(platform),true):Kugou.featured();
         if(platform==MusicPlatform.QISHUI)return Qishui.featured();
         if(platform==MusicPlatform.QQ)return QQMusic.featured();
         if(MusicAccount.current(platform)!=null)try{
@@ -68,7 +69,7 @@ final class CloudMusic {
 
     static List<Playlist> mine(MusicAccount account)throws IOException,JSONException {
         if(account.platform==MusicPlatform.BILIBILI)return Bilibili.folders(account);
-        if(account.platform==MusicPlatform.KUGOU)return Kugou.mine(account);
+        if(account.platform==MusicPlatform.KUGOU)return KugouApi.playlists(account,false);
         if(account.platform==MusicPlatform.QISHUI)return Qishui.mine(account);
         if(account.platform==MusicPlatform.QQ)return QQMusic.mine(account);
         List<Playlist> lists=new ArrayList<>();
@@ -100,7 +101,7 @@ final class CloudMusic {
         return json("v6/playlist/detail?id="+p.id+"&n=1&s=0",null).getJSONObject("playlist").optInt("trackCount",-1);
     }
     static List<Track> daily(android.content.Context context,MusicPlatform platform)throws IOException,JSONException{
-        if(platform==MusicPlatform.KUGOU)return Kugou.daily();
+        if(platform==MusicPlatform.KUGOU)return KugouApi.personal()?KugouApi.daily():Kugou.daily();
         if(platform==MusicPlatform.QISHUI)return Qishui.daily();
         MusicAccount account=MusicAccount.current(platform);
         if(account==null || platform==MusicPlatform.BILIBILI)throw new IOException();
@@ -112,7 +113,8 @@ final class CloudMusic {
     static List<Track> songs(MusicPlatform platform,int feed,long collection,String query) throws IOException, JSONException {
         if(platform==MusicPlatform.BILIBILI)return Bilibili.songs(feed,collection,query);
         if(collection==-1)throw new IOException();
-        if(platform==MusicPlatform.KUGOU)return Kugou.songs(feed,collection,query);
+        if(platform==MusicPlatform.KUGOU)return collection>=KugouApi.LIST_BASE?
+                KugouApi.tracks(collection):Kugou.songs(feed,collection,query);
         if(platform==MusicPlatform.QISHUI)return Qishui.songs(feed,collection,query);
         if(platform==MusicPlatform.QQ)return QQMusic.songs(feed,collection,query);
         long playlist=collection!=0?collection:feed==1?HOT:feed==2?RISING:0;
@@ -290,7 +292,7 @@ final class CloudMusic {
         return found;
     }
 
-    static final class StreamError extends IOException {
+    static class StreamError extends IOException {
         StreamError(String message){super(message);}
     }
     static Map<String,String> audioHeaders(){

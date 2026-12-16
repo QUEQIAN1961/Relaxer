@@ -561,7 +561,7 @@ public final class PlaybackProbe extends Instrumentation {
         Class<?> tc=loader.loadClass(pkg+".Track"),cloud=loader.loadClass(pkg+".CloudMusic"),
                 platform=loader.loadClass(pkg+".MusicPlatform"),cache=loader.loadClass(pkg+".PlaybackCache"),
                 files=loader.loadClass(pkg+".MusicFiles");
-        boolean kg=phase.startsWith("kg"),full=phase.equals("kgFull"),middle=phase.endsWith("Middle");
+        boolean kg=phase.startsWith("kg"),full=phase.equals("kgFull") || phase.equals("kgListTrack"),middle=phase.endsWith("Middle");
         String term=full?"周杰伦":kg?"https://m.kugou.com/mixsong/"+(middle?"j3uem17":"j75pvef")+".html":
                 middle?"7714189045069498420":"6716961204960512001";
         Object p=platform.getEnumConstants()[kg?3:4];
@@ -570,7 +570,16 @@ public final class PlaybackProbe extends Instrumentation {
         Method cached=method(cache,"available",Context.class,tc);
         Method duration=method(service.getClass(),"duration"),position=method(service.getClass(),"position");
         Method seek=method(service.getClass(),"seek",int.class);
-        List<?> matches=(List<?>)songs.invoke(null,p,0,0L,term);
+        List<?> matches;
+        if(phase.equals("kgListTrack")){
+            // Public recording, fed through the registered playlist parser. No user session.
+            org.json.JSONObject hit=new org.json.JSONObject().put("song_id","453046").put("album_id","2606360")
+                    .put("song_name","千山万水").put("singer_name","周杰伦").put("duration",247000);
+            Map<Long,Object> rows=new LinkedHashMap<>();
+            method(loader.loadClass(pkg+".KugouApi"),"append",Map.class,org.json.JSONArray.class)
+                    .invoke(null,rows,new org.json.JSONArray().put(hit));
+            matches=new ArrayList<>(rows.values());
+        }else matches=(List<?>)songs.invoke(null,p,0,0L,term);
         Object candidate=null;
         for(Object t:matches)if(!full || "千山万水".equals(field(t,"title"))){candidate=t;break;}
         require(candidate!=null,"public test song not found");

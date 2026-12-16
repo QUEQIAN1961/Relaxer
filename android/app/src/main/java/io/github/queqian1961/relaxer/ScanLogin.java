@@ -28,14 +28,21 @@ final class ScanLogin {
     private MusicAccount account;
     enum State {WAIT, SCANNED, EXPIRED, CANCELED, APPROVED}
     ScanLogin(MusicPlatform p,android.content.Context context){
-        if(p.additional())throw new IllegalArgumentException("Official authorization required");
+        if(p==MusicPlatform.QISHUI)throw new IllegalArgumentException("Official authorization required");
         platform=p;
         net=p==MusicPlatform.NETEASE?new NeteaseApi(context):null;
     }
     Bitmap start() throws IOException,JSONException {
         if(platform!=MusicPlatform.QQ){
             String link;
-            if(platform==MusicPlatform.BILIBILI){
+            if(platform==MusicPlatform.KUGOU){
+                JSONObject data=KugouApi.data(KugouApi.call("/qr",null,new JSONObject()));
+                key=data.getString("ticket");link=data.getString("qrcode");
+                Uri target=Uri.parse(link);
+                if(key.isEmpty() || data.isNull("ticket") || !"https".equals(target.getScheme()) ||
+                        target.getHost()==null || !(target.getHost().equals("kugou.com") || target.getHost().endsWith(".kugou.com")))
+                    throw new Failure("酷狗二维码无效，请刷新");
+            }else if(platform==MusicPlatform.BILIBILI){
                 link=biliLink(biliRequest(null).json());
             }else{
                 key=net.start();link=NET+"/login?codekey="+key;
@@ -131,7 +138,23 @@ final class ScanLogin {
             default:throw NeteaseApi.rejected(code);
         }
     }
+    State kugouState(JSONObject reply)throws IOException,JSONException{
+        switch(reply.getInt("error_code")){
+            case 200300:case 200304:return State.WAIT;
+            case 200301:return State.SCANNED;
+            case 200302:return State.EXPIRED;
+            case 200303:return State.CANCELED;
+            default:
+                JSONObject result=KugouApi.data(reply);
+                if(result.isNull("token") || result.isNull("userid") || result.optLong("userid")<=0 ||
+                        result.optLong("expire",Long.MAX_VALUE)<=System.currentTimeMillis()/1000)
+                    throw new Failure("酷狗未返回有效账号，请重新扫码");
+                account=new MusicAccount(platform,result.getString("token"),result.getString("userid"),"",0);
+                return State.APPROVED;
+        }
+    }
     State poll() throws IOException,JSONException {
+        if(platform==MusicPlatform.KUGOU)return kugouState(KugouApi.call("/poll",null,new JSONObject().put("ticket",key)));
         if(platform==MusicPlatform.BILIBILI){
             return biliState(biliRequest(key));
         }
