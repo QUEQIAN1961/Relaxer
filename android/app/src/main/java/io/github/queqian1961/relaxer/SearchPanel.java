@@ -107,7 +107,12 @@ final class SearchPanel extends FrameLayout {
         library.setTranslationX(0);library.setTranslationY(0);
         bar.setTranslationY(0);
         LayoutParams margins=(LayoutParams)card.getLayoutParams();
-        margins.rightMargin=a.dp(1);
+        if(a.tablet()){
+            // The card stays inside the browsing column and shares its right anchor.
+            int left=Math.max(a.railWidth()+a.gutter()+8,a.screenWidth()-a.gutter()-736);
+            margins.leftMargin=a.dp(left);
+        }
+        margins.rightMargin=a.dp(1+a.gutter());
         card.setLayoutParams(margins);
         frame(0f);
         // Measure both endpoints in window coordinates, including landscape insets.
@@ -122,7 +127,7 @@ final class SearchPanel extends FrameLayout {
                 int[] start=new int[2],end=new int[2];
                 source.getLocationInWindow(start);go.getLocationInWindow(end);
                 int dx=start[0]-end[0]+Math.round((source.getWidth()-go.getWidth())/2f);
-                if(Math.abs(dx)>1 && margins.rightMargin==a.dp(1)){
+                if(Math.abs(dx)>1 && margins.rightMargin==a.dp(1+a.gutter())){
                     margins.rightMargin=Math.max(0,margins.rightMargin-dx);
                     card.setLayoutParams(margins);
                     return false;

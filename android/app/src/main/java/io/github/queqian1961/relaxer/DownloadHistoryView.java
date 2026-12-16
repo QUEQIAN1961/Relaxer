@@ -95,6 +95,7 @@ final class DownloadHistoryView extends FrameLayout {
     }
     private final class RecordRow extends LinearLayout {
         private final TextView title=a.label("",16,INK,true), status=a.label("",13,MUTED,false);
+        private final TextView artist=a.label("",14,MUTED,false);
         private final DownloadGlyph glyph=new DownloadGlyph(a);
         private final TextView action=a.label("",14,ACCENT,true);
         private DownloadLedger.Entry shown;
@@ -108,7 +109,10 @@ final class DownloadHistoryView extends FrameLayout {
             LinearLayout copy=a.column();a.add(this,copy,0,WRAP,1);a.margin(copy,12,0,12,0);
             a.add(copy,title,FILL,25,0);
             status.setSingleLine(false);status.setMaxLines(2);
-            a.add(copy,status,FILL,WRAP,0);
+            if(a.tablet()&&a.contentWidth()>=620){
+                a.add(copy,artist,FILL,23,0);
+                a.add(this,status,0,WRAP,1);a.margin(status,8,0,18,0);
+            }else a.add(copy,status,FILL,WRAP,0);
             action.setGravity(Gravity.CENTER);
             a.buttonBg(action,SELECTED,18);a.add(this,action,62,44,0);
             action.setOnClickListener(v->act(shown));
@@ -117,6 +121,7 @@ final class DownloadHistoryView extends FrameLayout {
             shown=entry;
             glyph.entry(entry);
             a.landscapeSongTitle(title,entry.track);
+            if(artist.getParent()!=null)a.songCredit(artist,entry.track,entry.track.artist);
             int n=entry.percent();
             String name=entry.title();
             if(n>=0&&entry.state==DownloadLedger.State.RUNNING&&!entry.committing)name+=" "+n+"%";

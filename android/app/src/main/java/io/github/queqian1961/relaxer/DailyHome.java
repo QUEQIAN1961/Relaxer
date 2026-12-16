@@ -16,6 +16,9 @@ final class DailyHome extends ScrollView {
     private final MainActivity a;
     private final TextView date,weekday,zh,en,songAction,listAction,songHint,listHint,source;
     private final LinearLayout songRows,cards;
+    private final LinearLayout[] lanes;
+    private LinearLayout recent,recentCards;
+    private long recentVersion=-1;
     private final HorizontalScrollView rail;
     private final View play;
     private final int songSlots,landscapeCardWidth;
@@ -54,11 +57,23 @@ final class DailyHome extends ScrollView {
         setVerticalScrollBarEnabled(false);setFillViewport(true);
         LinearLayout content=a.column();addView(content,new ScrollView.LayoutParams(FILL,WRAP));
         int width=getResources().getConfiguration().screenWidthDp;
-        boolean split=a.landscape() && width>=620;
-        songSlots=split?5:3;
-        landscapeCardWidth=a.landscape()?Math.min(132,Math.max(104,Math.round(((split?width/2:width)-58)/3f))):0;
+        boolean split=!a.tablet()&&a.landscape() && width>=620;
+        boolean paired=a.twinPane();
+        lanes=new LinearLayout[a.tablet()&&a.contentWidth()>=680?2:1];
+        songSlots=a.tablet()?lanes.length*4:split?5:3;
+        landscapeCardWidth=a.tablet()?Math.max(128,Math.min(176,(int)((a.contentWidth()*(paired?.58:1)-40)/(paired?3.35:4.25)))):a.landscape()?Math.min(114,Math.max(104,Math.round(((split?width/2:width)-58)/3f))):0;
         LinearLayout left=a.column(),right=a.column();
-        if(split){
+        LinearLayout picks=a.column();
+        if(a.tablet()){
+            LinearLayout lead=paired?a.row():content;
+            if(paired){
+                lead.setGravity(Gravity.TOP);
+                a.add(content,lead,FILL,WRAP,0);
+            }
+            a.add(lead,left,paired?0:FILL,WRAP,paired?42:0);
+            a.add(lead,picks,paired?0:FILL,WRAP,paired?58:0);
+            a.add(content,right,FILL,WRAP,0);
+        }else if(split){
             LinearLayout columns=a.row();columns.setGravity(Gravity.TOP);
             a.add(content,columns,FILL,WRAP,0);
             a.add(columns,left,0,WRAP,1);a.add(columns,right,0,WRAP,1);
@@ -106,9 +121,14 @@ final class DailyHome extends ScrollView {
             a.catalog().daily(recommendations);
         });
         a.add(story,stamp,FILL,61,0);
-        zh=a.label("",compact?15:18,WHITE,true);zh.setSingleLine(false);
-        en=a.label("",13,WHITE,false);en.setSingleLine(false);en.setLineSpacing(a.dp(2),1);
-        a.add(story,zh,FILL,WRAP,0);a.margin(zh,0,compact?12:23,0,0);
+        zh=a.label("",a.tablet()?20:compact?15:18,WHITE,true);zh.setSingleLine(false);
+        en=a.label("",a.tablet()?15:13,WHITE,false);en.setSingleLine(false);en.setLineSpacing(a.dp(2),1);
+        a.add(story,zh,FILL,WRAP,0);a.margin(zh,0,a.tablet()?42:compact?8:23,0,0);
+        if(a.tablet()){
+            story.setMinimumHeight(a.dp(paired?landscapeCardWidth+91:200));
+            story.setGravity(Gravity.CENTER_VERTICAL);
+            story.setPadding(a.dp(24),a.dp(18),a.dp(22),a.dp(18));
+        }
         a.add(story,en,FILL,WRAP,0);a.margin(en,0,5,0,0);
         page.addView(story,new FrameLayout.LayoutParams(FILL,WRAP));
         day=LocalDate.now();
@@ -124,7 +144,11 @@ final class DailyHome extends ScrollView {
         FrameLayout spacer=new FrameLayout(a);
         spacer.addView(source,new FrameLayout.LayoutParams(FILL,FILL));
         a.add(heading,spacer,0,FILL,1);
-        songRows=a.column();
+        if(lanes.length==1)songRows=lanes[0]=a.column();
+        else{
+            songRows=a.row();songRows.setGravity(Gravity.TOP);
+            for(int n=0;n<lanes.length;n++)a.add(songRows,lanes[n]=a.column(),0,WRAP,1);
+        }
         songAction=change(heading,()->{
             if(mix.isEmpty()){requestedSongs=false;bind();return;}
             a.catalog().cancelSelection();songBatch++;bindSongs();a.enter(songRows,28,0);
@@ -134,7 +158,7 @@ final class DailyHome extends ScrollView {
             if(!internet)a.importMusic();
             else if(!loadingSongs){songRetries=0;requestedSongs=false;bind();}
         });
-        LinearLayout collections=split?left:right;
+        LinearLayout collections=a.tablet()?picks:split?left:right;
         LinearLayout heading2=section(collections,"推荐歌单");
         a.add(heading2,new View(a),0,1,1);
         rail=new HorizontalScrollView(a);rail.setHorizontalScrollBarEnabled(false);
@@ -149,6 +173,39 @@ final class DailyHome extends ScrollView {
             else if(bili() && !MusicAccount.saved(a.platform()))a.platforms().show();
             else if(!loadingLists){listRetries=0;requestedLists=false;bind();}
         });
+        if(a.tablet()){
+            recent=a.column();a.add(content,recent,FILL,WRAP,0);
+            LinearLayout title=section(recent,"最近播放");
+            a.add(title,new View(a),0,1,1);
+            TextView more=a.label("查看全部  ›",14,ACCENT,true);
+            a.pad(more,8,0);more.setOnClickListener(v->a.showHistory());a.touchFeedback(more,12);
+            a.add(title,more,WRAP,46,0);
+            HorizontalScrollView history=new HorizontalScrollView(a);history.setHorizontalScrollBarEnabled(false);
+            recentCards=a.row();a.pad(recentCards,16,0);history.addView(recentCards);
+            a.add(recent,history,FILL,WRAP,0);
+        }
+    }
+    private void bindHistory(PlayerService player){
+        if(recent==null||recentVersion==player.libraryVersion)return;
+        recentVersion=player.libraryVersion;
+        recentCards.removeAllViews();
+        for(Track track:player.history()){
+            LinearLayout card=a.column();a.touchFeedback(card,14);
+            int size=Math.min(156,Math.max(114,(a.contentWidth()-32)/6-14));
+            ImageView cover=a.image(14);a.thumbnail(cover,track);a.add(card,cover,size,size,0);
+            TextView title=a.label(track.title,15,INK,true);
+            a.add(card,title,FILL,26,0);a.margin(title,0,5,0,0);
+            a.add(card,a.label(track.artist,13,MUTED,false),FILL,21,0);
+            card.setOnClickListener(v->{
+                if(a.expandCurrent(track))return;
+                List<Long> ids=new ArrayList<>();
+                for(Track t:player.history())ids.add(t.id);
+                player.play(ids,track.id);
+            });
+            a.add(recentCards,card,size,WRAP,0);a.margin(card,0,0,14,0);
+            if(recentCards.getChildCount()==12)break;
+        }
+        recent.setVisibility(recentCards.getChildCount()==0?GONE:VISIBLE);
     }
     void save(Bundle state){
         state.putLong("day",day.toEpochDay());state.putInt("songBatch",songBatch);state.putInt("listBatch",listBatch);
@@ -156,8 +213,8 @@ final class DailyHome extends ScrollView {
     private LinearLayout section(LinearLayout parent,String text){
         LinearLayout row=a.row();
         row.setPadding(a.dp(18),0,a.dp(12),0);
-        a.add(row,a.label(text,19,INK,true),WRAP,FILL,0);
-        a.add(parent,row,FILL,53,0);
+        a.add(row,a.label(text,a.tablet()?22:19,INK,true),WRAP,FILL,0);
+        a.add(parent,row,FILL,!a.tablet()&&a.landscape()?46:53,0);
         return row;
     }
     private TextView change(LinearLayout row,Runnable action){
@@ -213,7 +270,7 @@ final class DailyHome extends ScrollView {
         }
         if(needLists){retryLists=0;requestedLists=loadingLists=true;}
         if(needSongs || needLists)a.catalog().requestHome(needSongs,needLists,this);
-        bindSongs();bindLists();
+        bindSongs();bindLists();bindHistory(p);
     }
     void resetOnline(){
         requestedSongs=requestedLists=loadingSongs=loadingLists=listsFailed=false;
@@ -252,13 +309,19 @@ final class DailyHome extends ScrollView {
         songHint.setText(!internet?"导入本地音乐，开启今日随听":loadingSongs || retrySongs>0?(bili()?"正在加载视频…":"正在寻找歌曲…"):"暂时没有在线推荐，轻点重试");
         for(int i=0;i<mix.size();i++){
             MainActivity.SongRow row;
-            if(i==songRows.getChildCount()){
-                row=a.new SongRow();a.add(songRows,row.swipe,FILL,WRAP,0);
+            LinearLayout lane=lanes[i%lanes.length];
+            int index=i/lanes.length;
+            if(index==lane.getChildCount()){
+                row=a.new SongRow();a.add(lane,row.swipe,FILL,WRAP,0);
                 row.setOnClickListener(v->listen((Track)v.getTag()));
-            }else row=(MainActivity.SongRow)((SwipeRow)songRows.getChildAt(i)).face;
+            }else row=(MainActivity.SongRow)((SwipeRow)lane.getChildAt(index)).face;
             row.bind(mix.get(i));
         }
-        if(songRows.getChildCount()>mix.size())songRows.removeViews(mix.size(),songRows.getChildCount()-mix.size());
+        for(int i=0;i<lanes.length;i++){
+            LinearLayout lane=lanes[i];
+            int count=(mix.size()+lanes.length-1-i)/lanes.length;
+            if(lane.getChildCount()>count)lane.removeViews(count,lane.getChildCount()-count);
+        }
     }
     void suggest(Set<String> terms){
         for(Track t:online){
@@ -282,9 +345,10 @@ final class DailyHome extends ScrollView {
     }
     private void bindLists(){
         if(a.player()==null)return;
-        List<Playlist> chosen=DailyMusic.sample(personal,day,listBatch,internet && !albums.isEmpty()?0:4);
+        int limit=a.tablet()?8:4;
+        List<Playlist> chosen=DailyMusic.sample(personal,day,listBatch,internet && !albums.isEmpty()?0:limit);
         List<CloudMusic.Playlist> cloud=internet && chosen.size()<3?
-                DailyMusic.sample(albums,day,listBatch,4-chosen.size()):Collections.emptyList();
+                DailyMusic.sample(albums,day,listBatch,limit-chosen.size()):Collections.emptyList();
         int n=chosen.size()+cloud.size();
         listAction.setVisibility(n>1?VISIBLE:GONE);
         listHint.setVisibility(n==0?VISIBLE:GONE);

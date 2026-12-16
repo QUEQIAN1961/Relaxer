@@ -21,6 +21,8 @@ final class SettingsView extends LinearLayout {
     private final LinearLayout header, content;
     private final ScrollView scroll;
     private int page, homeY;
+    private final boolean split;
+    private final TextView[] sections=new TextView[TITLES.length];
     private TextView timer, eqSummary, engine, bankSummary, cacheSummary, playbackSummary;
     private Curve curve;
     private final SeekBar[] bands=new SeekBar[10];
@@ -32,14 +34,34 @@ final class SettingsView extends LinearLayout {
         setOrientation(VERTICAL);
         header=a.row();
         header.setPadding(a.dp(4),0,a.dp(8),0);
-        a.add(header,a.icon(R.drawable.back,"返回",v->a.onBackPressed()),48,48,0);
-        a.add(this,header,FILL,a.topHeight(),0);
+        LinearLayout detail=this;
+        split=a.tablet()||a.landscape()&&a.screenWidth()>=760;
+        if(split){
+            setOrientation(HORIZONTAL);
+            LinearLayout sidebar=a.column();sidebar.setBackground(a.rounded(BAR,0));
+            a.add(this,sidebar,Math.min(248,Math.max(166,a.screenWidth()/5)),FILL,0);
+            LinearLayout title=a.row();a.add(sidebar,title,FILL,a.topHeight(),0);
+            a.add(title,a.icon(R.drawable.back,"返回",v->a.onBackPressed()),48,48,0);
+            a.add(title,a.label("设置",25,INK,true),0,FILL,1);
+            ScrollView menu=new ScrollView(a);a.add(sidebar,menu,FILL,0,1);
+            LinearLayout entries=a.column();menu.addView(entries);
+            for(int id:new int[]{STYLE,CLOUD,PLAY,STORAGE,EQ,MIDI,ABOUT,ROOT}){
+                TextView entry=sections[id]=a.label(id==ROOT?"定时关闭":TITLES[id],16,INK,true);
+                a.add(entries,entry,FILL,49,0);a.pad(entry,15,0);
+                a.margin(entry,12,id==EQ||id==ABOUT?18:2,12,2);
+                entry.setOnClickListener(v->{if(id==ROOT)a.timeSheet();else if(id!=page)open(id);});
+            }
+            detail=a.column();a.add(this,detail,0,FILL,1);
+            a.pad(detail,Math.max(6,(a.screenWidth()-1100)/2),0);
+            a.add(header,new View(a),14,1,0);
+        }else a.add(header,a.icon(R.drawable.back,"返回",v->a.onBackPressed()),48,48,0);
+        a.add(detail,header,FILL,a.topHeight(),0);
         scroll=new ScrollView(a);
         scroll.setVerticalScrollBarEnabled(false);
         content=a.column();
         content.setPadding(a.dp(16),0,a.dp(16),a.dp(8));
         scroll.addView(content,new ScrollView.LayoutParams(FILL,WRAP));
-        a.add(this,scroll,FILL,0,1);
+        a.add(detail,scroll,FILL,0,1);
         homeY=state==null?0:state.getInt("homeY");
         restore(state==null?ROOT:state.getInt("settingsPage"),state==null?0:state.getInt("settingsY"));
     }
@@ -48,7 +70,7 @@ final class SettingsView extends LinearLayout {
     }
     int page(){return page;}
     int offset(){return scroll.getScrollY();}
-    void restore(int target,int y){show(target,0);restoreScroll(target,y);}
+    void restore(int target,int y){show(target,0);restoreScroll(page,y);}
     private void restoreScroll(int target,int y){
         if(y<=0)return;
         scroll.addOnLayoutChangeListener(new OnLayoutChangeListener(){
@@ -59,7 +81,7 @@ final class SettingsView extends LinearLayout {
         });
     }
     void home(){if(page!=ROOT){show(ROOT,-1);restoreScroll(ROOT,homeY);}}
-    boolean back(){if(page==ROOT)return false;home();return true;}
+    boolean back(){if(split||page==ROOT)return false;home();return true;}
     void bankChanged(){tick();if(page==MIDI && bankSummary!=null)a.enter(bankSummary,8,0);}
     private void open(int target){homeY=offset();show(target,1);}
     void tick(){
@@ -85,10 +107,15 @@ final class SettingsView extends LinearLayout {
         return preset<0 || preset>=ToneCurve.NAMES.length?"自定义":ToneCurve.NAMES[preset];
     }
     private void show(int target,int direction){
-        page=target;
+        page=split&&target==ROOT?STYLE:target;
+        if(split)for(int id=0;id<sections.length;id++){
+            TextView entry=sections[id];entry.setSelected(id==page);
+            a.palette.text(entry,id==page?ACCENT:INK);
+            a.buttonBg(entry,id==page?SELECTED:CLEAR,15);
+        }
         header.removeViews(1,header.getChildCount()-1);content.removeAllViews();presets.clear();
         eqSummary=bankSummary=engine=timer=cacheSummary=playbackSummary=null;
-        a.add(header,a.label(TITLES[page],page==ROOT?26:23,INK,true),0,FILL,1);
+        a.add(header,a.label(TITLES[page],a.tablet()?27:page==ROOT?26:23,INK,true),0,FILL,1);
         if(page==EQ || page==MIDI)
             a.add(header,a.icon(R.drawable.reset,"恢复默认",v->reset()),48,48,0);
         if(page==ROOT)overview();
@@ -314,7 +341,9 @@ final class SettingsView extends LinearLayout {
         LinearLayout visual=panel();a.margin(visual,0,10,0,0);
         toggle(visual,R.drawable.note,ACCENT,"展开背景使用歌曲封面","coverBackground",true,a::refreshBlur);
         toggle(visual,R.drawable.playlists,ACCENT,"歌单顶部使用封面","playlistBackground",true,a::refreshPlaylistBackdrop);
-        toggle(visual,R.drawable.home,ACCENT,"Dock栏标识","dockLabels",true,a::updateDock);
+        if(a.tablet()){
+            if(a.screenWidth()>=1000)toggle(visual,R.drawable.home,ACCENT,"展开侧栏文字","tabletLabels",true,a::updateDock);
+        }else toggle(visual,R.drawable.home,ACCENT,"Dock栏标识","dockLabels",true,a::updateDock);
         toggle(visual,R.drawable.heart,ACCENT,"在「我的歌单」显示我喜欢","likedInLists",false,a::refreshPlaylistEntries);
         if(a.tablet())toggle(visual,R.drawable.info,ACCENT,"平板全屏显示","tabletFullscreen",true,a::refreshStatusBar);
         else toggle(visual,R.drawable.info,ACCENT,"横屏显示系统状态栏","landscapeStatusBar",true,a::refreshStatusBar);

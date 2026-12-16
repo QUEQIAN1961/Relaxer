@@ -29,6 +29,7 @@ final class PlaylistView extends ListView {
     private final SharedPreferences saved;
     private final BaseAdapter adapter;
     private final boolean grid;
+    private final int columns,coverSize;
     long selected=Playlist.NONE;
     boolean fromHome,fromKugou;
     Playlist current;
@@ -55,8 +56,10 @@ final class PlaylistView extends ListView {
         LinearLayout top=a.column();
         profileEntry=new ProfileCard(a,false);
         int width=getResources().getConfiguration().screenWidthDp;
-        grid=a.landscape()&&width>=500;
-        boolean together=grid&&width>=620;
+        grid=a.tablet()||a.landscape()&&width>=500;
+        columns=a.tablet()?Math.max(3,Math.min(6,(a.contentWidth()-16)/166)):grid?2:1;
+        coverSize=(a.contentWidth()-16)/columns-16;
+        boolean together=a.tablet()?a.twinPane():grid&&width>=620;
         LinearLayout shortcutsHost=together?a.row():top;
         if(together){a.add(top,shortcutsHost,FILL,WRAP,0);shortcutsHost.setGravity(Gravity.CENTER_VERTICAL);}
         a.add(shortcutsHost,profileEntry,together?0:FILL,WRAP,together?1:0);
@@ -71,22 +74,23 @@ final class PlaylistView extends ListView {
         LinearLayout actions=a.row();a.pad(actions,17,0);
         heading=a.label("我的歌单",18,INK,true);
         a.add(actions,heading,0,52,1);
+        if(a.tablet())a.add(actions,a.icon(R.drawable.add,"新建歌单",v->name(null,null)),48,48,0);
         ImageButton more=a.icon(R.drawable.more,"我的歌单选项",v->playlistActions());
         a.add(actions,more,46,48,0);a.add(top,actions,FILL,56,0);
         addHeaderView(top,null,false);
         adapter=new BaseAdapter(){
-            public int getCount(){return Math.max(1,grid?(ordered.size()+1)/2:ordered.size());}
+            public int getCount(){return Math.max(1,(ordered.size()+columns-1)/columns);}
             public int getItemViewType(int i){Object entry=getItem(i);return entry==null?2:grid?3:entry instanceof Playlist?0:1;}
             public int getViewTypeCount(){return 4;}
             public Object getItem(int i){
-                int index=grid?i*2:i;
+                int index=i*columns;
                 return index>=0&&index<ordered.size()?ordered.get(index):null;
             }
             public long getItemId(int i){return i;}
             public View getView(int i,View recycled,ViewGroup parent){
                 if(grid&&getItem(i)!=null){
                     GridRow pair=recycled instanceof GridRow?(GridRow)recycled:new GridRow();
-                    pair.bind(i*2);return pair;
+                    pair.bind(i*columns);return pair;
                 }
                 if(getItem(i) instanceof CloudMusic.Playlist){
                     CloudRow row=recycled instanceof CloudRow?(CloudRow)recycled:new CloudRow();
@@ -123,9 +127,10 @@ final class PlaylistView extends ListView {
     private final class GridRow extends LinearLayout{
         GridRow(){super(a);setOrientation(HORIZONTAL);a.pad(this,8,0);}
         void bind(int index){
-            View[] old={getChildAt(0),getChildAt(1)};
+            View[] old=new View[columns];
+            for(int n=0;n<columns;n++)old[n]=getChildAt(n);
             removeAllViews();
-            for(int slot=0;slot<2;slot++){
+            for(int slot=0;slot<columns;slot++){
                 Object entry=index+slot<ordered.size()?ordered.get(index+slot):null;
                 View v;
                 if(entry instanceof CloudMusic.Playlist){
@@ -147,13 +152,14 @@ final class PlaylistView extends ListView {
         }
     }
     private View shortcut(LinearLayout parent,String title,int icon,Runnable click){
-        LinearLayout card=a.column();card.setGravity(Gravity.CENTER);
+        boolean inline=!a.tablet()&&a.landscape()&&a.screenWidth()>=720;
+        LinearLayout card=inline?a.row():a.column();card.setGravity(Gravity.CENTER);
         a.buttonBg(card,SOFT,18);
         ImageView glyph=new ImageView(a);glyph.setImageResource(icon);a.palette.icon(glyph,ACCENT);
         a.add(card,glyph,23,23,0);
         TextView label=a.label(title,14,INK,true);label.setGravity(Gravity.CENTER);
-        a.add(card,label,FILL,24,0);a.margin(label,0,5,0,0);
-        a.add(parent,card,0,77,1);
+        a.add(card,label,inline?WRAP:FILL,24,0);a.margin(label,inline?5:0,inline?0:5,0,0);
+        a.add(parent,card,0,inline?50:77,1);
         if(parent.getChildCount()>1)a.margin(card,9,0,0,0);
         card.setOnClickListener(v->click.run());return card;
     }
@@ -205,12 +211,29 @@ final class PlaylistView extends ListView {
         saved.edit().putString("bookmarks",data.toString()).apply();
         return true;
     }
+    private void tile(LinearLayout row,ImageView art,TextView title,TextView subtitle,ImageButton play,ImageButton more){
+        row.setOrientation(LinearLayout.VERTICAL);row.setGravity(Gravity.TOP);a.pad(row,8,9);
+        FrameLayout face=new FrameLayout(a);
+        face.addView(art,new FrameLayout.LayoutParams(FILL,FILL));
+        if(play!=null){
+            a.buttonBg(play,BAR,21);a.palette.icon(play,ACCENT);
+            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(a.dp(42),a.dp(42),Gravity.BOTTOM|Gravity.END);
+            lp.setMargins(0,0,a.dp(8),a.dp(8));face.addView(play,lp);
+        }
+        a.add(row,face,FILL,coverSize,0);
+        LinearLayout meta=a.row(),text=a.column();
+        a.add(text,title,FILL,25,0);a.add(text,subtitle,FILL,22,0);
+        a.add(meta,text,0,WRAP,1);
+        if(more!=null)a.add(meta,more,42,46,0);
+        a.add(row,meta,FILL,52,0);a.margin(meta,0,5,0,0);
+    }
     private final class CloudRow extends LinearLayout {
         final ImageView art=a.image(13);
         final TextView name=a.label("",16,INK,true);
         final TextView provider=a.label("",13,MUTED,false);
         CloudRow(){
             super(a);setGravity(Gravity.CENTER_VERTICAL);a.pad(this,17,8);
+            if(a.tablet()){tile(this,art,name,provider,null,null);return;}
             a.add(this,art,60,60,0);
             LinearLayout words=a.column();
             a.add(words,name,FILL,26,0);
@@ -359,13 +382,14 @@ final class PlaylistView extends ListView {
         final ImageButton more;
         ListRow(){
             super(a);setGravity(Gravity.CENTER_VERTICAL);setPadding(a.dp(17),a.dp(8),a.dp(6),a.dp(8));
+            ImageButton play=a.icon(R.drawable.play,"播放歌单",v->play(list.id));
+            more=a.icon(R.drawable.more,"管理歌单",v->manage(list));
+            a.palette.icon(more,MUTED);play.setFocusable(false);more.setFocusable(false);
+            if(a.tablet()){tile(this,art,name,count,play,more);return;}
             a.add(this,art,60,60,0);
             LinearLayout words=a.column();
             a.add(words,name,FILL,26,0);a.add(words,count,FILL,22,0);
             a.add(this,words,0,WRAP,1);a.margin(words,13,0,0,0);
-            ImageButton play=a.icon(R.drawable.play,"播放歌单",v->play(list.id));
-            more=a.icon(R.drawable.more,"管理歌单",v->manage(list));
-            a.palette.icon(more,MUTED);play.setFocusable(false);more.setFocusable(false);
             a.add(this,play,46,48,0);a.add(this,more,46,48,0);
         }
         void bind(Playlist p){
