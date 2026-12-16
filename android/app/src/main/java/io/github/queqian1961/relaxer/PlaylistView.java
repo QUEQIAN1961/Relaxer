@@ -26,7 +26,7 @@ final class PlaylistView extends ListView {
     private final SharedPreferences saved;
     private final BaseAdapter adapter;
     long selected=Playlist.NONE;
-    boolean fromHome;
+    boolean fromHome,fromKugou;
     Playlist current;
 
     PlaylistView(MainActivity owner,Bundle state){
@@ -41,7 +41,7 @@ final class PlaylistView extends ListView {
         }catch(JSONException ignored){ /* Ignore invalid cache data. */ }
         if(state!=null){
             selected=state.getLong("selectedPlaylist",Playlist.NONE);
-            fromHome=state.getBoolean("listFromHome");
+            fromHome=state.getBoolean("listFromHome");fromKugou=state.getBoolean("listFromKugou");
         }
         setDivider(null);setVerticalScrollBarEnabled(false);a.listFeedback(this);
         LinearLayout top=a.column();
@@ -113,6 +113,27 @@ final class PlaylistView extends ListView {
             list.count=n;persist(bookmarks);adapter.notifyDataSetChanged();break;
         }
     }
+    List<CatalogItem> kugouLists(PlayerService player){
+        List<CatalogItem> result=new ArrayList<>();
+        for(CloudMusic.Playlist list:bookmarks){
+            if(list.platform!=MusicPlatform.KUGOU || list.id>=KugouApi.LIST_BASE)continue;
+            CatalogItem item=new CatalogItem(CatalogItem.LIST,list.id,"",list.name,list.cover,
+                    list.count<0?"已固定":list.count+" 首");
+            item.count=list.count;result.add(item);
+        }
+        if(player!=null)for(Playlist list:player.playlists()){
+            Track first=null;
+            for(long id:list.ids){
+                Track t=player.local(id);
+                if(t!=null && t.platform==MusicPlatform.KUGOU){first=t;break;}
+            }
+            if(first==null)continue;
+            CatalogItem item=new CatalogItem(CatalogItem.LIST,list.id,"",list.name,first.artworkUrl,
+                    list.ids.size()+" 首 · 本机歌单");
+            item.subscribed=true;item.count=list.ids.size();result.add(item);
+        }
+        return result;
+    }
     boolean hasBookmark(MusicPlatform platform,long id){
         for(CloudMusic.Playlist p:bookmarks)if(p.platform==platform && p.id==id)return true;
         return false;
@@ -156,8 +177,8 @@ final class PlaylistView extends ListView {
             a.catalog().playlistArtwork(art,p);
         }
     }
-    void save(Bundle b){b.putLong("selectedPlaylist",selected);b.putBoolean("listFromHome",fromHome);}
-    void clearSelectionPage(){selected=Playlist.NONE;current=null;fromHome=false;}
+    void save(Bundle b){b.putLong("selectedPlaylist",selected);b.putBoolean("listFromHome",fromHome);b.putBoolean("listFromKugou",fromKugou);}
+    void clearSelectionPage(){selected=Playlist.NONE;current=null;fromHome=fromKugou=false;}
     void bind(PlayerService service){
         if(service==null || !service.ready())return;
         current=service.playlist(selected);

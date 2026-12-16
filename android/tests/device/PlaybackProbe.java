@@ -512,6 +512,27 @@ public final class PlaybackProbe extends Instrumentation {
         SharedPreferences prefs=context.getSharedPreferences("sound",0);
         String key="kugou.web.name";
         require(!prefs.contains(key),"fixture requires an unsigned test device");
+        String pkg=context.getPackageName();
+        String name="QA KG "+UUID.randomUUID().toString().substring(0,8);
+        String json="{playlist:{provider:'kugou',name:'test'},songs:[{id:'1123456789abcdef0123456789abcdef',title:'test'}]}";
+        Object imported=method(loader.loadClass(pkg+".Kugou"),"readDesktop",InputStream.class)
+                .invoke(null,new ByteArrayInputStream(json.getBytes("UTF-8")));
+        Object kg=((List<?>)field(imported,"tracks")).get(0);
+        Constructor<?> ctor=kg.getClass().getDeclaredConstructor(long.class,String.class,String.class,
+                String.class,long.class,String.class);
+        ctor.setAccessible(true);
+        Object net=ctor.newInstance(991888116665L,"QA mixed","QA","",60000L,"");
+        Method lists=method(service.getClass(),"playlists");
+        ui(()->method(service.getClass(),"appendSongs",long.class,String.class,List.class)
+                .invoke(service,-1L,name,Arrays.asList(net,kg,kg)));
+        await(()->{
+            List<?> all=(List<?>)lists.invoke(service);
+            return !all.isEmpty() && name.equals(field(all.get(0),"name"));
+        },"mixed playlist import");
+        Object mixed=((List<?>)lists.invoke(service)).get(0);
+        long listId=(long)field(mixed,"id");
+        require(((List<?>)field(mixed,"ids")).size()==2,"duplicate recording skipped");
+        try{
         ui(()->{
             Object panel=field(activity,"platforms");
             Object previous=field(panel,"selected");
@@ -529,16 +550,40 @@ public final class PlaybackProbe extends Instrumentation {
                 require("Relaxer QA".equals(prefs.getString(key,"")) &&
                         "KUGOU".equals(field(panel,"selected").toString()),"profile and source");
                 method(activity.getClass(),"openProfile").invoke(activity);
+                Object page=field(activity,"discover");
+                require((Boolean)method(page.getClass(),"atProfile").invoke(page),"native profile");
+                android.view.View actions=(android.view.View)field(page,"kugouActions");
+                require(actions.getVisibility()==android.view.View.VISIBLE,"profile actions");
+                android.widget.TextView[] tabs=(android.widget.TextView[])field(page,"groups");
+                require(tabs[0].getText().toString().contains("已固定") &&
+                        tabs[1].getText().toString().contains("本机歌单"),"local groups");
+                tabs[1].performClick();
+                Object local=null;
+                for(Object item:(List<?>)field(page,"matches")){
+                    if(name.equals(field(item,"title")))local=item;
+                }
+                require(local!=null,"imported playlist in profile");
+                method(page.getClass(),"openItem",local.getClass()).invoke(page,local);
+                require((long)field(field(activity,"playlists"),"selected")==listId,"open mixed list");
+                activity.onBackPressed();
+                require((int)field(activity,"page")==1 && (int)field(page,"groupIndex")==1,"return to same tab");
+                method(panel.getClass(),"kugouMenu").invoke(panel);
                 require(((android.app.Dialog)field(activity,"sheet")).isShowing(),"account sheet");
                 method(activity.getClass(),"dismissSheet").invoke(activity);
                 callback.invoke(activity,request,android.app.Activity.RESULT_OK,new Intent().putExtra("logout",true));
                 require(!prefs.contains(key) && !prefs.contains("kugou.web.avatar"),"profile cleared");
+                require(!(Boolean)method(page.getClass(),"atProfile").invoke(page),"profile closes on logout");
             }finally{
                 prefs.edit().remove(key).remove("kugou.web.avatar").apply();
                 select.invoke(panel,previous);
             }
             return null;
         });
+        }finally{
+            ui(()->method(service.getClass(),"changeList",long.class,String.class,List.class,boolean.class,String.class)
+                    .invoke(service,listId,null,null,false,"QA cleanup"));
+            await(()->method(service.getClass(),"playlist",long.class).invoke(service,listId)==null,"remove fixture");
+        }
     }
     private void excerptRestore(Bundle result)throws Exception{
         bindAndLaunch();

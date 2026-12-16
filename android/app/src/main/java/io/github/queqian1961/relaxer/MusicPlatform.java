@@ -42,7 +42,7 @@ enum MusicPlatform {
             if(!"https".equals(url.getScheme()) || url.getPort()!=-1 || url.getUserInfo()!=null
                     || url.getHost()==null || url.getFragment()!=null)return "";
             String host=url.getHost().toLowerCase(Locale.ROOT);
-            if(this==KUGOU)return host.endsWith(".kugou.com")?raw:"";
+            if(this==KUGOU)return host.endsWith(".kugou.com") || !audio && host.endsWith(".kgimg.com")?raw:"";
             if(this==QISHUI){
                 if(!audio && (host.endsWith(".douyinpic.com") || host.endsWith(".byteimg.com") ||
                         host.endsWith(".pstatp.com") || host.endsWith(".bytetos.com")))return raw;

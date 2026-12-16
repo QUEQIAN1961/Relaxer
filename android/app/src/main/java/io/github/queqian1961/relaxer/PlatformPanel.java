@@ -200,6 +200,9 @@ final class PlatformPanel {
         if(p==MusicPlatform.QQ){webLogin(false);return;}
         qrLogin(p);
     }
+    boolean hasProfile(){
+        return MusicAccount.saved(selected) || selected==MusicPlatform.KUGOU && kugouAccount();
+    }
     boolean kugouAccount(){return !KugouApi.enabled() && a.sound().contains("kugou.web.name");}
     void kugouWeb(String mode,String hash){
         a.dismissSheet();
@@ -230,6 +233,8 @@ final class PlatformPanel {
         LinearLayout panel=a.sheetContent(a.sound().getString("kugou.web.name","酷狗音乐"));
         TextView info=a.label("酷狗网页登录仅在内置网页中生效。",14,MUTED,false);
         a.pad(info,22,0);a.add(panel,info,FILL,40,0);
+        if(selected==MusicPlatform.KUGOU && !a.catalog().atProfile())
+            a.option(panel,R.drawable.playlists,"我的酷狗歌单",a::openProfile);
         a.option(panel,R.drawable.kugou,"查看酷狗网页账号",()->kugouWeb("account",""));
         a.option(panel,R.drawable.refresh,"重新登录",()->kugouWeb("again",""));
         a.option(panel,R.drawable.close,"退出登录",()->kugouWeb("logout",""));

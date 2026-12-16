@@ -83,6 +83,48 @@ final class Kugou {
         return new Track(KUGOU,MusicPlatform.stableId(id),title,artist,name,
                 ms,cover(art),id,variants,0).membership(vip).preview(yes(o,"is_preview") || yes(o,"is_free_part"));
     }
+    static final class Imported {
+        final String name;
+        final List<Track> tracks;
+        Imported(String name,List<Track> tracks){this.name=name;this.tracks=tracks;}
+    }
+    // Desktop OnlinePageCache saves normalized metadata. Only import the fields used to
+    // rebuild a Track. Expiring media URLs and desktop account state do not belong here.
+    static Imported readDesktop(InputStream source)throws IOException,JSONException{
+        if(source==null)throw new IOException();
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        byte[] buffer=new byte[8192];
+        for(int n;(n=source.read(buffer))!=-1;){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+            if(bytes.size()+n>16*1024*1024)throw new IOException("Playlist too large");
+            bytes.write(buffer,0,n);
+        }
+        JSONObject snapshot=new JSONObject(bytes.toString("UTF-8"));
+        JSONObject list=snapshot.getJSONObject("playlist");
+        if(!"kugou".equalsIgnoreCase(list.optString("provider")))throw new IOException();
+        String name=text(list,"name");
+        if(name.isEmpty() || Playlist.LIKED.equals(name))name="酷狗 · "+(name.isEmpty()?"桌面歌单":name);
+        JSONArray rows=snapshot.getJSONArray("songs");
+        LinkedHashMap<Long,Track> tracks=new LinkedHashMap<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null || !"kugou".equalsIgnoreCase(row.optString("provider","kugou")))continue;
+            JSONObject hashes=row.optJSONObject("kugouHashes");
+            String id=hash(row,"id");
+            if(id.isEmpty())id=hash(hashes,"standard");
+            String title=text(row,"title");
+            if(id.isEmpty() || title.isEmpty())continue;
+            JSONObject normalized=new JSONObject().put("hash",id).put("song_name",title)
+                    .put("singer_name",text(row,"artist")).put("album_name",text(row,"album"))
+                    .put("timelength",row.optLong("duration")).put("album_id",text(row,"albumId"))
+                    .put("imgurl",text(row,"cover","thumbnail")).put("HQFileHash",hash(hashes,"exhigh"))
+                    .put("SQFileHash",hash(hashes,"lossless")).put("ResFileHash",hash(hashes,"hires"));
+            Track t=track(normalized);
+            if(t!=null)tracks.putIfAbsent(t.id,t.membership(yes(row,"requiresSubscription")));
+        }
+        if(tracks.isEmpty())throw new IOException("No Kugou recordings");
+        return new Imported(name,new ArrayList<>(tracks.values()));
+    }
     // One recording can arrive without a share slug or HQ hash on some catalogue pages.
     static String mergeMedia(String known,String incoming){
         String[] old=known.split("\\|",-1),next=incoming.split("\\|",-1);

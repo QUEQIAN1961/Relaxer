@@ -362,8 +362,10 @@ public final class MainActivity extends Activity {
         else if (page == DISCOVER && discover.back()) return;
         else if(page==PLAYLISTS && playlists.selected!=Playlist.NONE){
             boolean backHome=playlists.fromHome;
+            boolean backKugou=playlists.fromKugou && platform()==MusicPlatform.KUGOU && platforms.kugouAccount();
             playlists.clearSelectionPage();
-            if(backHome)restoreDailyHome();
+            if(backKugou){page=DISCOVER;filter();enterPage(-32);}
+            else if(backHome)restoreDailyHome();
             else{filter();enterPage(-32);}
         }
         else if (group != null) {
@@ -429,8 +431,7 @@ public final class MainActivity extends Activity {
     }
     void openLibrary(){navigate(LIBRARY,TRACKS);}
     void openProfile(){
-        if(platform()==MusicPlatform.KUGOU && platforms.kugouAccount()){platforms.kugouMenu();return;}
-        if(!MusicAccount.saved(platform())){platforms.show();return;}
+        if(!platforms.hasProfile()){platforms.show();return;}
         collectionOrigin=PLAYLISTS;
         discover.openProfile();
         page=DISCOVER;filter();enterPage(28);
@@ -462,8 +463,8 @@ public final class MainActivity extends Activity {
     }
     void platformChanged(boolean switching){
         if(switching)updateAppearance(getResources().getConfiguration());
-        boolean keepProfile=page==DISCOVER && discover.atProfile() && MusicAccount.saved(platform());
-        boolean exitProfile=page==DISCOVER && discover.inProfile() && !keepProfile && (switching || !MusicAccount.saved(platform()));
+        boolean keepProfile=page==DISCOVER && discover.atProfile() && platforms.hasProfile();
+        boolean exitProfile=page==DISCOVER && discover.inProfile() && !keepProfile && (switching || !platforms.hasProfile());
         if(exitProfile){
             discover.resetCollection();
             discover.display(false,service);
@@ -492,7 +493,9 @@ public final class MainActivity extends Activity {
         page=HOME;history=false;filter();enterPage(-32);
     }
     void openPlaylists(){navigate(PLAYLISTS,TRACKS);}
+    List<CatalogItem> kugouLists(){return playlists.kugouLists(service);}
     void openList(long id,boolean fromHome){
+        playlists.fromKugou=page==DISCOVER && discover.atProfile() && platform()==MusicPlatform.KUGOU && platforms.kugouAccount();
         page=PLAYLISTS;playlists.selected=id;playlists.fromHome=fromHome;
         displayPage();enterPage(32);
     }
@@ -2417,6 +2420,8 @@ public final class MainActivity extends Activity {
         if(!showLyrics || displayedLyrics==null || !displayedLyrics.timed) return;
         lines.position(ms);
     }
+    private static final int KUGOU_LIST=19;
+    void importKugouList(){pick(KUGOU_LIST);}
     private void pick(int request) {
         boolean folder=request==FOLDER || request==MUSIC_TREE || request==DOWNLOAD_TREE;
         Intent i=new Intent(folder?Intent.ACTION_OPEN_DOCUMENT_TREE:Intent.ACTION_OPEN_DOCUMENT)
@@ -2429,6 +2434,7 @@ public final class MainActivity extends Activity {
                 if(!old.isEmpty())i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,Uri.parse(old));
             }
         }else i.addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        if(request==KUGOU_LIST)i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/json","text/plain","application/octet-stream"});
         if (request == MUSIC || request == MIDI) {
             i.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
@@ -2443,6 +2449,23 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (result != RESULT_OK || data == null) return;
+        if(request==KUGOU_LIST){
+            Uri uri=data.getData();
+            if(uri==null)return;
+            art.execute(()->{
+                try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
+                    Kugou.Imported list=Kugou.readDesktop(in);
+                    handler.post(()->{
+                        if(isDestroyed() || isFinishing())return;
+                        if(service==null){notice("播放器尚未就绪，请稍后重试");return;}
+                        addToList(list.tracks,list.name);
+                    });
+                }catch(Exception error){
+                    handler.post(()->{if(!isDestroyed())notice("未读到酷狗歌曲，请选择桌面版固定歌单的JSON文件");});
+                }
+            });
+            return;
+        }
         if(request==KugouWeb.REQUEST){platforms.kugouResult(data);return;}
         if(request==FONT){if(data.getData()!=null)applyFont(data.getData());return;}
         if(request==MUSIC_TREE || request==DOWNLOAD_TREE){

@@ -53,7 +53,8 @@ final class DiscoverView extends LinearLayout {
     private final LinearLayout header, search, top, cards, featured, tabs, sectionBar;
     private final ProgressBar chartProgress;
     private final ProfileCard profileEntry,profileHeader;
-    private final LinearLayout profileTabs;
+    private final LinearLayout profileTabs,kugouActions;
+    private long kugouVersion=-1;
     private final TextView[] groups=new TextView[2];
     private int groupIndex;
     private List<CatalogItem> profileLists;
@@ -96,8 +97,8 @@ final class DiscoverView extends LinearLayout {
         setOrientation(VERTICAL);
         if(state!=null){
             feed=state.getInt("feed");
-            profile=state.getBoolean("profile") && MusicAccount.saved(a.platform());
-            searchFromProfile=state.getBoolean("searchFromProfile") && MusicAccount.saved(a.platform());
+            profile=state.getBoolean("profile") && a.platforms().hasProfile();
+            searchFromProfile=state.getBoolean("searchFromProfile") && a.platforms().hasProfile();
             fromProfile=state.getBoolean("fromProfile");searchType=state.getInt("searchType");
             returnQuery=state.getString("returnQuery","");
             detail=CatalogItem.restore(state.getBundle("detail"));
@@ -182,6 +183,19 @@ final class DiscoverView extends LinearLayout {
         top=a.column();
         profileHeader=new ProfileCard(a,true);
         a.add(top,profileHeader,FILL,WRAP,0);a.margin(profileHeader,16,6,16,14);
+        kugouActions=a.row();
+        TextView manage=a.label("账号管理",14,INK,true);
+        TextView desktop=a.label("导入桌面歌单",14,ACCENT,true);
+        for(TextView action:new TextView[]{desktop,manage}){
+            action.setGravity(Gravity.CENTER);
+            a.buttonBg(action,action==manage?SOFT:SELECTED,18);
+            a.add(kugouActions,action,0,44,1);
+        }
+        a.margin(manage,10,0,0,0);
+        manage.setOnClickListener(v->a.platforms().kugouMenu());
+        desktop.setOnClickListener(v->a.importKugouList());
+        a.add(top,kugouActions,FILL,44,0);a.margin(kugouActions,16,0,16,14);
+        kugouActions.setVisibility(GONE);
         groupIndex=state==null?0:state.getInt("profileGroup",0);
         profileTabs=a.row();profileTabs.setBackground(a.rounded(SOFT,19));a.pad(profileTabs,4,4);
         for(int i=0;i<groups.length;i++){
@@ -390,6 +404,14 @@ final class DiscoverView extends LinearLayout {
             a.playlistCredit((TextView)card.getChildAt(2),(CloudMusic.Playlist)card.getTag(),MainActivity.AREA_DISCOVER);
         }
     }
+    private boolean webProfile(){return profile && a.platform()==MusicPlatform.KUGOU && a.platforms().kugouAccount();}
+    private void showKugouLists(boolean restore){
+        profileLists=a.kugouLists();
+        kugouVersion=player==null?-1:player.libraryVersion;
+        if(!restore && groupIndex==0 && !profileLists.isEmpty() && profileLists.stream().allMatch(x->x.subscribed))
+            groupIndex=1;
+        showGroup(restore);
+    }
     private boolean secondGroup(CatalogItem item){
         return bili()?a.isBookmarked(a.platform(),item.id):item.subscribed;
     }
@@ -404,13 +426,14 @@ final class DiscoverView extends LinearLayout {
         }
         for(int i=0;i<groups.length;i++){
             TextView tab=groups[i];boolean on=i==groupIndex;
-            String label=bili()?(i==0?"全部收藏夹":"已固定"):(i==0?"自建歌单":"收藏歌单");
+            String label=webProfile()?(i==0?"已固定":"本机歌单"):bili()?(i==0?"全部收藏夹":"已固定"):(i==0?"自建歌单":"收藏歌单");
             tab.setText(label+"  "+counts[i]);tab.setSelected(on);
             a.buttonBg(tab,on?PANEL:CLEAR,16);a.palette.text(tab,on?ACCENT:MUTED);
         }
         profileTabs.setVisibility(VISIBLE);
         matches=rows;
-        status.setText(groupIndex==0?(bili()?"暂无收藏夹":"暂无自建歌单"):(bili()?"点收藏夹右侧的爱心即可固定":"暂无收藏歌单"));
+        if(webProfile())status.setText(groupIndex==0?"在酷狗歌单页点爱心，固定后会显示在这里":"含酷狗歌曲的本机歌单会显示在这里");
+        else status.setText(groupIndex==0?(bili()?"暂无收藏夹":"暂无自建歌单"):(bili()?"点收藏夹右侧的爱心即可固定":"暂无收藏歌单"));
         status.setVisibility(rows.isEmpty()?VISIBLE:GONE);
         adapter.notifyDataSetChanged();
         int[] anchor=restore?anchors.get(pageKey):null;
@@ -447,6 +470,7 @@ final class DiscoverView extends LinearLayout {
     private boolean atFeed(){return !profile && detail==null && collection==0 && query.isEmpty();}
     private boolean entities(){return profile || !query.isEmpty() && searchType!=0;}
     private void openItem(CatalogItem item){
+        if(webProfile() && item.subscribed){a.openList(item.id,false);return;}
         fromProfile=profile;returnQuery=query;
         profile=false;
         searching=false;showSearch();query="";slide=26;
@@ -466,6 +490,7 @@ final class DiscoverView extends LinearLayout {
             a.buttonBg(filter,i==searchType?SELECTED:CLEAR,15);
         }
         profileHeader.setVisibility(profile?VISIBLE:GONE);
+        kugouActions.setVisibility(webProfile()?VISIBLE:GONE);
         profileTabs.setVisibility(GONE);
         if(profile){if(refresh)profileLists=null;loadProfile(refresh);}
         identity.setVisibility(detail==null?GONE:VISIBLE);
@@ -477,6 +502,7 @@ final class DiscoverView extends LinearLayout {
         copyList.setVisibility(collection!=0 || detail!=null?VISIBLE:GONE);
     }
     private void loadEntities(int generation,MusicPlatform p,int direction){
+        if(webProfile()){showKugouLists(false);return;}
         final boolean personal=profile;
         if(personal && profileLists!=null && android.os.SystemClock.elapsedRealtime()-profileAt<60000){
             showGroup(true);return;
@@ -514,7 +540,8 @@ final class DiscoverView extends LinearLayout {
             CatalogItem item=(CatalogItem)getTag();
             CloudMusic.Playlist target=new CloudMusic.Playlist(a.platform(),item.id,item.title,item.cover);
             target.count=item.count;a.bookmark(target);
-            if(profile && bili() && profileLists!=null)showGroup(false);
+            if(webProfile())showKugouLists(true);
+            else if(profile && bili() && profileLists!=null)showGroup(false);
             bind(item);a.bounce(v);
         });
         ResultRow(){
@@ -529,13 +556,15 @@ final class DiscoverView extends LinearLayout {
         }
         void bind(CatalogItem item){
             setTag(item);title.setText(item.title);
-            a.catalogCredit(info,item,profile?MainActivity.AREA_PROFILE:MainActivity.AREA_DISCOVER);
+            Playlist local=webProfile() && item.subscribed && player!=null?player.playlist(item.id):null;
+            if(local!=null){a.playlistMark(info,local,MainActivity.AREA_CREATED);info.setText(item.subtitle);}
+            else a.catalogCredit(info,item,profile?MainActivity.AREA_PROFILE:MainActivity.AREA_DISCOVER);
             art.setBackground(a.rounded(SOFT,item.type==CatalogItem.ARTIST?28:12));
             if(item.type==CatalogItem.LIST && bili() && item.cover.isEmpty())
                 folderArtwork(art,item.id,item.title);
             else artwork(art,item.cover,item.title);
             boolean saved=a.isBookmarked(a.platform(),item.id);
-            pin.setVisibility(item.type==CatalogItem.LIST?VISIBLE:GONE);
+            pin.setVisibility(item.type==CatalogItem.LIST && !(webProfile() && item.subscribed)?VISIBLE:GONE);
             pin.setImageResource(saved?R.drawable.heart:R.drawable.outline);
             a.palette.icon(pin,saved?ACCENT:MUTED);
             pin.setContentDescription(saved?"取消固定":"固定到我的");
@@ -545,7 +574,7 @@ final class DiscoverView extends LinearLayout {
         accountLoaded=null;accountRevision++;profileLists=null;groupIndex=0;
         profileEntry.setVisibility(GONE);
         bindProfile("","","");
-        if(!MusicAccount.saved(a.platform()))profile=false;
+        if(!a.platforms().hasProfile())profile=false;
         if(switching || !profile)fromProfile=searchFromProfile=false;
         if(switching){detail=null;returnQuery="";searchType=0;counts.clear();}
         cancelSelection();
@@ -602,7 +631,14 @@ final class DiscoverView extends LinearLayout {
         setVisibility(show?VISIBLE:GONE);
         if(!show){if(!a.homeShowing())cancelSelection();return;}
         if(!started){started=true; reload(false);}
-        else playlistBackdrop(null);
+        else{
+            playlistBackdrop(null);
+            if(webProfile() && service!=null && kugouVersion!=service.libraryVersion){
+                if(profileLists!=null && profileLists.stream().noneMatch(row->row.subscribed)
+                        && a.kugouLists().stream().anyMatch(row->row.subscribed))groupIndex=1;
+                showKugouLists(true);
+            }
+        }
         long current=service==null || service.current()==null ? 0 : service.current().id;
         boolean preview=service!=null && service.preview();
         if(highlighted!=current || highlightedPreview!=preview){

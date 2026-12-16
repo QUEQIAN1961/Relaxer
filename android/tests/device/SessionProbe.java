@@ -422,6 +422,39 @@ public final class SessionProbe extends Instrumentation {
                     break;
                 case "kugouFixtures":{
                     Kugou.fixtures();
+                    String id="0123456789abcdef0123456789abcdef";
+                    JSONObject song=new JSONObject().put("id",id).put("provider","kugou")
+                            .put("title","Track 1").put("artist","Artist").put("album","Album")
+                            .put("duration",234567).put("requiresSubscription",true)
+                            .put("cover","https://c1.kgimg.com/test.jpg")
+                            .put("kugouHashes",new JSONObject().put("lossless",id));
+                    JSONObject snapshot=new JSONObject().put("playlist",new JSONObject()
+                            .put("name","我喜欢").put("provider","kugou")).put("songs",new org.json.JSONArray()
+                            .put(song).put(song).put(new JSONObject().put("title","invalid"))
+                            .put(new JSONObject().put("id","1123456789abcdef0123456789abcdef").put("title","Track 2")));
+                    Kugou.Imported imported=Kugou.readDesktop(new java.io.ByteArrayInputStream(
+                            snapshot.toString().getBytes(StandardCharsets.UTF_8)));
+                    check(!imported.name.equals("我喜欢") && imported.tracks.size()==2);
+                    Track first=imported.tracks.get(0);
+                    check(first.vip && first.duration==234567 && first.title.equals("Track 1") &&
+                            first.mediaMid.contains(id.toUpperCase(java.util.Locale.ROOT)) &&
+                            first.artworkUrl.equals("https://c1.kgimg.com/test.jpg"));
+                    check(KUGOU.media(first.artworkUrl,true).isEmpty());
+                    check(imported.tracks.get(1).title.equals("Track 2"));
+                    snapshot.getJSONObject("playlist").put("provider","qq");
+                    try{
+                        Kugou.readDesktop(new java.io.ByteArrayInputStream(snapshot.toString().getBytes(StandardCharsets.UTF_8)));
+                        throw new AssertionError("foreign list");
+                    }catch(IOException expected){}
+                    MusicLibrary library=new MusicLibrary(getTargetContext());
+                    try{
+                        library.appendSongs(Playlist.NONE,imported.name,imported.tracks);
+                        Playlist created=library.playlists().get(0);
+                        library.appendSongs(created.id,null,imported.tracks);
+                        check(library.playlists().get(0).ids.size()==2);
+                        check(library.savedCloud().get(first.id).duration==234567);
+                        library.deletePlaylist(created.id);
+                    }finally{library.close();}
                     ScanLogin scan=new ScanLogin(KUGOU,getTargetContext());
                     check(scan.start().getWidth()>80);
                     check(scan.kugouState(new JSONObject("{error_code:200300}"))==ScanLogin.State.WAIT);
