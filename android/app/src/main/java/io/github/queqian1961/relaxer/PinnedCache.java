@@ -2,7 +2,6 @@ package io.github.queqian1961.relaxer;
 
 import android.content.Context;
 import android.util.AtomicFile;
-import android.os.SystemClock;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -11,11 +10,9 @@ import org.json.*;
 /** Seven-day catalog cache with separate namespaces for anonymous and verified provider accounts. */
 final class PinnedCache {
     static final long TTL=7*24*60*60*1000L;
-    static final long DELAY=60000L, THROTTLE=120000L;
-    private static final int MAX_TRACKS=500,MAX_BYTES=1024*1024,MAX_FILES=30;
+    private static final int MAX_TRACKS=3000,MAX_BYTES=3*1024*1024,MAX_FILES=30;
     private final File dir,privateDir;
     private final Map<String,Snapshot> memory=new LinkedHashMap<>();
-    private static final LinkedHashMap<String,Long> attempts=new LinkedHashMap<>();
     private final Map<String,Integer> epochs=new HashMap<>();
     PinnedCache(Context c){
         dir=new File(c.getCacheDir(),"pinned-catalog-v1");
@@ -54,7 +51,7 @@ final class PinnedCache {
             return account==MusicAccount.current(platform)&&(!anonymous||!MusicAccount.saved(platform));
         }
         String key(){return platform.name()+"-"+id;}
-        String throttleKey(){return key()+":"+(account==null?"":account.uid);}
+        String coverKey(){return "pin:"+key()+":"+System.identityHashCode(account);}
     }
     private static final class Snapshot{
         final MusicAccount account;
@@ -70,12 +67,15 @@ final class PinnedCache {
     }
     static boolean fresh(long saved,long now){return saved>0&&now>=saved&&now-saved<TTL;}
     synchronized int epoch(Scope scope){return epochs.getOrDefault(scope.key(),0);}
-    static synchronized boolean tryRefresh(Scope scope){
-        long time=SystemClock.elapsedRealtime();
-        Long previous=attempts.get(scope.throttleKey());
-        if(previous!=null&&time-previous<THROTTLE)return false;
-        attempts.put(scope.throttleKey(),time);
-        while(attempts.size()>128)attempts.remove(attempts.keySet().iterator().next());
+    static boolean sameRows(List<Track> before,List<Track> after){
+        if(before.size()!=after.size())return false;
+        for(int i=0;i<before.size();i++){
+            Track x=before.get(i),y=after.get(i);
+            if(x.id!=y.id||x.duration!=y.duration||x.songType!=y.songType||x.vip!=y.vip||x.video!=y.video
+                    ||x.preview!=y.preview||x.previewStartMs!=y.previewStartMs||!x.title.equals(y.title)
+                    ||!x.artist.equals(y.artist)||!x.album.equals(y.album)||!x.artworkUrl.equals(y.artworkUrl)
+                    ||!x.mid.equals(y.mid)||!x.mediaMid.equals(y.mediaMid))return false;
+        }
         return true;
     }
     synchronized void remove(MusicPlatform platform,long id){
@@ -106,14 +106,16 @@ final class PinnedCache {
             long saved=card.getLong("saved");
             if(!fresh(saved,System.currentTimeMillis())){file.delete();return null;}
             JSONArray rows=card.getJSONArray("tracks");
-            if(rows.length()==0||rows.length()>MAX_TRACKS)return null;
+            if(rows.length()>MAX_TRACKS)return null;
             List<Track> tracks=new ArrayList<>();
             for(int i=0;i<rows.length();i++){
                 JSONObject t=rows.getJSONObject(i);
                 Track track=new Track(scope.platform,t.getLong("song"),t.getString("title"),t.optString("artist"),
-                        t.optString("album"),t.optLong("duration"),scope.anonymous?publicArtwork(t.optString("art"),scope.platform):"",
+                        t.optString("album"),t.optLong("duration"),publicArtwork(t.optString("art"),scope.platform),
                         t.optString("mid"),t.optString("part"),t.optInt("kind"));
                 track.video=t.optBoolean("video");track.vip=t.optBoolean("vip");
+                track.preview=t.optBoolean("preview");track.previewStartMs=t.optLong("start");
+                if(track.artworkUrl.isEmpty())track.cachedThumbnail=t.optString("thumb");
                 tracks.add(track);
             }
             if(!scope.current())return null;
@@ -125,7 +127,7 @@ final class PinnedCache {
         while(memory.size()>MAX_FILES)memory.remove(memory.keySet().iterator().next());
     }
     synchronized boolean write(Scope scope,int generation,List<Track> tracks){
-        if(!scope.current()||generation!=epoch(scope)||tracks.isEmpty())return false;
+        if(!scope.current()||generation!=epoch(scope))return false;
         List<Track> copy=new ArrayList<>();
         for(Track t:tracks){
             if(t==null||t.platform!=scope.platform||t.cloudId<=0)return false;
@@ -139,8 +141,12 @@ final class PinnedCache {
         try{
             JSONArray rows=new JSONArray();
             for(Track t:copy){
-                rows.put(new JSONObject().put("song",t.cloudId).put("title",t.title).put("artist",t.artist)
-                        .put("album",t.album).put("duration",t.duration).put("art",scope.anonymous?publicArtwork(t.artworkUrl,scope.platform):"")
+                // Signed addresses expire. Keep only the local image key for offline rows.
+                String art=publicArtwork(t.artworkUrl,scope.platform);
+                String thumb=!art.isEmpty()?null:t.artworkUrl.isEmpty()?t.cachedThumbnail:CoverStore.thumbnailKey(t.artworkUrl);
+                rows.put(new JSONObject().put("thumb",thumb).put("preview",t.preview).put("start",t.previewStartMs)
+                        .put("song",t.cloudId).put("title",t.title).put("artist",t.artist)
+                        .put("album",t.album).put("duration",t.duration).put("art",art)
                         .put("mid",t.mid).put("part",t.mediaMid).put("kind",t.songType).put("video",t.video).put("vip",t.vip));
             }
             data.put("saved",now).put("tracks",rows);

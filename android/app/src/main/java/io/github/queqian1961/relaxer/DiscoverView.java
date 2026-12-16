@@ -42,17 +42,14 @@ final class DiscoverView extends LinearLayout {
     private final LruCache<String,int[]> anchors=new LruCache<>(6);
     private String pageKey;
     private final PinnedCache pinnedCache;
-    private Runnable delayedPin;
+    private final ExecutorService pinDisk=Executors.newSingleThreadExecutor();
     private java.util.concurrent.Future<?> pinRefresh;
     private PinnedCache.Scope shownPinned;
-    private final ExecutorService pinnedImages=Executors.newFixedThreadPool(PinnedCoverWarmup.WORKERS);
-    private PinnedCoverWarmup coverWarmup;
-    private Runnable coverStart,coverDeadline,coverStop,pinOnlinePoll;
-    private boolean coverSettled;
-    private PinnedCoverWarmup.Store pinCoverStore=new PinnedCoverWarmup.Store(){
-        public boolean ready(String key){return CoverStore.pinnedReady(a,key);}
-        public void load(String key){CoverStore.fillPinned(a,key);}
-    };
+    private Runnable pinOnlinePoll;
+    private interface PinnedSource {
+        List<Track> fetch(PinnedCache.Scope scope,boolean accountList,boolean refresh)throws Exception;
+    }
+    private PinnedSource pinSource=this::fetchPinned;
     private boolean pinChecked;
     private int pullRemaining;
     private long pullGeneration;
@@ -151,7 +148,7 @@ final class DiscoverView extends LinearLayout {
         search.setBackground(a.searchField());
         a.add(search,a.icon(R.drawable.back,"收起在线搜索",v->back()),44,48,0);
         searchPlatform=a.platforms().button();
-        a.pad(searchPlatform,10,11);a.add(search,searchPlatform,44,48,0);
+        a.pad(searchPlatform,9,11);a.add(search,searchPlatform,44,48,0);
 
         input=new EditText(a);a.styleInput(input);
         input.setBackground(null);
@@ -179,9 +176,9 @@ final class DiscoverView extends LinearLayout {
             }
         });
         a.pad(clear,6,12);a.add(search,clear,32,44,0);
-        a.add(search,a.icon(R.drawable.search,"提交在线搜索",v->submit()),46,48,0);
+        a.add(search,a.icon(R.drawable.search,"提交在线搜索",v->submit()),48,48,0);
         a.add(this,search,FILL,48,0);
-        a.margin(search,15,(a.topHeight()-48)/2,15,(a.topHeight()-48)/2);
+        a.margin(search,15,(a.topHeight()-48)/2,8,(a.topHeight()-48)/2);
         showSearch();
 
         filters=a.row();
@@ -917,7 +914,7 @@ final class DiscoverView extends LinearLayout {
         verificationActions.setVisibility(GONE);
         final boolean accountList=fromProfile && collection>0 && source()==MusicPlatform.QISHUI;
         if(collection>0 && query.isEmpty() && a.isBookmarked(source(),collection)){
-            loadPinned(new PinnedCache.Scope(source(),collection),direction,accountList);
+            loadPinned(new PinnedCache.Scope(source(),collection),direction);
             return;
         }
         List<Track> cached=detail==null && !accountList?pages.get(pageKey):null;
@@ -1054,6 +1051,10 @@ final class DiscoverView extends LinearLayout {
         String url=online?collectionCover:"";
         String folder=online && bili()?"bili-folder:"+collection:"";
         Bitmap card=folder.isEmpty()?null:cache.get(folder);
+        if(card==null&&!folder.isEmpty()&&a.isBookmarked(source(),collection)){
+            PinnedCache.Scope pin=new PinnedCache.Scope(source(),collection);
+            card=cache.get(pin.coverKey());
+        }
         String source=card!=null?folder:first!=null?CoverStore.key(first):url;
         if(first!=null && source.isEmpty())source="illustration:"+first.title.hashCode();
         if(!a.sound().getBoolean("playlistBackground",true))source="";
@@ -1097,9 +1098,22 @@ final class DiscoverView extends LinearLayout {
         waiting.clear();
     }
     void playlistArtwork(ImageView view,CloudMusic.Playlist playlist){
-        if(playlist.platform==MusicPlatform.BILIBILI && playlist.cover.isEmpty() && playlist.count!=0)
-            folderArtwork(view,playlist.id,playlist.name);
-        else artwork(view,playlist.cover,playlist.name);
+        boolean folder=playlist.platform==MusicPlatform.BILIBILI&&playlist.cover.isEmpty()&&playlist.count!=0;
+        PinnedCache.Scope pin=a.isBookmarked(playlist.platform,playlist.id)?
+                new PinnedCache.Scope(playlist.platform,playlist.id):null;
+        artwork(view,playlist.cover,playlist.name,256,folder?playlist.id:0,"",pin);
+    }
+    private Bitmap firstPinnedCover(PinnedCache.Scope scope){
+        List<Track> tracks=pinnedCache.read(scope);
+        if(tracks==null)return null;
+        for(Track t:tracks){
+            if(!t.artworkUrl.isEmpty())return CoverStore.load(a,t.artworkUrl,256);
+            if(!t.cachedThumbnail.isEmpty()){
+                Bitmap image=CoverStore.cachedThumbnail(a,t.cachedThumbnail);
+                if(image!=null)return image;
+            }
+        }
+        return null;
     }
     private void folderArtwork(ImageView view,long id,String title){
         artwork(view,"",title,256,id);
@@ -1111,12 +1125,17 @@ final class DiscoverView extends LinearLayout {
         artwork(view,url,seed,size,0);
     }
     private void artwork(ImageView view,String url,String seed,int size,long folder){
-        String key=folder>0?"bili-folder:"+folder:url.isEmpty()?seed:size+":"+url;
+        artwork(view,url,seed,size,folder,"",null);
+    }
+    private void artwork(ImageView view,String url,String seed,int size,long folder,String thumb,PinnedCache.Scope pin){
+        boolean diskOnly=url.isEmpty()&&!thumb.isEmpty();
+        String imageKey=diskOnly?"thumb:"+thumb:folder>0?"bili-folder:"+folder:url.isEmpty()?seed:size+":"+url;
+        String key=pin!=null&&url.isEmpty()?pin.coverKey():imageKey;
         if(!Objects.equals(view.getTag(),key)){
             view.setTag(key);
             view.setImageDrawable(new MusicArtwork(MusicArtwork.COVER,seed.hashCode()));
         }
-        if(closed || folder==0 && url.isEmpty())return;
+        if(closed || pin==null && !diskOnly && folder==0 && url.isEmpty())return;
         Bitmap image=cache.get(key);
         if(image!=null){view.setImageBitmap(image);return;}
         Set<ImageView> targets=waiting.get(key);
@@ -1125,16 +1144,18 @@ final class DiscoverView extends LinearLayout {
         pending.add(view);
         waiting.put(key,pending);
         images.execute(()->{
+            Bitmap fallback=pin!=null&&url.isEmpty()?firstPinnedCover(pin):null;
             String source=url;
-            if(folder>0)try{source=Bilibili.folderCover(folder);}
+            if(folder>0&&fallback==null)try{source=Bilibili.folderCover(folder);}
             catch(Exception unavailable){ /* Keep the placeholder for an empty or inaccessible folder. */ }
-            Bitmap loaded=CoverStore.load(a,source,size);
+            Bitmap direct=diskOnly?CoverStore.cachedThumbnail(a,thumb):CoverStore.load(a,source,size);
+            Bitmap loaded=direct!=null?direct:pin!=null&&!url.isEmpty()?firstPinnedCover(pin):fallback;
             main.post(()->{
                 // Clearing the cache detaches old requests, including same-URL replacements.
                 if(waiting.get(key)!=pending)return;
                 waiting.remove(key);
-                if(closed || loaded==null)return;
-                cache.put(key,loaded);
+                if(closed || loaded==null || pin!=null&&!pin.current())return;
+                if(direct!=null)cache.put(key,loaded);
                 for(ImageView target:pending) if(Objects.equals(target.getTag(),key))
                     target.setImageBitmap(loaded);
             });
@@ -1146,27 +1167,15 @@ final class DiscoverView extends LinearLayout {
         a.palette.icon(saveList,on?ACCENT:INK);
         saveList.setContentDescription(on?"取消固定":"固定到我的");
     }
-    private void stopCoverWarmup(){
-        if(coverStart!=null){main.removeCallbacks(coverStart);coverStart=null;}
-        if(coverDeadline!=null){main.removeCallbacks(coverDeadline);coverDeadline=null;}
-        if(coverStop!=null){main.removeCallbacks(coverStop);coverStop=null;}
-        if(coverWarmup!=null){coverWarmup.cancel();coverWarmup=null;}
-    }
     void suspendPinned(){
-        if(delayedPin!=null){main.removeCallbacks(delayedPin);delayedPin=null;}
         if(pinOnlinePoll!=null){main.removeCallbacks(pinOnlinePoll);pinOnlinePoll=null;}
         if(pinRefresh!=null){
-            if(!pinRefresh.isDone())pinChecked=false;
             pinRefresh.cancel(true);pinRefresh=null;
         }
-        stopCoverWarmup();
-        coverSettled=false;
     }
     void resumePinned(){
-        if(shownPinned==null||!active||pinChecked||delayedPin!=null||pinOnlinePoll!=null
-                ||coverStart!=null||coverWarmup!=null||(pinRefresh!=null&&!pinRefresh.isDone()))return;
-        if(coverSettled)schedulePin(shownPinned,revision);
-        else prepareCoverWarmup(shownPinned,revision);
+        if(shownPinned!=null&&active&&!pinChecked&&pinOnlinePoll==null&&pinRefresh==null)
+            refreshPinned(shownPinned,revision);
     }
     private boolean pinOnline(){
         android.net.ConnectivityManager manager=a.getSystemService(android.net.ConnectivityManager.class);
@@ -1182,69 +1191,9 @@ final class DiscoverView extends LinearLayout {
         pinOnlinePoll=()->{
             pinOnlinePoll=null;
             if(!stillPinned(scope,expected))return;
-            if(pinOnline()){
-                if(!coverSettled)prepareCoverWarmup(scope,expected);
-                else schedulePin(scope,expected);
-            }else waitPinOnline(scope,expected);
+            refreshPinned(scope,expected);
         };
-        main.postDelayed(pinOnlinePoll,PinnedCoverWarmup.ONLINE_RETRY_MS);
-    }
-    private void prepareCoverWarmup(PinnedCache.Scope scope,int expected){
-        if(!stillPinned(scope,expected)||coverStart!=null||coverWarmup!=null)return;
-        if(!pinOnline()){waitPinOnline(scope,expected);return;}
-        if(!scope.anonymous){coverSettled=true;schedulePin(scope,expected);return;}
-        // First display uses metadata and the usual placeholders. Wait at most one
-        // paint beat to let the ListView bind its actually visible rows.
-        coverStart=()->{
-            coverStart=null;
-            if(!stillPinned(scope,expected))return;
-            if(!pinOnline()){waitPinOnline(scope,expected);return;}
-            List<String> visible=new ArrayList<>(), all=new ArrayList<>();
-            for(int i=0;i<list.getChildCount();i++){
-                View row=list.getChildAt(i);
-                Object bound=row.getTag();
-                if(bound instanceof Track){
-                    String key=pinArtworkKey(scope,((Track)bound).artworkUrl);
-                    if(!key.isEmpty())visible.add(key);
-                }
-            }
-            int first=Math.max(0,list.getFirstVisiblePosition()-list.getHeaderViewsCount());
-            if(visible.isEmpty())for(int i=first;i<Math.min(songs.size(),first+7);i++){
-                String key=pinArtworkKey(scope,songs.get(i).artworkUrl);
-                if(!key.isEmpty())visible.add(key);
-            }
-            // Cover of the playlist itself is an optional visual part of the
-            // same stored tier, after any immediately visible track thumbnails.
-            all.add(pinArtworkKey(scope,collectionCover));
-            for(Track track:songs)if(track.platform==scope.platform)all.add(pinArtworkKey(scope,track.artworkUrl));
-            List<String> plan=PinnedCoverWarmup.order(visible,all);
-            if(plan.isEmpty()){coverSettled=true;schedulePin(scope,expected);return;}
-            int visibleCount=new HashSet<>(visible).size();
-            PinnedCoverWarmup job=new PinnedCoverWarmup();
-            coverWarmup=job;
-            coverDeadline=()->{
-                coverDeadline=null;
-                if(coverWarmup!=job||!stillPinned(scope,expected))return;
-                coverSettled=true;schedulePin(scope,expected);
-            };
-            coverStop=()->{
-                coverStop=null;
-                if(coverWarmup==job){stopCoverWarmup();coverSettled=true;}
-            };
-            main.postDelayed(coverDeadline,PinnedCoverWarmup.SETTLE_MS);
-            main.postDelayed(coverStop,PinnedCoverWarmup.STOP_MS);
-            job.start(pinnedImages,plan,visibleCount,scope::current,this::pinOnline,pinCoverStore,()->main.post(()->{
-                if(coverWarmup!=job||!stillPinned(scope,expected))return;
-                boolean alreadySettled=coverSettled;
-                stopCoverWarmup();
-                if(!pinOnline()){if(!alreadySettled)coverSettled=false;waitPinOnline(scope,expected);}
-                else if(!alreadySettled){coverSettled=true;schedulePin(scope,expected);}
-            }));
-        };
-        main.postDelayed(coverStart,75L);
-    }
-    private static String pinArtworkKey(PinnedCache.Scope scope,String url){
-        return scope.anonymous?PinnedCache.publicArtwork(url,scope.platform):"";
+        main.postDelayed(pinOnlinePoll,5000L);
     }
     private boolean ownsPinned(PinnedCache.Scope scope,int expected){
         return !closed&&active&&revision==expected&&collection==scope.id&&source()==scope.platform&&
@@ -1259,60 +1208,67 @@ final class DiscoverView extends LinearLayout {
         if(accountList)return scope.account==null?Collections.emptyList():Qishui.accountTracks(scope.account,scope.id);
         return CloudMusic.songs(scope.platform,0,scope.id,"");
     }
-    private void schedulePin(PinnedCache.Scope scope,int expected){
-        if(delayedPin!=null||pinChecked||!coverSettled||!stillPinned(scope,expected))return;
-        if(!pinOnline()){waitPinOnline(scope,expected);return;}
+    private void refreshPinned(PinnedCache.Scope scope,int expected){
+        if(!stillPinned(scope,expected)||pinChecked||pinRefresh!=null)return;
+        if(!pinOnline()){
+            if(songs.isEmpty())status.setText("网络不可用，联网后自动重试");
+            waitPinOnline(scope,expected);return;
+        }
         final boolean accountList=fromProfile&&scope.platform==MusicPlatform.QISHUI;
-        delayedPin=()->{
-            delayedPin=null;
-            if(!stillPinned(scope,expected))return;
-            if(!pinOnline()){waitPinOnline(scope,expected);return;}
-            pinChecked=true;
-            if(!PinnedCache.tryRefresh(scope))return;
-            int epoch=pinnedCache.epoch(scope);
-            pinRefresh=requests.submit(()->{
-                try{
-                    List<Track> updated=fetchPinned(scope,accountList,true);
-                    if(Thread.currentThread().isInterrupted()||updated.isEmpty())return;
-                    if(pinnedCache.write(scope,epoch,updated)){
-                        main.post(()->{
-                            if(!stillPinned(scope,expected))return;
-                            a.playlistCount(scope.platform,scope.id,updated.size());
+        int epoch=pinnedCache.epoch(scope);
+        boolean hadRows=!songs.isEmpty();
+        // An earlier visit can finish after navigation or reopening the same playlist.
+        java.util.concurrent.FutureTask<List<Track>> job=new java.util.concurrent.FutureTask<List<Track>>(
+                ()->{
+                    List<Track> result=pinSource.fetch(scope,accountList,true);
+                    // A partial API response can look empty. Confirm a last-track deletion.
+                    if(result.isEmpty()&&hadRows && CloudMusic.playlistSize(
+                            new CloudMusic.Playlist(scope.platform,scope.id,"",""))!=0)
+                        throw new java.io.IOException("Playlist contents unavailable");
+                    return result;
+                }){
+            @Override protected void done(){
+                if(isCancelled())return;
+                main.post(()->{
+                    if(pinRefresh!=this)return;
+                    pinRefresh=null;
+                    if(!stillPinned(scope,expected))return;
+                    try{
+                        List<Track> updated=get();
+                        pinChecked=true;
+                        a.playlistCount(scope.platform,scope.id,updated.size());
+                        pinDisk.execute(()->pinnedCache.write(scope,epoch,updated));
+                        if(songs.isEmpty()||!PinnedCache.sameRows(songs,updated)){
                             remember();displayResults(updated,0,false);
-                            if(coverWarmup==null)prepareCoverWarmup(scope,expected);
-                        });
-                    }
-                }catch(Exception unavailable){/* Offline or unauthorized: leave the visible cached list untouched. */}
-            });
+                        }
+                    }catch(java.util.concurrent.ExecutionException error){
+                        if(!pinOnline())waitPinOnline(scope,expected);
+                        else{
+                            pinChecked=true;
+                            if(songs.isEmpty())failure(error.getCause() instanceof Exception?(Exception)error.getCause():error);
+                        }
+                    }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+                });
+            }
         };
-        main.postDelayed(delayedPin,PinnedCache.DELAY);
+        pinRefresh=job;
+        requests.execute(job);
     }
-    private void loadPinned(PinnedCache.Scope scope,int direction,boolean accountList){
-        final int expected=revision,epoch=pinnedCache.epoch(scope);
+    private void loadPinned(PinnedCache.Scope scope,int direction){
+        final int expected=revision;
         songs=Collections.emptyList();adapter.notifyDataSetChanged();
         status.setText("正在读取歌单…");status.setVisibility(VISIBLE);
-        feedRequest=requests.submit(()->{
-            try{
-                List<Track> cached=pinnedCache.read(scope);
+        feedRequest=pinDisk.submit(()->{
+            List<Track> cached=pinnedCache.read(scope);
+            main.post(()->{
+                if(!ownsPinned(scope,expected))return;
+                shownPinned=scope;
                 if(cached!=null){
-                    main.post(()->{
-                        if(!ownsPinned(scope,expected))return;
-                        a.playlistCount(scope.platform,scope.id,cached.size());
-                        shownPinned=scope;displayResults(cached,direction,false);
-                        prepareCoverWarmup(scope,expected);
-                    });
-                    return;
+                    a.playlistCount(scope.platform,scope.id,cached.size());
+                    displayResults(cached,direction,false);
                 }
-                List<Track> rows=fetchPinned(scope,accountList,false);
-                if(!Thread.currentThread().isInterrupted())pinnedCache.write(scope,epoch,rows);
-                main.post(()->{
-                    if(ownsPinned(scope,expected)){
-                        if(!rows.isEmpty()){a.playlistCount(scope.platform,scope.id,rows.size());shownPinned=scope;}
-                        displayResults(rows,direction,false);
-                        if(shownPinned==scope)prepareCoverWarmup(scope,expected);
-                    }
-                });
-            }catch(Exception error){main.post(()->{if(ownsPinned(scope,expected))failure(error);});}
+                resumePinned();
+            });
         });
     }
     void pinChanged(CloudMusic.Playlist p,boolean pinned){
@@ -1325,14 +1281,17 @@ final class DiscoverView extends LinearLayout {
         boolean matching=active&&source()==p.platform&&collection==p.id&&!songs.isEmpty();
         List<Track> visible=matching?new ArrayList<>(songs):null;
         if(matching){
-            shownPinned=scope;pinChecked=false;coverSettled=false;
-            prepareCoverWarmup(scope,revision);
+            shownPinned=scope;pinChecked=true;
+            pinDisk.execute(()->pinnedCache.write(scope,epoch,visible));
+            return;
         }
         requests.submit(()->{
             try{
                 if(pinnedCache.read(scope)!=null)return;
-                List<Track> rows=visible==null?fetchPinned(scope,false,false):visible;
-                if(!Thread.currentThread().isInterrupted())pinnedCache.write(scope,epoch,rows);
+                List<Track> rows=pinSource.fetch(scope,false,false);
+                if(!Thread.currentThread().isInterrupted()&&!rows.isEmpty())pinDisk.execute(()->{
+                    if(pinnedCache.read(scope)==null)pinnedCache.write(scope,epoch,rows);
+                });
             }catch(Exception ignored){/* Metadata can be filled on first successful open. */}
         });
     }
@@ -1532,7 +1491,7 @@ final class DiscoverView extends LinearLayout {
     void close(){
         closed=true;
         requests.shutdownNow();
-        images.shutdownNow();pinnedImages.shutdownNow();
+        images.shutdownNow();pinDisk.shutdown();
         waiting.clear();
         cache.evictAll();
     }
@@ -1596,8 +1555,8 @@ final class DiscoverView extends LinearLayout {
         }
         void bind(Track song){
             setPending(changingChart);
-            String cover=shownPinned!=null&&shownPinned.platform==song.platform?pinArtworkKey(shownPinned,song.artworkUrl):"";
-            a.sizeThumbnail(art,song,48);artwork(art,cover.isEmpty()?song.artworkUrl:cover,song.title);
+            a.sizeThumbnail(art,song,48);
+            artwork(art,song.artworkUrl,song.title,256,0,song.cachedThumbnail,null);
             setTag(song);a.landscapeSongTitle(name,song);
             int actions=a.sound().getInt("quickActions",7);
             download.setVisibility((actions&1)!=0?VISIBLE:GONE);

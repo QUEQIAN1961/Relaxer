@@ -611,6 +611,11 @@ public final class MainActivity extends Activity {
         });
     }
     ImageButton searchReturnButton(){return collectionOrigin==HOME || collectionOrigin==PLAYLISTS?homePlatform:null;}
+    View searchButton(View toolbar){
+        if(toolbar==header)return headerSearch;
+        ViewGroup row=(ViewGroup)toolbar;
+        return row.getChildAt(row.getChildCount()-1);
+    }
     void searchPanel(View origin,View platform,String text){
         finder.show(origin,platform,false,false,text);
     }
@@ -1009,17 +1014,22 @@ public final class MainActivity extends Activity {
     }
     boolean ambientForeground(){return lightingResumed;}
     void refreshStatusBar(){
-        boolean show=!landscape()||preferences.getBoolean("landscapeStatusBar",true);
+        boolean immersive=tablet()&&preferences.getBoolean("tabletFullscreen",true);
+        boolean show=tablet()?!immersive:!landscape()||preferences.getBoolean("landscapeStatusBar",true);
         if(Build.VERSION.SDK_INT>=30){
             WindowInsetsController control=getWindow().getInsetsController();
             if(control!=null){
-                if(show)control.show(WindowInsets.Type.statusBars());
+                int types=tablet()?WindowInsets.Type.systemBars():WindowInsets.Type.statusBars();
+                if(show)control.show(types);
                 else{
                     control.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                    control.hide(WindowInsets.Type.statusBars());
+                    control.hide(types);
                 }
             }
         }else{
+            View decor=getWindow().getDecorView();
+            int flags=View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            decor.setSystemUiVisibility(immersive?decor.getSystemUiVisibility()|flags:decor.getSystemUiVisibility()&~flags);
             if(show)getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
             else getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         }
@@ -1051,6 +1061,7 @@ public final class MainActivity extends Activity {
         refreshAmbientLight();
     }
     private static void visible(View v, boolean show) { v.setVisibility(show ? View.VISIBLE : View.GONE); }
+    boolean tablet(){return getResources().getConfiguration().smallestScreenWidthDp>=600;}
     boolean landscape() {
         return getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
     }
@@ -1083,9 +1094,7 @@ public final class MainActivity extends Activity {
         return g;
     }
     SmoothShape searchField(){
-        SmoothShape fill=palette.gradient(GradientDrawable.Orientation.LEFT_RIGHT,SOFT,SELECTED);
-        fill.setCornerRadius(dp(22));
-        return fill;
+        return rounded(PANEL,24);
     }
     void buttonBg(View v, Tone color, int radius) {
         ripple(v,rounded(color,radius),radius);
@@ -1433,7 +1442,7 @@ public final class MainActivity extends Activity {
         searchBar = row();
         searchBar.setBackground(searchField());
         add(library,searchBar,FILL,48,0);
-        margin(searchBar,15,(topHeight()-48)/2,15,(topHeight()-48)/2);
+        margin(searchBar,15,(topHeight()-48)/2,8,(topHeight()-48)/2);
         add(searchBar,icon(R.drawable.back,"退出本地搜索",v->closeSearch()),44,48,0);
         ImageView localIcon=glyph(R.drawable.library,ACCENT);
         pad(localIcon,10,11);add(searchBar,localIcon,44,48,0);
@@ -1452,7 +1461,7 @@ public final class MainActivity extends Activity {
         add(searchBar,clearSearch,32,44,0);pad(clearSearch,6,12);
         search.setFocusable(false);
         search.setOnClickListener(v->finder.show(searchBar,null,true,false,search.getText().toString()));
-        add(searchBar,icon(R.drawable.search,"搜索本地音乐",v->search.performClick()),46,48,0);
+        add(searchBar,icon(R.drawable.search,"搜索本地音乐",v->search.performClick()),48,48,0);
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s,int a,int b,int c) {}
             public void onTextChanged(CharSequence s,int a,int b,int c) {}
@@ -2314,28 +2323,53 @@ public final class MainActivity extends Activity {
         details=column();
         root.addView(details,new FrameLayout.LayoutParams(FILL,FILL));
         details.setClickable(true);
+        boolean split=tablet()&&landscape();
+        boolean wide=landscape()&&!split;
+        int width=getResources().getConfiguration().screenWidthDp;
+        int height=getResources().getConfiguration().screenHeightDp;
+        int inset=split?Math.min(64,width/24):0;
+        int panel=Math.min(Math.round(width*.44f),Math.max(304,height-218));
+        int panelWidth=split?panel:tablet()?Math.min(560,width-48):FILL;
+        details.setGravity(Gravity.CENTER_HORIZONTAL);
         bar=row();
-        pad(bar,10,0);
-        add(bar,icon(R.drawable.down,"收起播放器",v -> expand(false)),48,48,0);
-        add(bar,icon(R.drawable.moon,"定时关闭",v->timeSheet()),46,48,0);
+        pad(bar,split?16:10,0);
+        ImageButton collapse=icon(R.drawable.down,"收起播放器",v -> expand(false));
+        ImageButton timer=icon(R.drawable.moon,"定时关闭",v->timeSheet());
+        if(!split){
+            add(bar,collapse,48,48,0);
+            add(bar,timer,46,48,0);
+        }
         LinearLayout heading=column();
-        intro=label("",17,INK,true);sub=label("",13,MUTED,false);
-        intro.setGravity(Gravity.CENTER);sub.setGravity(Gravity.CENTER);
-        add(heading,intro,FILL,24,0);add(heading,sub,FILL,20,0);
+        intro=label("",split?20:17,INK,true);sub=label("",split?15:13,MUTED,false);
+        int align=split?Gravity.START|Gravity.CENTER_VERTICAL:Gravity.CENTER;
+        intro.setGravity(align);sub.setGravity(align);
+        add(heading,intro,FILL,split?29:24,0);add(heading,sub,FILL,split?23:20,0);
         touchFeedback(heading,14);
         heading.setOnClickListener(v->toggleStage());
         add(bar,heading,0,WRAP,1);
+        if(split)add(bar,timer,46,48,0);
         add(bar,icon(R.drawable.equalizer,"均衡器",v->openSettingsPanel(SettingsView.EQ)),46,48,0);
         detailMenu=icon(R.drawable.more,"歌曲操作",v -> {
             if(service!=null && service.current()!=null) options(service.current());
         });
         add(bar,detailMenu,48,48,0);
-        add(details,bar,FILL,landscape()?48:62,0);
+        if(split)add(bar,collapse,48,48,0);
+        if(!split)add(details,bar,FILL,wide?48:62,0);
         LinearLayout body=landscape()?row():column();
         add(details,body,FILL,0,1);
+        LinearLayout player=split?column():body;
+        if(split){
+            body.setPadding(dp(inset),0,dp(inset),0);
+            player.setPadding(0,dp(12),0,dp(Math.min(44,height/28)));
+            add(body,player,panel,FILL,0);
+        }
+        if(!wide)player.setGravity(Gravity.CENTER_HORIZONTAL);
         FrameLayout stage=new FrameLayout(this);
-        add(body,stage,landscape()?0:FILL,landscape()?FILL:0,1);
+        add(player,stage,wide?0:FILL,wide?FILL:0,1);
+        if(split)add(player,bar,panel,64,0);
+        if(split)stage.setClipChildren(false);
         mediaLayer=new FrameLayout(this);
+        if(split)mediaLayer.setClipChildren(false);
         stage.addView(mediaLayer,new FrameLayout.LayoutParams(FILL,FILL));
         cover=image(21);
         cover.setElevation(dp(12));
@@ -2350,6 +2384,9 @@ public final class MainActivity extends Activity {
         mediaLayer.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->sizeCover());
         lyricPane=landscape()?new FrameLayout(this):stage;
         if(landscape())add(body,lyricPane,0,FILL,1.16f);
+        if(split){
+            margin(lyricPane,inset/2,0,0,0);
+        }
         lines=new LyricView(this,()->toggleStage());
         lyricPane.addView(lines,new FrameLayout.LayoutParams(FILL,FILL));
         TextView link=lyricLink=label("关联LRC或文本歌词",16,INK,true);
@@ -2367,12 +2404,11 @@ public final class MainActivity extends Activity {
         partsLayer=new FrameLayout(this);
         partsLayer.setVisibility(View.GONE);
         stage.addView(partsLayer,new FrameLayout.LayoutParams(FILL,FILL));
-        boolean wide=landscape();
         controls=wide?row():column();
         controls.setGravity(Gravity.CENTER_VERTICAL);
         if(wide)controls.setPadding(0,dp(4),dp(10),dp(8));
         else controls.setPadding(dp(22),dp(4),dp(22),dp(16));
-        add(body,controls,wide?WRAP:FILL,wide?FILL:WRAP,0);
+        add(player,controls,wide?WRAP:panelWidth,wide?FILL:WRAP,0);
         seek=new SeekBar(this);
         seek.setContentDescription("播放进度");
         seek.setPadding(dp(8),0,dp(8),0);
@@ -2449,6 +2485,12 @@ public final class MainActivity extends Activity {
         boolean together=landscape() && lyricsVisible();
         if(landscape()){
             visible(lyricPane,together);
+            if(tablet()){
+                View player=(View)bar.getParent();
+                int target=together?bar.getLayoutParams().width:FILL;
+                ViewGroup.LayoutParams lp=player.getLayoutParams();
+                if(lp.width!=target){lp.width=target;player.setLayoutParams(lp);}
+            }
             lyrics=together;
             animate=false;
         }

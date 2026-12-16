@@ -396,22 +396,9 @@ public final class PlaybackProbe extends Instrumentation {
             require((boolean)method(cache.getClass(),"write",scopeType,int.class,List.class)
                     .invoke(cache,scope,epoch,Collections.singletonList(song)),"fixture prepared");
             ui(()->{bookmarks.add(list);open.invoke(activity,list);return null;});
-            await(()->field(catalog,"delayedPin")!=null&&named(browser,"固定缓存哨兵")!=null,"cached fixture visible before revalidation");
-            require(ui(()->field(catalog,"pinRefresh")==null&&!(boolean)field(catalog,"pinChecked")),"not requested immediately");
+            await(()->named(browser,"固定缓存哨兵")!=null,"cached fixture visible before revalidation");
             ui(()->{openMy.invoke(activity);return null;});
-            require(ui(()->field(catalog,"delayedPin")==null),"leaving cancels scheduled check");
-            ui(()->{open.invoke(activity,list);return null;});
-            await(()->field(catalog,"delayedPin")!=null,"reopened collection requeues check");
-            // The app retains its own live handler and time delay. Pre-spend this
-            // fixture ID's throttle to ensure the eventual live endpoint is not contacted.
-            require((boolean)method(cache.getClass(),"tryRefresh",scopeType).invoke(null,scope),"fixture throttle ID");
-            long start=SystemClock.elapsedRealtime();
-            Thread.sleep(50000);
-            require(ui(()->field(catalog,"delayedPin")!=null&&!(boolean)field(catalog,"pinChecked")),"no request by 50 seconds");
-            await(()->(boolean)field(catalog,"pinChecked")&&field(catalog,"delayedPin")==null,"60-second visible check fired");
-            long elapsed=SystemClock.elapsedRealtime()-start;
-            require(elapsed>=58000&&elapsed<66000,"actual sixty-second timer");
-            result.putLong("elapsedPinnedCheckMs",elapsed);
+            require(ui(()->field(catalog,"pinRefresh")==null),"leaving cancels request");
             result.putBoolean("cachedImmediatelyAndCancelOnLeave",true);
             ui(()->{openMy.invoke(activity);method(main,"openDiscover").invoke(activity);return null;});
             await(()->browser.isShown() && listView.getHeight()>100,"Discover feed active");
@@ -729,7 +716,7 @@ public final class PlaybackProbe extends Instrumentation {
         Class<?> main=activity.getClass(), type=loader.loadClass(pkg+".MusicPlatform"),
                collection=loader.loadClass(pkg+".CloudMusic$Playlist"), trackType=loader.loadClass(pkg+".Track"),
                scopeType=loader.loadClass(pkg+".PinnedCache$Scope"),
-               storeType=loader.loadClass(pkg+".PinnedCoverWarmup$Store");
+               storeType=loader.loadClass(pkg+".DiscoverView$PinnedSource");
         Object catalog=field(activity,"discover"), mine=field(activity,"playlists"), cache=field(catalog,"pinnedCache");
         Object owner=Arrays.stream(type.getEnumConstants()).filter(it->it.toString().equals("QISHUI")).findFirst().get();
         long id=818011190020299999L;
@@ -740,81 +727,55 @@ public final class PlaybackProbe extends Instrumentation {
         Object row=listType.newInstance(owner,id,"封面验收歌单","");
         Object scope=scopeCtor.newInstance(owner,id);
         List<Object> tracks=new ArrayList<>();
-        Set<String> expected=new LinkedHashSet<>();
         String base="https://relaxer-fixture.douyinpic.com/approved-covers/";
-        for(int i=0;i<28;i++){
-            String original=i==23?"":i==24?base+"signed?signature=fixture":base+(i==27?4:i)+".jpg";
-            tracks.add(track.newInstance(owner,9113000L+i,"封面哨兵 "+i,"离线夹具","",1500L,original,"","",0));
-            if(i!=23&&i!=24)expected.add(original);
-        }
+        for(int i=0;i<28;i++)
+            tracks.add(track.newInstance(owner,9113000L+i,"封面哨兵 "+i,"离线夹具","",1500L,base+i+".jpg","","",0));
         List<Object> bookmarks=(List<Object>)field(mine,"bookmarks");
-        Object originalStore=field(catalog,"pinCoverStore");
+        Object originalStore=field(catalog,"pinSource");
         ExecutorService realImages=(ExecutorService)field(catalog,"images");
-        java.util.concurrent.ThreadPoolExecutor localImages=new java.util.concurrent.ThreadPoolExecutor(1,1,2,
-                 TimeUnit.SECONDS,new java.util.concurrent.LinkedBlockingQueue<Runnable>()){
-            @Override public void execute(Runnable task){/* Do not send visible fixture URLs to a real service. */}
-        };
-        List<String> attempted=Collections.synchronizedList(new ArrayList<>());
-        Set<String> warmed=Collections.newSetFromMap(new ConcurrentHashMap<String,Boolean>());
-        CountDownLatch block=new CountDownLatch(1);
-        java.util.concurrent.atomic.AtomicBoolean hold=new java.util.concurrent.atomic.AtomicBoolean(true);
-        Object fakeStore=Proxy.newProxyInstance(loader,new Class<?>[]{storeType},(proxy,m,args)->{
-            String key=(String)args[0];
-            if(m.getName().equals("ready"))return warmed.contains(key);
-            if(m.getName().equals("load")){
-                attempted.add(key);
-                if(hold.get()){
-                    try{block.await();}catch(InterruptedException left){Thread.currentThread().interrupt();return null;}
-                }
-                try{Thread.sleep(16);}catch(InterruptedException left){Thread.currentThread().interrupt();return null;}
-                if(key.equals(base+"13.jpg"))throw new IllegalStateException("unavailable fixture cover");
-                warmed.add(key);
-            }
-            return null;
+        ExecutorService localImages=Executors.newSingleThreadExecutor();
+        CountDownLatch hold=new CountDownLatch(1),release=new CountDownLatch(1);
+        localImages.submit(()->{try{hold.await();}catch(InterruptedException ignored){}});
+        java.util.concurrent.atomic.AtomicInteger calls=new java.util.concurrent.atomic.AtomicInteger();
+        List<Object> changed=new ArrayList<>(tracks);
+        changed.remove(0);
+        Object feed=Proxy.newProxyInstance(loader,new Class<?>[]{storeType},(proxy,m,args)->{
+            int nr=calls.incrementAndGet();
+            if(nr==1||nr==2)release.await();
+            if(nr==3)throw new IOException("fixture offline");
+            return changed;
         });
         Method open=method(main,"openCollection",collection),my=method(main,"openPlaylists");
         try{
             int epoch=(int)method(cache.getClass(),"epoch",scopeType).invoke(cache,scope);
             require((boolean)method(cache.getClass(),"write",scopeType,int.class,List.class)
                     .invoke(cache,scope,epoch,tracks),"pinned catalog fixture saved");
+            long start=SystemClock.elapsedRealtime();
             ui(()->{
-                setField(catalog,"pinCoverStore",fakeStore);
-                setField(catalog,"images",localImages);
+                setField(catalog,"pinSource",feed);setField(catalog,"images",localImages);
                 bookmarks.add(row);open.invoke(activity,row);return null;
             });
-            await(()->named((android.view.View)catalog,"封面哨兵 0")!=null&&attempted.size()>0,"cached list rendered while first cover is held");
-            require(ui(()->field(catalog,"coverWarmup")!=null&&field(catalog,"delayedPin")==null),
-                    "metadata timer blocked by active cover phase");
-            require(attempted.get(0).startsWith(base)&&Integer.parseInt(attempted.get(0).replace(base,"").replace(".jpg",""))<8,
-                    "real visible leading covers selected first");
-            ui(()->{my.invoke(activity);return null;});
-            require(ui(()->field(catalog,"coverWarmup")==null&&field(catalog,"delayedPin")==null),
-                    "leaving cancels warmup and timer");
-            hold.set(false);block.countDown();Thread.sleep(120);attempted.clear();
-            ui(()->{open.invoke(activity,row);return null;});
-            await(()->field(catalog,"delayedPin")!=null,"full cold sweep finishes before timer");
-            require(new HashSet<>(attempted).equals(expected)&&attempted.size()==expected.size(),
-                    "every eligible URL attempted once beyond old limit; missing, signed, duplicate skipped");
-            require(attempted.size()>16,"no legacy 16 maximum");
-            require((boolean)method(cache.getClass(),"tryRefresh",scopeType).invoke(null,scope),"fixture throttle avoids live metadata call");
-            long start=SystemClock.elapsedRealtime();
-            Thread.sleep(50000);
-            require(ui(()->field(catalog,"delayedPin")!=null&&!(boolean)field(catalog,"pinChecked")),"no early metadata refresh");
-            await(()->(boolean)field(catalog,"pinChecked"),"continuous 60 seconds from cover settlement");
+            await(()->named((android.view.View)catalog,"封面哨兵 0")!=null&&calls.get()==1,
+                    "cached rows and immediate refresh while covers blocked");
             long elapsed=SystemClock.elapsedRealtime()-start;
-            require(elapsed>=58000&&elapsed<67000,"actual delayed metadata recheck");
-            warmed.addAll(expected);attempted.clear();
+            require(elapsed<5000,"no timer before revalidation");
+            ui(()->{my.invoke(activity);return null;});
+            require(ui(()->field(catalog,"pinRefresh")==null),"leave cancels refresh");
+            ui(()->{open.invoke(activity,row);return null;});
+            await(()->calls.get()==2,"second entry refresh is not throttled");
+            release.countDown();
+            await(()->field(catalog,"songs")==changed&&named((android.view.View)catalog,"封面哨兵 1")!=null,"cloud changes applied");
+            await(()->((List<?>)method(cache.getClass(),"read",scopeType).invoke(cache,scope)).size()==27,"updated rows cached");
             ui(()->{my.invoke(activity);open.invoke(activity,row);return null;});
-            await(()->field(catalog,"delayedPin")!=null,"warm presentation preserves usual delayed timer");
-            require(attempted.isEmpty(),"warm cache did not launch cover fetches");
-            result.putLong("millisecondsFromColdCoverSettlement",elapsed);
-            result.putInt("eligibleCoverAttempts",expected.size());
-            result.putBoolean("firstPaintVisiblePriorityLeaveCancelWarmReuseFailedAndSignedSkipped",true);
+            await(()->calls.get()==3&&field(catalog,"pinRefresh")==null,"offline failure finished");
+            require(ui(()->((List<?>)field(catalog,"songs")).size()==27),"offline preserves refreshed rows");
+            result.putLong("firstRefreshMs",elapsed);
+            result.putInt("checksAcrossThreeVisits",calls.get());
+            result.putBoolean("cachedWhileCoversBlockedCloudChangesAndFailureFallback",true);
         }finally{
-            block.countDown();
+            release.countDown();localImages.shutdownNow();hold.countDown();
             ui(()->{my.invoke(activity);bookmarks.remove(row);
-                setField(catalog,"pinCoverStore",originalStore);setField(catalog,"images",realImages);return null;});
-            localImages.shutdownNow();
+                setField(catalog,"pinSource",originalStore);setField(catalog,"images",realImages);return null;});
             method(cache.getClass(),"remove",type,long.class).invoke(cache,owner,id);
         }
     }
@@ -846,9 +807,14 @@ public final class PlaybackProbe extends Instrumentation {
         });
         await(()->anchor.getWidth()>40&&anchor.isShown(),"source toolbar layout");
         float oldAlpha=ui(anchor::getAlpha);
+        android.view.View button=(android.view.View)field(finder,"go");
+        android.view.View source=local?((android.view.ViewGroup)anchor).getChildAt(((android.view.ViewGroup)anchor).getChildCount()-1):
+            (android.view.View)field(activity,"headerSearch");
+        int[] coordinates=new int[2];
+        ui(()->{source.getLocationInWindow(coordinates);return null;});
         ui(()->{
             open.invoke(finder,anchor,original,local,!local,"");
-            require(bar.getAlpha()==0f&&anchor.getAlpha()==0f,"opening begins with no solid flash");
+            require(anchor.getAlpha()==0f,"original toolbar hidden without duplicate icons");
             require(browser.getImportantForAccessibility()==android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
                     "underlay not accessible");
             return null;
@@ -861,13 +827,17 @@ public final class PlaybackProbe extends Instrumentation {
             int slot=i;float f=progress[i];
             ui(()->{
                 frame.invoke(finder,f);
-                measured[slot][0]=bar.getTranslationX();measured[slot][1]=bar.getTranslationY();
-                measured[slot][2]=(int)field(finder,"pillWidth");
-                require(icon.getParent()==bar&&icon.getTranslationX()==0f&&icon.getTranslationY()==0f,
-                        "pill and icon share an identical moving coordinate system");
+                measured[slot][0]=icon.getTranslationX();measured[slot][1]=icon.getTranslationY();
+                measured[slot][2]=bar.getWidth()-(int)field(finder,"pillLeft");
+                int[] at=new int[2];button.getLocationInWindow(at);
+                require(Math.abs(at[0]+button.getWidth()/2-coordinates[0]-source.getWidth()/2)<=2
+                        &&Math.abs(at[1]+button.getHeight()/2-coordinates[1]-source.getHeight()/2)<=2,
+                        "lens remains at original trigger throughout "+label+" f="+f+" "+Arrays.toString(at)+Arrays.toString(coordinates));
+                require(bar.getTranslationX()==0f&&button.getAlpha()==1f&&bar.getAlpha()==1f,"lens always visible");
                 require(((android.view.View)field(finder,"card")).getBackground()==null,"no header-sized rectangle");
-                if(f==0f)require(bar.getAlpha()==0f,"no pill backing at time zero");
-                if(f==1f)require(bar.getAlpha()==1f&&measured[slot][2]==0f,"full opaque capsule at destination");
+                android.graphics.drawable.Drawable pill=(android.graphics.drawable.Drawable)field(finder,"pill");
+                if(f==0f)require(pill.getAlpha()==0,"transparent launch");
+                if(f==1f)require(pill.getAlpha()==255&&measured[slot][2]==bar.getWidth(),"full opaque capsule at destination");
                 return null;
             });
             if(i==0||i==1||i==3||i==5)searchFrame39(root,label+"-f"+i,h);
@@ -2224,6 +2194,17 @@ public final class PlaybackProbe extends Instrumentation {
             else settings.edit().remove(option).commit();
         }
     }
+    private String visiblePinnedArtwork(Object catalog)throws Exception{
+        android.widget.ListView list=(android.widget.ListView)field(catalog,"list");
+        for(int i=0;i<list.getChildCount();i++){
+            android.view.View row=list.getChildAt(i);
+            if(row.getTag()==null||!row.getClass().getName().endsWith("$SongRow"))continue;
+            android.widget.ImageView art=(android.widget.ImageView)field(row,"art");
+            if(art.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)
+                return (String)field(row.getTag(),"artworkUrl");
+        }
+        return "";
+    }
     @SuppressWarnings("unchecked")
     private void pinnedSources(Bundle result)throws Exception{
         bindAndLaunch();
@@ -2317,6 +2298,42 @@ public final class PlaybackProbe extends Instrumentation {
                 result.putInt("liveSongs",tracks.size());
                 return null;
             });
+            await(()->!visiblePinnedArtwork(catalog).isEmpty(),"visible playlist row has actual bitmap");
+            String art=ui(()->visiblePinnedArtwork(catalog));
+            Class<?> store=loader.loadClass(pkg+".CoverStore"),scope=loader.loadClass(pkg+".PinnedCache$Scope");
+            String hash=(String)method(store,"thumbnailKey",String.class).invoke(null,art);
+            require(method(store,"cachedThumbnail",android.content.Context.class,String.class)
+                    .invoke(null,context,hash)!=null,"real cover present on disk");
+            Constructor<?> scopeCtor=scope.getDeclaredConstructor(provider,long.class);scopeCtor.setAccessible(true);
+            Object key=scopeCtor.newInstance(net,field(entry,"id"));
+            Object cache=field(catalog,"pinnedCache");
+            Method read=method(cache.getClass(),"read",scope);
+            Constructor<?> ctor=cache.getClass().getDeclaredConstructor(android.content.Context.class);
+            ctor.setAccessible(true);
+            Object fresh=ctor.newInstance(context);
+            List<?> savedTracks=(List<?>)read.invoke(fresh,key);
+            require(savedTracks!=null&&!savedTracks.isEmpty(),"cached playlist persisted");
+            boolean found=false;
+            for(Object t:savedTracks)if(art.equals(field(t,"artworkUrl")))found=true;
+            require(found,"visible artwork URL survived catalog disk read");
+            Object originalSource=field(catalog,"pinSource");
+            Class<?> fetch=loader.loadClass(pkg+".DiscoverView$PinnedSource");
+            Object offline=Proxy.newProxyInstance(loader,new Class<?>[]{fetch},(proxy,m,args)->{throw new IOException("offline");});
+            Field decoded=store.getDeclaredField("MEMORY");decoded.setAccessible(true);
+            try{
+                ui(()->{
+                    activity.onBackPressed();
+                    ((android.util.LruCache<?,?>)field(catalog,"cache")).evictAll();
+                    ((android.util.LruCache<?,?>)decoded.get(null)).evictAll();
+                    setField(catalog,"pinnedCache",fresh);setField(catalog,"pinSource",offline);
+                    open.invoke(activity,entry);return null;
+                });
+                await(()->(boolean)field(catalog,"pinChecked")&&!visiblePinnedArtwork(catalog).isEmpty(),
+                        "cached playlist and visible bitmap after metadata failure");
+                result.putBoolean("liveThumbnailOnDiskAndRestoredAfterMemoryEviction",true);
+            }finally{
+                ui(()->{setField(catalog,"pinSource",originalSource);setField(catalog,"pinnedCache",cache);return null;});
+            }
             // Let the explicit platform selection toast dismiss before checking the settled header.
             Thread.sleep(3400);
             ui(()->{

@@ -702,25 +702,27 @@ public final class SessionProbe extends Instrumentation {
                     File wrongTier=new File(dir,(String)digest.invoke(null,"768:"+url)+".jpg");
                     android.graphics.Bitmap tile=android.graphics.Bitmap.createBitmap(24,24,android.graphics.Bitmap.Config.ARGB_8888);
                     try{
-                        check(!CoverStore.pinnedReady(c,url));
+                        check(CoverStore.cachedThumbnail(c,CoverStore.thumbnailKey(url))==null);
                         try(FileOutputStream out=new FileOutputStream(wrongTier)){
                             check(tile.compress(android.graphics.Bitmap.CompressFormat.JPEG,92,out));
                         }
-                        check(!CoverStore.pinnedReady(c,url));
+                        check(CoverStore.cachedThumbnail(c,CoverStore.thumbnailKey(url))==null);
                         try(FileOutputStream out=new FileOutputStream(thumb)){out.write(new byte[]{1,4,7,9});}
-                        check(!CoverStore.pinnedReady(c,url));
+                        check(CoverStore.cachedThumbnail(c,CoverStore.thumbnailKey(url))==null);
                         try(FileOutputStream out=new FileOutputStream(thumb)){
                             check(tile.compress(android.graphics.Bitmap.CompressFormat.JPEG,92,out));
                         }
-                        long mod=thumb.lastModified();
-                        check(CoverStore.pinnedReady(c,url)&&thumb.lastModified()==mod);
+                        String key=CoverStore.thumbnailKey(url);
+                        check(CoverStore.cachedThumbnail(c,key)!=null);
+                        check(CoverStore.load(c,url,256)!=null);
+                        check(thumb.delete()&&CoverStore.load(c,url,256)!=null);
                         check(PinnedCache.publicArtwork(url+"?signature=fixture",QISHUI).isEmpty());
                     }finally{tile.recycle();thumb.delete();wrongTier.delete();}
                     break;
                 }
                 case "pinnedCache":{
                     android.content.Context c=getTargetContext();
-                    check(PinnedCache.DELAY==60000&&PinnedCache.fresh(1,PinnedCache.TTL)
+                    check(PinnedCache.fresh(1,PinnedCache.TTL)
                             &&!PinnedCache.fresh(1,PinnedCache.TTL+1));
                     PinnedCache cache=new PinnedCache(c);
                     Track soda=new Track(QISHUI,12345,"公开歌曲","演示","",80000,"","6716961204960512001","",0);
@@ -731,7 +733,8 @@ public final class SessionProbe extends Instrumentation {
                     PinnedCache restored=new PinnedCache(c);
                     List<Track> tracks=restored.read(open);
                     check(tracks!=null&&tracks.size()==1&&tracks.get(0).mid.equals(soda.mid));
-                    check(PinnedCache.tryRefresh(open)&&!PinnedCache.tryRefresh(open));
+                    check(PinnedCache.sameRows(tracks,Collections.singletonList(soda)));
+                    check(!PinnedCache.sameRows(tracks,Collections.emptyList()));
                     File file=new File(new File(c.getCacheDir(),"pinned-catalog-v1"),open.key()+".json");
                     check(file.isFile()&&file.length()>0);
                     String json="{\"saved\":1,\"tracks\":[{}]}";
@@ -743,10 +746,16 @@ public final class SessionProbe extends Instrumentation {
                     MusicAccount sample=new MusicAccount(BILIBILI,"fiction","101","演示",0);
                     MusicAccount.accept(sample,sample.seal());
                     PinnedCache.Scope locked=new PinnedCache.Scope(BILIBILI,156L);
-                    Track video=new Track(BILIBILI,11234,"私有列表样例","","",50000,"","BV1111111111","1",0);
+                    Track video=new Track(BILIBILI,11234,"私有列表样例","","",50000,"https://i0.hdslb.com/test.jpg","BV1111111111","1",0);
                     check(!locked.anonymous);
                     check(cache.write(locked,cache.epoch(locked),Collections.singletonList(video)));
-                    check(cache.read(locked)!=null&&new PinnedCache(c).read(locked)!=null);
+                    check(new PinnedCache(c).read(locked).get(0).artworkUrl.equals(video.artworkUrl));
+                    String signed="https://i0.hdslb.com/test.jpg?signature=fixture";
+                    Track temporary=new Track(BILIBILI,11234,"私有列表样例","","",50000,signed,"BV1111111111","1",0);
+                    check(!PinnedCache.sameRows(cache.read(locked),Collections.singletonList(temporary)));
+                    check(cache.write(locked,cache.epoch(locked),Collections.singletonList(temporary)));
+                    Track recovered=new PinnedCache(c).read(locked).get(0);
+                    check(recovered.artworkUrl.isEmpty()&&recovered.cachedThumbnail.equals(CoverStore.thumbnailKey(signed)));
                     MusicAccount other=new MusicAccount(BILIBILI,"fiction2","102","演示 2",0);
                     MusicAccount.accept(other,other.seal());
                     check(!locked.current()&&new PinnedCache(c).read(new PinnedCache.Scope(BILIBILI,156L))==null);

@@ -213,9 +213,10 @@ final class LyricView extends FrameLayout {
         LyricRow(){
             super(LyricView.this.a);
             setOrientation(VERTICAL);
-            a.pad(this,48,14);
-            original=line(23,INK,true);
-            translation=line(16,MUTED,false);
+            boolean large=a.tablet()&&a.landscape()&&a.getResources().getConfiguration().screenWidthDp>=960;
+            a.pad(this,48,large?18:14);
+            original=line(large?28:23,INK,true);
+            translation=line(large?19:16,MUTED,false);
             addView(original,new LinearLayout.LayoutParams(-1,-2));
             LinearLayout.LayoutParams gap=new LinearLayout.LayoutParams(-1,-2);
             gap.topMargin=a.dp(5);

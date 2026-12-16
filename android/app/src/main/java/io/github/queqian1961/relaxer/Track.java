@@ -13,6 +13,7 @@ public final class Track {
     final String mid,mediaMid;
     final int songType;
     final String artworkUrl;
+    String cachedThumbnail="";
     final boolean midi;
     boolean video,vip,preview;
     // Catalog hint only. A song with an audition window may still resolve to a full stream.

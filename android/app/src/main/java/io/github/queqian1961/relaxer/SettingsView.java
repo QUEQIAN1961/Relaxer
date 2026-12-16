@@ -316,7 +316,8 @@ final class SettingsView extends LinearLayout {
         toggle(visual,R.drawable.playlists,ACCENT,"歌单顶部使用封面","playlistBackground",true,a::refreshPlaylistBackdrop);
         toggle(visual,R.drawable.home,ACCENT,"Dock栏标识","dockLabels",true,a::updateDock);
         toggle(visual,R.drawable.heart,ACCENT,"在「我的歌单」显示我喜欢","likedInLists",false,a::refreshPlaylistEntries);
-        toggle(visual,R.drawable.info,ACCENT,"横屏显示系统状态栏","landscapeStatusBar",true,a::refreshStatusBar);
+        if(a.tablet())toggle(visual,R.drawable.info,ACCENT,"平板全屏显示","tabletFullscreen",true,a::refreshStatusBar);
+        else toggle(visual,R.drawable.info,ACCENT,"横屏显示系统状态栏","landscapeStatusBar",true,a::refreshStatusBar);
         toggle(visual,R.drawable.lyrics,ACCENT,"歌词常亮","awake",false,a::keepLyricsAwake);
         item(visual,R.drawable.edit,ACCENT,"界面字体",prefs.getString("fontName","系统默认"),()->{
             LinearLayout panel=a.sheetContent("界面字体");
