@@ -10,6 +10,7 @@ import static io.github.queqian1961.relaxer.MainActivity.*;
 final class LyricView extends FrameLayout {
     private final MainActivity a;
     private final ListView list;
+    private final LyricEdge edge;
     private final LinearLayout marker;
     private final TextView stamp;
     private final BaseAdapter adapter;
@@ -23,6 +24,7 @@ final class LyricView extends FrameLayout {
     LyricView(MainActivity owner,Runnable cover){
         super(owner);
         a=owner;
+        edge=new LyricEdge(getResources().getDisplayMetrics().density);
         list=new ListView(a);
         list.setDivider(null);
         list.setSelector(android.R.color.transparent);
@@ -73,6 +75,9 @@ final class LyricView extends FrameLayout {
             return false;
         });
         list.setOnItemClickListener((p,v,i,id)->{if(!browsing)cover.run();});
+        // Rebuild the text shaders after all palette-bound text colors have changed,
+        // even when a paused song stays on the same line throughout the theme switch.
+        a.palette.bind(this,view->view.post(view::refreshEdges));
         list.setOnScrollListener(new AbsListView.OnScrollListener(){
             public void onScrollStateChanged(AbsListView v,int state){
                 if(lyrics==null || !lyrics.timed)return;
@@ -88,8 +93,14 @@ final class LyricView extends FrameLayout {
                     select();
                 }
             }
-            public void onScroll(AbsListView v,int first,int count,int total){if(browsing)select();}
+            public void onScroll(AbsListView v,int first,int count,int total){
+                if(browsing)select();
+                refreshEdges();
+            }
         });
+    }
+    private void refreshEdges(){
+        for(int i=0;i<list.getChildCount();i++)((LyricRow)list.getChildAt(i)).edges();
     }
     @Override protected void onSizeChanged(int w,int h,int ow,int oh){
         super.onSizeChanged(w,h,ow,oh);
@@ -133,6 +144,7 @@ final class LyricView extends FrameLayout {
         LyricRow row=(LyricRow)t;
         a.palette.text(row.original,lyrics.timed && active?ACCENT:INK);
         a.palette.text(row.translation,lyrics.timed && active?ACCENT:MUTED);
+        if(row.getParent()==list)row.edges();
         t.animate().cancel();
         if(animate && a.motion())t.animate().scaleX(scale).scaleY(scale).alpha(alpha).setDuration(235).start();
         else{t.setScaleX(scale);t.setScaleY(scale);t.setAlpha(alpha);}
@@ -208,6 +220,7 @@ final class LyricView extends FrameLayout {
     }
     private final class LyricRow extends LinearLayout {
         private final TextView original, translation;
+        private final LyricEdge.Line originalEdge,translationEdge;
         // Original and translated text never overlap, so opacity needs no extra layer.
         @Override public boolean hasOverlappingRendering(){return false;}
         LyricRow(){
@@ -217,6 +230,8 @@ final class LyricView extends FrameLayout {
             a.pad(this,48,large?18:14);
             original=line(large?28:23,INK,true);
             translation=line(large?19:16,MUTED,false);
+            originalEdge=edge.new Line(original);
+            translationEdge=edge.new Line(translation);
             addView(original,new LinearLayout.LayoutParams(-1,-2));
             LinearLayout.LayoutParams gap=new LinearLayout.LayoutParams(-1,-2);
             gap.topMargin=a.dp(5);
@@ -250,6 +265,11 @@ final class LyricView extends FrameLayout {
             // Keep every scale animation centered, including after list row reuse and resizing.
             setPivotX((r-l)*.5f);
             setPivotY(center);
+        }
+        void edges(){
+            int viewport=list.getHeight();
+            originalEdge.position(getTop()+original.getTop(),viewport);
+            translationEdge.position(getTop()+translation.getTop(),viewport);
         }
         void bind(String line,int index){
             first=lyrics.timed && index==0;

@@ -124,6 +124,7 @@ public final class MainActivity extends Activity {
     private int coverTone;
     private ProgressBar miniProgress;
     private TabletNav tabletNav;
+    private int railDirection;
     private TextView miniElapsed,miniTotal;
     private SeekBar miniSeek;
     private boolean miniDragging;
@@ -446,21 +447,28 @@ public final class MainActivity extends Activity {
         group = null;
         category = section;
         displayPage();
-        if(direction!=0){
+        if(railDirection!=0)enterPage(0);
+        else if(direction!=0){
             if(tabOnly)enter(songs.getVisibility()==View.VISIBLE?songs:empty,24*direction,0);
             else enterPage((to==LIBRARY?32:24)*direction);
         }
     }
     private void enterPage(int distance){
+        enterPage(railDirection==0?distance:0,railDirection*30);
+    }
+    private void enterPage(int x,int y){
         library.animate().cancel();library.setAlpha(1);library.setTranslationX(0);
         View content=page==DISCOVER?discover.content():page==DOWNLOADS?downloadPage:home.getVisibility()==View.VISIBLE?home:
                 playlists.getVisibility()==View.VISIBLE?playlists:songs.getVisibility()==View.VISIBLE?songs:empty;
         if(page!=DISCOVER){
-            if(categories.getVisibility()==View.VISIBLE)enter(categories,distance,0);
-            if(resultsHeader.getVisibility()==View.VISIBLE)enter(resultsHeader,distance,0);
+            if(categories.getVisibility()==View.VISIBLE)enter(categories,x,y);
+            if(libraryBody!=null && libraryBody.getVisibility()==View.VISIBLE){
+                // Keep the artwork, list header and empty state on one animation clock.
+                content=libraryBody;
+            }else if(resultsHeader.getVisibility()==View.VISIBLE)enter(resultsHeader,x,y);
         }
-        enter(content,distance,0);
-        enter(page==DISCOVER?discover.heading():heading,distance/2,0);
+        enter(content,x,y);
+        enter(page==DISCOVER?discover.heading():heading,x/2,y/2);
     }
     int collectionArea(){
         return collectionOrigin==HOME?AREA_HOME:collectionOrigin==PLAYLISTS?AREA_PIN:AREA_DISCOVER;
@@ -571,7 +579,7 @@ public final class MainActivity extends Activity {
         settings.restore(panel,0);
         settings.setVisibility(View.VISIBLE);
         updateChrome();
-        enter(settings,36,0);
+        enter(settings,tablet()?0:36,tablet()?30:0);
     }
     private void closeSettings(){
         returnPlayer=false;
@@ -579,16 +587,17 @@ public final class MainActivity extends Activity {
         updateChrome();
         settings.animate().cancel();
         if(!motion()){settings.setVisibility(View.GONE);return;}
-        settings.animate().translationX(fullMotion()?dp(36):0).alpha(0).setDuration(165)
+        settings.animate().translationX(fullMotion()&&!tablet()?dp(36):0)
+                .translationY(fullMotion()&&tablet()?dp(30):0).alpha(0).setDuration(165)
                 .withEndAction(()->{if(!settingsActive())settings.setVisibility(View.GONE);}).start();
-        enterPage(-16);
+        enterPage(tablet()?0:-16,tablet()?-16:0);
     }
     private void openSettingsPanel(int panel) {
         songActions.close();
         savedSettings=settings.page();savedSettingsY=settings.offset();
         returnPlayer=true;
         settings.animate().cancel();
-        settings.setTranslationX(0);settings.setAlpha(1);settings.setVisibility(View.VISIBLE);
+        settings.setTranslationX(0);settings.setTranslationY(0);settings.setAlpha(1);settings.setVisibility(View.VISIBLE);
         settings.restore(panel,0);
         movePlayer(false,true);
     }
@@ -1023,7 +1032,7 @@ public final class MainActivity extends Activity {
     void refreshAmbientLight(){
         if(browseBackground==null)return;
         boolean move=preferences.getBoolean("flowingHeader",false)&&lightingResumed&&lightingFocused&&fullMotion();
-        browseBackground.lighting(move&&root.getBackground()==browseBackground&&(!expanded||settingsActive()));
+        browseBackground.lighting(move&&root.getBackground()==browseBackground&&!expanded);
     }
     boolean ambientForeground(){return lightingResumed;}
     void refreshStatusBar(){
@@ -1053,11 +1062,14 @@ public final class MainActivity extends Activity {
         visible(controls,!(showingParts && keyboard));
         boolean compact = keyboard && (page == SEARCH || page == DISCOVER || finder.open());
         // A single full-window crop extends behind the transparent status bar.
-        boolean settled=expanded && !playerTransition && !settingsActive();
+        // Settings may be the return destination even while the player owns the window.
+        boolean settled=expanded && !playerTransition;
+        int sidebar=settingsActive()?settings.sidebarWidth():railWidth();
+        browseBackground.sidebar(sidebar==0?0:root.getPaddingLeft()+dp(sidebar),root.getPaddingTop());
         if(settled)details.setBackground(null);
         root.setBackground(settled?playerBackground:browseBackground);
         if(!settled)details.setBackground(playerTransition?playerBackground:null);
-        visible(browser,!expanded || playerTransition || settingsActive());
+        visible(browser,!settled);
         visible(details,expanded || playerTransition);
         if(!expanded || service==null || service.current()==null)picture.clear();
         visible(dock,!settingsActive());
@@ -1083,6 +1095,10 @@ public final class MainActivity extends Activity {
     boolean twinPane(){return tablet()&&contentWidth()>=810;}
     void showMenu(View anchor){menu.open(anchor);}
     void tabletPage(int index){
+        railDirection=Integer.compare(index,tabletNav.selection());
+        try{openTabletPage(index);}finally{railDirection=0;}
+    }
+    private void openTabletPage(int index){
         if(index==0){navigate(HOME,TRACKS);return;}
         if(index==1){openDiscover();return;}
         if(index==2){navigate(PLAYLISTS,TRACKS);return;}
@@ -1446,7 +1462,10 @@ public final class MainActivity extends Activity {
             };
             groupList.setAdapter(groupAdapter);
             groupList.setOnItemClickListener((p,v,i,id)->{
-                group=groupNames.get(i);filter();selectSong(0,0);enter(songs,16,0);
+                int direction=Integer.compare(i,groupNames.indexOf(group));
+                if(direction==0)return;
+                group=groupNames.get(i);filter();selectSong(0,0);
+                enter(songs,0,22*direction);enter(counter,0,12*direction);
             });
             add(libraryBody,groupList,Math.min(310,contentWidth()/3),FILL,0);
             margin(groupList,14,6,6,12);
@@ -2413,6 +2432,31 @@ public final class MainActivity extends Activity {
         background.setColors(new int[]{MusicArtwork.blend(palette.color(SELECTED),coverTone,.13f),
                 MusicArtwork.blend(base,coverTone,.08f),base});
     }
+    private int tabletArtSize(int w,int h){
+        return Math.max(0,Math.round(Math.min(w-dp(28),h-dp(26))*.8f));
+    }
+    private final class TabletPlayerColumn extends LinearLayout {
+        TabletPlayerColumn(){
+            super(MainActivity.this);setOrientation(VERTICAL);setGravity(Gravity.CENTER_HORIZONTAL);
+            setClipChildren(false);
+        }
+        @Override protected void onMeasure(int w,int h){
+            super.onMeasure(w,h);
+            // Resolve the weighted artwork slot first, then measure both rows at
+            // their final width so the title yields space to all four buttons.
+            View slot=getChildAt(0);
+            int side=tabletArtSize(slot.getMeasuredWidth(),slot.getMeasuredHeight());
+            int span=Math.max(dp(300),side);
+            if(service!=null&&service.current()!=null&&service.current().hasPicture())
+                span=bar.getLayoutParams().width-dp(32);
+            fit(bar,span);fit(controls,span);
+        }
+        private void fit(View row,int span){
+            int width=Math.min(getMeasuredWidth(),span+row.getPaddingLeft()+row.getPaddingRight());
+            row.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(row.getMeasuredHeight(),MeasureSpec.EXACTLY));
+        }
+    }
     private void sizeCover(){
         View stage=(View)cover.getParent();
         Track t=service==null?null:service.current();
@@ -2423,8 +2467,21 @@ public final class MainActivity extends Activity {
             width=Math.min(width,Math.round(height*16f/9));
             height=Math.round(width*9f/16);
         }else width=height=Math.min(width,height);
-        if(width!=cover.getLayoutParams().width || height!=cover.getLayoutParams().height)
-            cover.setLayoutParams(new FrameLayout.LayoutParams(width,height,Gravity.CENTER));
+        int lift=0;
+        if(tablet()&&landscape()&&stage.getWidth()>0&&stage.getHeight()>0){
+            if(!wide){
+                width=height=tabletArtSize(stage.getWidth(),stage.getHeight());
+                // Share the released space above the art and below the controls.
+                lift=Math.max(0,(stage.getHeight()-height-2*dp(22))/4);
+            }
+            bar.setTranslationY(-lift);controls.setTranslationY(-lift);
+        }
+        FrameLayout.LayoutParams old=(FrameLayout.LayoutParams)cover.getLayoutParams();
+        if(width!=old.width || height!=old.height || old.topMargin!=lift){
+            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(width,height,Gravity.CENTER);
+            lp.topMargin=lift;
+            cover.setLayoutParams(lp);
+        }
     }
     void sizeThumbnail(ImageView v,Track t,int side){
         ViewGroup.LayoutParams lp=v.getLayoutParams();
@@ -2472,7 +2529,7 @@ public final class MainActivity extends Activity {
         if(!split)add(details,bar,FILL,wide?48:62,0);
         LinearLayout body=landscape()?row():column();
         add(details,body,FILL,0,1);
-        LinearLayout player=split?column():body;
+        LinearLayout player=split?new TabletPlayerColumn():body;
         if(split){
             body.setPadding(dp(inset),0,dp(inset),0);
             player.setPadding(0,dp(12),0,dp(Math.min(44,height/28)));
@@ -2483,11 +2540,11 @@ public final class MainActivity extends Activity {
         add(player,stage,wide?0:FILL,wide?FILL:0,1);
         if(split)add(player,bar,panel,64,0);
         if(split)stage.setClipChildren(false);
-        mediaLayer=new FrameLayout(this);
-        if(split)mediaLayer.setClipChildren(false);
+        mediaLayer=tablet()?new CoverStage(this):new FrameLayout(this);
         stage.addView(mediaLayer,new FrameLayout.LayoutParams(FILL,FILL));
         cover=image(21);
-        cover.setElevation(dp(12));
+        if(tablet())((CoverStage)mediaLayer).artwork(cover);
+        else cover.setElevation(dp(12));
         cover.setContentDescription("显示歌词");
         mediaLayer.addView(cover,new FrameLayout.LayoutParams(0,0,Gravity.CENTER));
         picture=new PlayerVideo(this,mediaLayer);

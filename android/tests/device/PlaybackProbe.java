@@ -43,6 +43,7 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("interaction".equals(phase)) interaction(result);
             else if (phase.startsWith("launchTab")) checkLaunch(Integer.parseInt(phase.substring(9)),result);
             else if ("partRestore".equals(phase)) partRestore(result);
+            else if ("rail43".equals(phase)) rail43(result);
             else if ("lyricStress".equals(phase)) lyricStress(result);
             else if ("uiPolish".equals(phase)) uiPolish();
             else if ("localVideo".equals(phase)) localVideo(result);
@@ -2687,6 +2688,58 @@ public final class PlaybackProbe extends Instrumentation {
             }
         }
         return null;
+    }
+    // Run on a landscape tablet with room for the playlist summary.
+    private void rail43(Bundle result)throws Exception{
+        bindAndLaunch();
+        Class<?> m=activity.getClass();
+        require((boolean)method(m,"twinPane").invoke(activity),"wide tablet required");
+        SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        boolean had=prefs.contains("animationMode");
+        int previous=prefs.getInt("animationMode",0);
+        android.view.View[] links=(android.view.View[])field(field(activity,"tabletNav"),"links");
+        android.view.View body=(android.view.View)field(activity,"libraryBody");
+        android.view.View summary=(android.view.View)field(activity,"playlistSummary");
+        try{
+            ui(()->{
+                prefs.edit().putInt("animationMode",0).commit();
+                links[0].performClick();
+                return null;
+            });
+            for(int[] move:new int[][]{{5,1},{4,-1},{6,1},{5,-1},{3,-1},{5,1}}){
+                android.view.View target=move[0]==6?(android.view.View)field(activity,"downloadPage"):body;
+                ui(()->{
+                    links[move[0]].performClick();
+                    require(target.getTranslationX()==0&&target.getTranslationY()*move[1]>0,"rail direction "+move[0]);
+                    if(move[0]==5)require(summary.getParent()==body && summary.isShown() && body.getAlpha()<1,
+                            "favorite artwork enters with list");
+                    return null;
+                });
+                await(()->target.getTranslationY()==0&&target.getAlpha()==1,"vertical animation settled");
+            }
+            ui(()->{
+                Method settings=method(m,"drawerSettings",int.class);
+                settings.invoke(activity,0);
+                Object panel=field(activity,"settings");
+                android.view.View scroll=(android.view.View)field(panel,"scroll");
+                android.view.View[] sections=(android.view.View[])field(panel,"sections");
+                sections[1].performClick();
+                require(scroll.getTranslationX()==0 && scroll.getTranslationY()>0,"settings forward by visual order");
+                sections[4].performClick();
+                require(scroll.getTranslationY()<0,"settings reverse");
+                activity.onBackPressed();
+                prefs.edit().putInt("animationMode",2).commit();
+                links[4].performClick();links[5].performClick();
+                require(body.getTranslationX()==0 && body.getTranslationY()==0 && body.getAlpha()==1,"motion off");
+                return null;
+            });
+            result.putBoolean("railBothDirectionsAndFavoriteArtwork",true);
+            result.putBoolean("settingsVisualOrderAndNoMotion",true);
+        }finally{
+            SharedPreferences.Editor edit=prefs.edit();
+            if(had)edit.putInt("animationMode",previous);else edit.remove("animationMode");
+            edit.commit();
+        }
     }
     private void lyricStress(Bundle result)throws Exception{
         bindAndLaunch();

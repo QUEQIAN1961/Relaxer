@@ -35,7 +35,12 @@ final class ThemeBackdrop extends Drawable {
     private boolean active,scheduled,lightOnly;
     private long frameTime;
     private final Runnable frame=this::frame;
-    private int topInset,bottomInset;
+    private int topInset,bottomInset,sidebarRight,sidebarTop;
+    void sidebar(int right,int height){
+        if(sidebarRight==right&&sidebarTop==height)return;
+        sidebarRight=right;sidebarTop=height;
+        invalidateSelf();
+    }
     private final Paint artwork=new Paint(Paint.DITHER_FLAG|Paint.FILTER_BITMAP_FLAG);
     private int bandHeight;
     private Bitmap cover;
@@ -216,6 +221,10 @@ final class ThemeBackdrop extends Drawable {
             // Limit the brightest dark-mode and darkest light-mode covers behind the controls.
             artwork.setAlpha(Math.round(mix*(93+Color.red(palette.color(BG))*.085f)));
             c.drawRect(0,0,r.width(),bandHeight,artwork);
+        }
+        if(sidebarRight>0&&sidebarTop>0){
+            bar.setColor(palette.color(BAR));
+            c.drawRect(0,0,sidebarRight,sidebarTop,bar);
         }
         if(bottomInset>0){
             bar.setColor(palette.color(BAR));

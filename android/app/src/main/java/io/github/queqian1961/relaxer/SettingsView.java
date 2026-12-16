@@ -21,6 +21,8 @@ final class SettingsView extends LinearLayout {
     private final LinearLayout header, content;
     private final ScrollView scroll;
     private int page, homeY;
+    private static final int[] ORDER={STYLE,CLOUD,PLAY,STORAGE,EQ,MIDI,ABOUT,ROOT};
+    int sidebarWidth(){return split?Math.min(248,Math.max(166,a.screenWidth()/5)):0;}
     private final boolean split;
     private final TextView[] sections=new TextView[TITLES.length];
     private TextView timer, eqSummary, engine, bankSummary, cacheSummary, playbackSummary;
@@ -39,13 +41,13 @@ final class SettingsView extends LinearLayout {
         if(split){
             setOrientation(HORIZONTAL);
             LinearLayout sidebar=a.column();sidebar.setBackground(a.rounded(BAR,0));
-            a.add(this,sidebar,Math.min(248,Math.max(166,a.screenWidth()/5)),FILL,0);
+            a.add(this,sidebar,sidebarWidth(),FILL,0);
             LinearLayout title=a.row();a.add(sidebar,title,FILL,a.topHeight(),0);
             a.add(title,a.icon(R.drawable.back,"返回",v->a.onBackPressed()),48,48,0);
             a.add(title,a.label("设置",25,INK,true),0,FILL,1);
             ScrollView menu=new ScrollView(a);a.add(sidebar,menu,FILL,0,1);
             LinearLayout entries=a.column();menu.addView(entries);
-            for(int id:new int[]{STYLE,CLOUD,PLAY,STORAGE,EQ,MIDI,ABOUT,ROOT}){
+            for(int id:ORDER){
                 TextView entry=sections[id]=a.label(id==ROOT?"定时关闭":TITLES[id],16,INK,true);
                 a.add(entries,entry,FILL,49,0);a.pad(entry,15,0);
                 a.margin(entry,12,id==EQ||id==ABOUT?18:2,12,2);
@@ -83,7 +85,15 @@ final class SettingsView extends LinearLayout {
     void home(){if(page!=ROOT){show(ROOT,-1);restoreScroll(ROOT,homeY);}}
     boolean back(){if(split||page==ROOT)return false;home();return true;}
     void bankChanged(){tick();if(page==MIDI && bankSummary!=null)a.enter(bankSummary,8,0);}
-    private void open(int target){homeY=offset();show(target,1);}
+    private void open(int target){
+        homeY=offset();
+        int direction=1;
+        if(split)for(int id:ORDER){
+            if(id==page)break;
+            if(id==target){direction=-1;break;}
+        }
+        show(target,direction);
+    }
     void tick(){
         PlayerService p=a.player();
         if(timer!=null && p!=null)setText(timer,p.timerText());
@@ -127,7 +137,10 @@ final class SettingsView extends LinearLayout {
         if(page==MIDI)midi();
         if(page==ABOUT)about();
         scroll.scrollTo(0,0);
-        if(direction!=0){a.enter(header.getChildAt(1),18*direction,0);a.enter(scroll,32*direction,0);}
+        if(direction!=0){
+            a.enter(header.getChildAt(1),split?0:18*direction,split?12*direction:0);
+            a.enter(scroll,split?0:32*direction,split?28*direction:0);
+        }
         tick();
     }
     private void reset(){
