@@ -1,7 +1,8 @@
 package io.github.queqian1961.relaxer;
 
 import android.animation.*;
-import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.text.*;
 import android.view.*;
 import android.view.inputmethod.EditorInfo;
@@ -14,13 +15,17 @@ import static io.github.queqian1961.relaxer.Tone.*;
 final class SearchPanel extends FrameLayout {
     private final MainActivity a;
     private final LinearLayout card,bar,body;
+    private final Paint scrim=new Paint();
+    private final android.graphics.Path travelClip=new android.graphics.Path();
+    private int pillWidth;
+    private int scrimTop=-1,scrimEnd=-1;
     private final ImageButton logo,back,go,clear;
     private final ImageView library;
     private final EditText input;
     private final ScrollView scroll;
     private View origin,toolbar;
     private boolean local,allowLocal,closing;
-    private float travel,vertical;
+    private float travel,vertical,toolbarAlpha;
     private ValueAnimator motion;
     private final List<String> history=new ArrayList<>();
     private String key;
@@ -30,13 +35,26 @@ final class SearchPanel extends FrameLayout {
         setVisibility(GONE);
         setOnClickListener(v->dismiss());
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        card=a.column();card.setClickable(true);card.setBackground(a.rounded(PANEL,22));
-        card.setElevation(a.dp(8));card.setClipToOutline(true);
+        setWillNotDraw(false);
+        card=a.column();card.setClickable(true);
         a.pad(card,7,7);
         LayoutParams layout=new LayoutParams(-1,-2,Gravity.TOP);
         layout.setMargins(a.dp(8),Math.max(0,a.dp((a.topHeight()-62)/2)),a.dp(8),0);
         addView(card,layout);
-        bar=a.row();bar.setBackground(a.searchField());
+        bar=new LinearLayout(a){
+            @Override public void draw(Canvas canvas){
+                if(pillWidth<=0||pillWidth>=getWidth()){super.draw(canvas);return;}
+                int checkpoint=canvas.save();
+                travelClip.reset();
+                float radius=getHeight()/2f;
+                travelClip.addRoundRect(0,0,pillWidth,getHeight(),radius,radius,android.graphics.Path.Direction.CW);
+                canvas.clipPath(travelClip);
+                super.draw(canvas);
+                canvas.restoreToCount(checkpoint);
+            }
+        };
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackground(a.searchField());
         a.add(card,bar,-1,48,0);
         back=a.icon(R.drawable.back,"收起搜索",v->dismiss());a.add(bar,back,44,48,0);
         logo=a.platforms().button();a.add(bar,logo,44,48,0);a.pad(logo,10,11);
@@ -62,7 +80,12 @@ final class SearchPanel extends FrameLayout {
         scroll=new ScrollView(a);
         scroll.setVerticalScrollBarEnabled(false);
         body=a.column();body.setPadding(a.dp(9),a.dp(5),a.dp(9),a.dp(10));scroll.addView(body);
+        // Paint only the suggestion body. The pill has its own rounded background;
+        // the inset around it must show the live native toolbar backdrop.
+        scroll.setBackground(a.rounded(PANEL,18));
+        scroll.setClipToOutline(true);
         a.add(card,scroll,-1,-2,0);
+        a.margin(scroll,0,7,0,0);
     }
     boolean open(){return getVisibility()==VISIBLE;}
     void save(android.os.Bundle state){
@@ -75,20 +98,23 @@ final class SearchPanel extends FrameLayout {
         if(open())return;
         a.catalog().cancelSelection();
         toolbar=from;origin=icon;local=offline;allowLocal=both;
-        closing=false;batch=0;
+        closing=false;batch=0;travel=vertical=0f;
         setVisibility(VISIBLE);
         a.browserAccessible(false);
         input.setText(draft);input.setSelection(input.length());
         refresh();
-        toolbar.animate().cancel();toolbar.setTranslationX(0);toolbar.setTranslationY(0);
-        toolbar.setAlpha(0);
-        card.setAlpha(0);
+        // Keep the laid-out toolbar and animation coordinates, but suspend its drawing
+        // while the search controls replace it. Restore it in the same frame we hide.
+        toolbarAlpha=from.getAlpha();
+        from.setAlpha(0f);
+        bar.getBackground().setAlpha(255);
+        frame(0f);
         // Measure both endpoints in window coordinates, including landscape insets.
         card.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
             @Override public boolean onPreDraw(){
                 card.getViewTreeObserver().removeOnPreDrawListener(this);
                 if(closing || !open())return true;
-                travel=vertical=0;
+                travel=a.dp(24);vertical=0;
                 if(origin!=null && origin.isShown() && !local){
                     int[] start=new int[2],end=new int[2];
                     origin.getLocationInWindow(start);logo.getLocationInWindow(end);
@@ -118,25 +144,43 @@ final class SearchPanel extends FrameLayout {
     private void frame(float f){
         fraction=f;
         float offset=a.fullMotion()?1-f:0;
-        logo.setTranslationX(travel*offset);logo.setTranslationY(vertical*offset);
+        // The pill surface and the provider icon share a parent transform. Crop
+        // the pill to a small capsule at launch, then reveal its remaining width
+        // on the same fraction; opening and closing use the exact reverse path.
+        bar.setTranslationX(travel*offset);bar.setTranslationY(vertical*offset);
+        bar.setAlpha(a.motion()?Math.min(1f,f*5f):f);
+        int width=bar.getWidth();
+        if(offset>0 && width>0){
+            int start=Math.min(width,a.dp(90));
+            pillWidth=start+Math.round((width-start)*f);
+        }else pillWidth=0;
+        bar.invalidate();
         float appear=Math.min(1,f*1.6f);
-        card.setAlpha(a.fullMotion()?1:appear);
-        card.getBackground().setAlpha(Math.round(255*appear));
-        bar.getBackground().setAlpha(Math.round(255*appear));
         back.setAlpha(appear);library.setAlpha(appear);
-        // Keep the hint behind the moving logo even during the reverse animation.
+        // While the pill is still moving, keep text/actions out of the launch capsule.
         float textAlpha=Math.max(0,Math.min(1,(f-.68f)/.32f));
-        float shift=local?0:travel*offset;
-        input.setTranslationX(shift);
-        if(shift>0 && input.getWidth()>0)input.setClipBounds(new android.graphics.Rect(0,0,
-                Math.max(0,input.getWidth()-Math.round(shift)),input.getHeight()));
-        else input.setClipBounds(null);
         input.setAlpha(textAlpha);
-        clear.setAlpha(Math.max(0,1-4*offset));
+        clear.setAlpha(textAlpha);go.setAlpha(textAlpha);
         scroll.setAlpha(Math.max(0,2*f-1));
         scroll.setTranslationY(-a.dp(12)*offset);
-        setBackgroundColor(Color.argb(Math.round(f*70),7,12,24));
+        invalidate();
         requestLayout();
+    }
+    @Override protected void onDraw(Canvas canvas){
+        super.onDraw(canvas);
+        // The scrim softens the results underlay without darkening the top
+        // gradient or introducing a new horizontal edge around the pill.
+        int top=card.getTop()+bar.getBottom();
+        int alpha=Math.round(fraction*70);
+        if(alpha==0||top>=getHeight())return;
+        int end=Math.min(getHeight(),top+a.dp(32));
+        if(top!=scrimTop||end!=scrimEnd){
+            scrimTop=top;scrimEnd=end;
+            scrim.setShader(new android.graphics.LinearGradient(0,top,0,end,
+                    0x00070c18,0xff070c18,android.graphics.Shader.TileMode.CLAMP));
+        }
+        scrim.setAlpha(alpha);
+        canvas.drawRect(0,top,getWidth(),getHeight(),scrim);
     }
     @Override protected void onMeasure(int w,int h){
         super.onMeasure(w,h);
@@ -154,9 +198,9 @@ final class SearchPanel extends FrameLayout {
         return true;
     }
     private void hide(){
-        if(toolbar!=null)toolbar.setAlpha(1);
+        if(toolbar!=null)toolbar.setAlpha(toolbarAlpha);
         toolbar=origin=null;
-        logo.setTranslationX(0);logo.setTranslationY(0);
+        bar.setTranslationX(0);bar.setTranslationY(0);pillWidth=0;
         input.clearFocus();setVisibility(GONE);fraction=0;
         a.browserAccessible(true);
     }
@@ -208,7 +252,7 @@ final class SearchPanel extends FrameLayout {
     private void populate(){
         body.removeAllViews();scroll.scrollTo(0,0);
         if(!local && a.platform().additional()){
-            String hint=a.platform()==MusicPlatform.QISHUI?"汽水公开曲库 · 可粘贴歌曲链接或编号":"酷狗公开曲库 · 支持歌曲分享链接";
+            String hint=a.platform()==MusicPlatform.QISHUI?"汽水公开曲库 · 支持歌曲和歌单分享链接":"酷狗公开曲库 · 支持歌曲分享链接";
             a.add(body,a.label(hint,13,MUTED,false),-1,32,0);
         }
         LinearLayout recent=section("搜索历史");

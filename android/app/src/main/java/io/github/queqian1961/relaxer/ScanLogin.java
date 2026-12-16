@@ -28,11 +28,11 @@ final class ScanLogin {
     private MusicAccount account;
     enum State {WAIT, SCANNED, EXPIRED, CANCELED, APPROVED}
     ScanLogin(MusicPlatform p,android.content.Context context){
-        if(p==MusicPlatform.QISHUI)throw new IllegalArgumentException("Official authorization required");
         platform=p;
         net=p==MusicPlatform.NETEASE?new NeteaseApi(context):null;
     }
     Bitmap start() throws IOException,JSONException {
+        if(platform==MusicPlatform.QISHUI)throw QishuiClient.unsupported(0);
         if(platform!=MusicPlatform.QQ){
             String link;
             if(platform==MusicPlatform.KUGOU){
@@ -176,6 +176,7 @@ final class ScanLogin {
         }
     }
     synchronized State poll() throws IOException,JSONException {
+        if(platform==MusicPlatform.QISHUI)throw QishuiClient.unsupported(0);
         if(platform==MusicPlatform.KUGOU && account!=null)return State.APPROVED;
         if(platform==MusicPlatform.KUGOU)return KugouApi.desktop()?desktopState(KugouDesktop.poll(key)):kugouState(KugouApi.call("/poll",null,new JSONObject().put("ticket",key)));
         if(platform==MusicPlatform.BILIBILI){
@@ -262,6 +263,7 @@ final class ScanLogin {
         }
     }
     MusicAccount verify() throws IOException,JSONException {
+        if(platform==MusicPlatform.QISHUI)throw QishuiClient.unsupported(0);
         if(account==null)throw new Failure("未取得音乐账号，请重新扫码");
         // The desktop QR confirmation itself returns the verified identity. Catalogue
         // availability must not decide whether a successful login is saved.

@@ -2,6 +2,12 @@ package io.github.queqian1961.relaxer;
 
 import static io.github.queqian1961.relaxer.Tone.*;
 import android.app.Dialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.net.Uri;
+import android.view.inputmethod.EditorInfo;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.graphics.*;
 import android.os.*;
 import android.view.*;
@@ -109,10 +115,12 @@ final class PlatformPanel {
             boolean saved=MusicAccount.saved(p);
             boolean browser=p==MusicPlatform.KUGOU && kugouAccount();
             if(browser)status.setText(a.sound().getString("kugou.web.name","酷狗网页账号"));
-            TextView login=a.label(browser?"同步":saved?"账号":p==MusicPlatform.QISHUI?"官方应用":"登录",14,on?ACCENT:INK,true);
+            boolean official=p==MusicPlatform.QISHUI;
+            if(official)status.setText(on?"当前使用 · 公开曲库":"公开曲库");
+            TextView login=a.label(official?"选项":browser?"同步":saved?"账号":"登录",14,on?ACCENT:INK,true);
             login.setGravity(Gravity.CENTER);a.buttonBg(login,on?EMPHASIS:RAISED,22);
-            login.setContentDescription(browser?"扫码同步酷狗歌单":p==MusicPlatform.KUGOU && !saved?"酷狗音乐扫码登录":p==MusicPlatform.QISHUI?p.title+"官方应用与登录说明":(saved?"管理":"登录")+p.title+(saved?"账号":""));
-            a.add(row,login,p==MusicPlatform.QISHUI?78:64,44,0);
+            login.setContentDescription(browser?"扫码同步酷狗歌单":p==MusicPlatform.KUGOU && !saved?"酷狗音乐扫码登录":official?"汽水音乐使用选项":(saved?"管理":"登录")+p.title+(saved?"账号":""));
+            a.add(row,login,64,44,0);
             row.setOnClickListener(v->{a.dismissSheet();select(p);});
             login.setOnClickListener(v->{if(saved)manage(p);else login(p);});
             if(saved){
@@ -138,7 +146,7 @@ final class PlatformPanel {
         a.add(panel,note,FILL,44,0);a.margin(note,22,0,18,0);
         boolean saved=MusicAccount.saved(p);
         boolean browser=p==MusicPlatform.KUGOU && kugouAccount();
-        a.option(panel,icon(p),saved || browser?"查看"+p.title+"账号":"登录"+p.title,()->{
+        a.option(panel,icon(p),p==MusicPlatform.QISHUI?"汽水音乐使用选项":saved || browser?"查看"+p.title+"账号":"登录"+p.title,()->{
             if(browser)kugouMenu();else if(saved)manage(p);else login(p);
         });
         a.option(panel,R.drawable.external,"在"+p.title+"中打开",()->a.catalog().openSong(track));
@@ -154,6 +162,7 @@ final class PlatformPanel {
         a.option(panel,R.drawable.close,"退出登录",()->a.confirm("退出"+p.title+"？",
                 "清除此设备上的登录信息和该平台的在线播放队列。其他平台账号和本地歌单会保留。","退出登录",()->{
                     MusicAccount.forget(p);
+                    a.catalog().clearAccountCache(p);
                     if(a.player()!=null)a.player().signedOut(p);
                     if(selected==p)a.platformChanged(false);
                     a.notice("已退出"+p.title);
@@ -195,8 +204,57 @@ final class PlatformPanel {
         });
         dialog.setOnDismissListener(d->task.cancel(true));
     }
+    // Never put a desktop QR, an in-app browser or a cookie bridge in this sheet.
+    private Dialog qishuiSheet;
+    boolean qishuiVisible(){return qishuiSheet!=null && alive(qishuiSheet);}
+    void qishuiOptions(){
+        LinearLayout panel=a.sheetContent("汽水音乐");
+        TextView note=a.label(QishuiClient.NOTICE,14,MUTED,false);
+        note.setSingleLine(false);note.setLineSpacing(a.dp(3),1);
+        a.pad(note,22,4);a.add(panel,note,FILL,WRAP,0);
+        Intent app=a.getPackageManager().getLaunchIntentForPackage(QishuiClient.OFFICIAL_APP);
+        a.option(panel,R.drawable.external,app!=null?"打开汽水音乐 App":"打开汽水音乐官网",()->{
+            if(app!=null){
+                try{a.startActivity(app);return;}
+                catch(ActivityNotFoundException|SecurityException unavailable){/* uninstalled while open */}
+            }
+            try{a.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(QishuiClient.OFFICIAL_SITE))
+                    .addCategory(Intent.CATEGORY_BROWSABLE));}
+            catch(ActivityNotFoundException|SecurityException unavailable){a.notice("请在浏览器打开 qishui.douyin.com");}
+        });
+        a.option(panel,R.drawable.playlists,"打开公开歌单或歌曲链接",this::qishuiShare);
+        a.option(panel,R.drawable.playlists,"从桌面文件导入歌单",a::importQishuiList);
+        a.option(panel,R.drawable.qishui,"使用汽水公开曲库",()->select(MusicPlatform.QISHUI));
+        qishuiSheet=a.presentSheet();
+        qishuiSheet.setOnDismissListener(dialog->{if(dialog==qishuiSheet)qishuiSheet=null;});
+    }
+    private void qishuiShare(){
+        LinearLayout panel=a.sheetContent("打开汽水分享链接");
+        EditText input=new EditText(a);a.styleInput(input);a.palette.input(input);
+        input.setHint("粘贴汽水音乐的公开分享链接");input.setTextSize(15);
+        input.setSingleLine();input.setBackground(a.searchField());a.pad(input,14,0);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8192)});
+        input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        input.setImeOptions(EditorInfo.IME_ACTION_GO|EditorInfo.IME_FLAG_NO_EXTRACT_UI|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);input.setSaveEnabled(false);
+        a.add(panel,input,FILL,48,0);a.margin(input,14,6,14,4);
+        TextView open=a.label("查看",15,ON_PRIMARY,true);open.setGravity(Gravity.CENTER);
+        a.buttonBg(open,PRIMARY,24);a.add(panel,open,FILL,46,0);a.margin(open,14,8,14,2);
+        open.setOnClickListener(v->{
+            MusicShare share=MusicShare.parse(input.getText().toString());
+            if(share==null || share.provider!=MusicPlatform.QISHUI){
+                input.setError("请粘贴汽水音乐的公开歌单或歌曲链接");return;
+            }
+            a.dismissSheet();a.acceptShare(share);
+        });
+        input.setOnEditorActionListener((v,id,key)->{
+            if(key==null || key.getAction()==KeyEvent.ACTION_DOWN)open.performClick();
+            return true;
+        });
+        a.presentEditor(panel);a.focusSearch(input);
+    }
     void login(MusicPlatform p){
-        if(p==MusicPlatform.QISHUI){officialLogin(p);return;}
+        if(p==MusicPlatform.QISHUI){qishuiOptions();return;}
         if(p==MusicPlatform.QQ){webLogin(false);return;}
         qrLogin(p);
     }
@@ -241,23 +299,6 @@ final class PlatformPanel {
         a.option(panel,R.drawable.close,"退出登录",()->kugouWeb("logout",""));
         a.presentSheet();
     }
-    private void officialLogin(MusicPlatform p){
-        LinearLayout panel=a.sheetContent(p.title+" · 账号与歌单");
-        String packageName="com.luna.music";
-        android.content.Intent app=a.getPackageManager().getLaunchIntentForPackage(packageName);
-        String url="https://www.qishui.com/";
-        TextView note=a.label("公开曲目可以直接听。登录官方应用后，可把公开歌单分享给Relaxer，或将链接粘贴到搜索框。会员权益、私人歌单和下载权限不会同步。",14,MUTED,false);
-        note.setSingleLine(false);a.pad(note,21,9);a.add(panel,note,FILL,WRAP,0);
-        if(app!=null)a.option(panel,icon(p),"打开"+p.title+"登录",()->launch(app));
-        a.option(panel,R.drawable.external,"前往官网下载汽水音乐",()->
-            launch(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(url))));
-        a.option(panel,icon(p),"使用"+p.title+"公开曲库",()->select(p));
-        a.presentSheet();
-    }
-    private void launch(android.content.Intent target){
-        try{a.startActivity(target);}
-        catch(android.content.ActivityNotFoundException | SecurityException unavailable){a.notice("无法打开，请安装官方应用或浏览器");}
-    }
     private void webLogin(boolean wechat){
         new MusicAuthorization(a,workers,wechat).show(()->webLogin(!wechat),()->webLogin(wechat),
                 ()->qrLogin(MusicPlatform.QQ));
@@ -266,8 +307,9 @@ final class PlatformPanel {
         new MusicAuthorization(a,workers,false).showBilibili(this::biliWeb,()->qrLogin(MusicPlatform.BILIBILI));
     }
     // Keep a live challenge across rotation only. Never persist QR codes or the Activity.
-    static final class KugouScan {
-        final ScanLogin login=new ScanLogin(MusicPlatform.KUGOU,null);
+    static final class MusicScan {
+        final ScanLogin login;
+        MusicScan(MusicPlatform p){login=new ScanLogin(p,null);}
         Bitmap code;
         long expires;
         boolean scanned;
@@ -277,16 +319,17 @@ final class PlatformPanel {
             return code;
         }
     }
-    private KugouScan currentScan;
+    private MusicScan currentScan;
     private Dialog currentDialog;
-    KugouScan activeKugou(){
+    MusicScan activeScan(){
         return currentScan!=null && !currentScan.finished && alive(currentDialog)?currentScan:null;
     }
-    void resumeKugou(KugouScan scan){qrLogin(MusicPlatform.KUGOU,scan);}
+    void resumeScan(MusicScan scan){qrLogin(scan.login.platform,scan);}
     private void qrLogin(MusicPlatform p){
-        qrLogin(p,p==MusicPlatform.KUGOU?new KugouScan():null);
+        qrLogin(p,p.additional()?new MusicScan(p):null);
     }
-    private void qrLogin(MusicPlatform p,KugouScan pending){
+    private void qrLogin(MusicPlatform p,MusicScan pending){
+        if(p==MusicPlatform.QISHUI){qishuiOptions();return;}
         LinearLayout panel=a.sheetContent("登录"+p.title);
         boolean wide=a.landscape();
         int size=Math.max(124,Math.min(wide?178:212,a.availableDp()-(wide?120:245)));

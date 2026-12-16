@@ -18,6 +18,7 @@ final class DailyHome extends ScrollView {
     private final LinearLayout songRows,cards;
     private final HorizontalScrollView rail;
     private final View play;
+    private final int songSlots,landscapeCardWidth;
     private final ImageView landscape;
     private final TextView daily;
     private List<Track> recommendations=Collections.emptyList();
@@ -52,7 +53,10 @@ final class DailyHome extends ScrollView {
         super(owner);a=owner;
         setVerticalScrollBarEnabled(false);setFillViewport(true);
         LinearLayout content=a.column();addView(content,new ScrollView.LayoutParams(FILL,WRAP));
-        boolean split=a.landscape() && getResources().getConfiguration().screenWidthDp>=660;
+        int width=getResources().getConfiguration().screenWidthDp;
+        boolean split=a.landscape() && width>=620;
+        songSlots=split?5:3;
+        landscapeCardWidth=a.landscape()?Math.min(132,Math.max(104,Math.round(((split?width/2:width)-58)/3f))):0;
         LinearLayout left=a.column(),right=a.column();
         if(split){
             LinearLayout columns=a.row();columns.setGravity(Gravity.TOP);
@@ -117,11 +121,13 @@ final class DailyHome extends ScrollView {
         a.palette.icon((ImageButton)play,ACCENT);
         a.add(heading,play,46,48,0);
         source=a.label("",12,MUTED,false);
-        a.add(heading,source,0,FILL,1);
+        FrameLayout spacer=new FrameLayout(a);
+        spacer.addView(source,new FrameLayout.LayoutParams(FILL,FILL));
+        a.add(heading,spacer,0,FILL,1);
         songRows=a.column();
         songAction=change(heading,()->{
             if(mix.isEmpty()){requestedSongs=false;bind();return;}
-            a.catalog().cancelSelection();songBatch++;bindSongs();a.enter(songRows,0,10);
+            a.catalog().cancelSelection();songBatch++;bindSongs();a.enter(songRows,28,0);
         });
         a.add(right,songRows,FILL,WRAP,0);
         songHint=hint(right,()->{
@@ -238,8 +244,8 @@ final class DailyHome extends ScrollView {
                 loadingSongs?"读取中…":recommendations.isEmpty()?"重新加载  ›":"今日精选  ›":!MusicAccount.saved(a.platform())?"登录看日推  ›":
                 loadingSongs?"读取日推…":recommendations.isEmpty()?"重试日推  ›":"每日推荐  ›");
         Collection<Track> pool=useCloud?online:p.library();
-        mix=DailyMusic.sample(pool,day,songBatch,3);
-        source.setText(useCloud?a.platform().title:"");
+        mix=DailyMusic.sample(pool,day,songBatch,songSlots);
+        a.providerCredit(source,useCloud&&!mix.isEmpty()?a.platform():null,MainActivity.AREA_HOME,false,"");
         play.setVisibility(mix.isEmpty()?GONE:VISIBLE);
         songAction.setVisibility(pool.size()>1?VISIBLE:GONE);
         songHint.setVisibility(mix.isEmpty()?VISIBLE:GONE);
@@ -296,7 +302,7 @@ final class DailyHome extends ScrollView {
         if(cards.getChildCount()>n)cards.removeViews(n,cards.getChildCount()-n);
     }
     private final class Card extends LinearLayout{
-        final int width=Math.min(150,Math.max(108,Math.round((getResources().getConfiguration().screenWidthDp-58)/3f)));
+        final int width=landscapeCardWidth>0?landscapeCardWidth:Math.min(150,Math.max(108,Math.round((getResources().getConfiguration().screenWidthDp-58)/3f)));
         final ImageView art=a.image(16);
         final TextView name=a.label("",14,INK,true), origin=a.label("",12,MUTED,false);
         Card(){
@@ -316,7 +322,7 @@ final class DailyHome extends ScrollView {
                 art.setTag(null);art.setImageResource(R.drawable.heart);
                 a.palette.icon(art,HERO_TEXT);a.pad(art,width/4,width/4);
             }else if(first!=null)a.thumbnail(art,first);
-            name.setText(p.name);a.playlistMark(origin,p,MainActivity.AREA_HOME);origin.setText("我的 · "+p.ids.size()+"首");
+            name.setText(p.name);a.localPlaylistCredit(origin,p,MainActivity.AREA_HOME,"我的 · "+p.ids.size()+"首");
             setOnClickListener(v->a.openList(p.id,true));
         }
         void showCloud(CloudMusic.Playlist p){

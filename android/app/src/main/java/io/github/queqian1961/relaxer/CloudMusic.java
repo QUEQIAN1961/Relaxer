@@ -39,6 +39,9 @@ final class CloudMusic {
         return data;
     }
 
+    static List<Playlist> featured(MusicPlatform platform,boolean refresh) throws IOException,JSONException{
+        return platform==MusicPlatform.QISHUI?Qishui.featured(refresh):featured(platform);
+    }
     static List<Playlist> featured(MusicPlatform platform) throws IOException, JSONException {
         if(platform==MusicPlatform.BILIBILI){
             MusicAccount user=MusicAccount.current(platform);

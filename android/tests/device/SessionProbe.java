@@ -5,6 +5,12 @@ import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.graphics.Bitmap;
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
 import static io.github.queqian1961.relaxer.MusicPlatform.*;
@@ -534,7 +540,223 @@ public final class SessionProbe extends Instrumentation {
                     check(!MusicAccount.saved(KUGOU));
                     break;
                 }
-                case "qishuiFixtures":Qishui.fixtures();break;
+                case "qishuiFixtures":{
+                    Qishui.fixtures();
+                    check(Qishui.results(new JSONObject("{results:[{id:1}],result_groups:[{},null,{data:[null,{id:2}]}]}")).length()==2);
+                    // All legacy QR entry points must fail closed before transport or persistence.
+                    ScanLogin login=new ScanLogin(QISHUI,getTargetContext());
+                    for(int path=0;path<3;path++){
+                        try{
+                            if(path==0)login.start();else if(path==1)login.poll();else login.verify();
+                            throw new AssertionError("desktop QR entry still active");
+                        }catch(ScanLogin.Failure expected){
+                            check(!expected.getMessage().contains("刷新") && expected.getMessage().contains("汽水音乐 App"));
+                        }
+                    }
+                    MusicAccount sample=new MusicAccount(QISHUI,"test-only-qs","301","",0);
+                    MusicAccount.accept(sample,sample.seal());
+                    check(!MusicAccount.saved(QISHUI) && MusicAccount.current(QISHUI)==null && !store.contains("QISHUI"));
+                    check(QishuiTransport.requests==0);
+                    // An independent synthetic grant exercises the existing private parser only.
+                    QishuiTransport.enabled=true;
+                    QishuiTransport.responseCode=2156;
+                    try{sample.verified();throw new AssertionError("rejected 2156 accepted");}
+                    catch(ScanLogin.Failure expected){
+                        check(expected.getMessage().contains("2156") && !expected.getMessage().contains("刷新"));
+                    }
+                    check(!MusicAccount.saved(QISHUI) && QishuiTransport.requests==1);
+                    QishuiTransport.responseCode=0;
+                    MusicAccount user=sample.verified();
+                    check(user.uid.equals("301") && user.name.equals("测试用户") && user.type==1);
+                    MusicAccount.accept(user,user.seal());
+                    check(!store.getString("QISHUI","").contains("test-only-qs"));
+                    break;
+                }
+                case "qishuiRestore":{
+                    check(store.contains("QISHUI") && !MusicAccount.saved(QISHUI) && MusicAccount.current(QISHUI)==null);
+                    check(QishuiTransport.requests==0);
+                    QishuiTransport.enabled=true;
+                    MusicAccount user=MusicAccount.current(QISHUI);
+                    check(user!=null && user.verified().uid.equals("301") && CatalogItem.profile(user).vip);
+                    java.util.List<CatalogItem> mine=CatalogItem.mine(QISHUI);
+                    check(mine.size()==3 && !mine.get(0).subscribed && !mine.get(1).subscribed && mine.get(2).subscribed);
+                    java.util.List<Track> tracks=Qishui.accountTracks(user,mine.get(0).id);
+                    check(tracks.size()==1 && tracks.get(0).mid.equals("7714189045069498420"));
+                    MusicAccount.forget(QISHUI);
+                    try{Qishui.accountTracks(user,mine.get(0).id);throw new AssertionError("stale account");}
+                    catch(java.io.InterruptedIOException expected){}
+                    break;
+                }
+                case "playlistTransfer":{
+                    String title="汽水验收 🎵";
+                    String a="{\"id\":\"6716961204960512001\",\"title\":\"First\",\"artist\":\"A\",\"album\":\"B\"}";
+                    String b="{\"id\":\"7714189045069498420\",\"title\":\"Second\",\"artist\":\"\",\"album\":\"\"}";
+                    String header="{\"format\":\"relaxer-playlist\",\"version\":1,\"provider\":\"qishui\",\"name\":\""+title+"\",\"tracks\":[";
+                    String good=header+a+","+b+","+a+"]}";
+                    PlaylistTransfer list=PlaylistTransfer.read(new ByteArrayInputStream(good.getBytes(StandardCharsets.UTF_8)));
+                    check(list.name.equals(title)&&list.duplicates==1&&list.tracks.size()==2);
+                    check(list.tracks.get(0).mid.equals("6716961204960512001")&&list.tracks.get(1).mid.equals("7714189045069498420"));
+                    check(list.tracks.get(0).platform==QISHUI&&list.tracks.get(0).uri==null);
+                    for(String bad:new String[]{good+"{}",good.replace("\"version\":1","\"version\":2"),
+                            good.replace("\"version\":1","\"version\":\"1\""),good.replace("\"artist\":\"A\"","\"artist\":\"A\",\"url\":\"https://example.test/stream\""),
+                            good.replace("\"title\":\"First\"","\"title\":\"First\",\"title\":\"Duplicate property\""),
+                            good.replace("\"title\":\"First\"","\"title\":\"\\u202eFirst\""),header+"]}", "[]",
+                            header+a+String.join("",Collections.nCopies(1000,","+a))+"]}"}){
+                        try{PlaylistTransfer.read(new ByteArrayInputStream(bad.getBytes(StandardCharsets.UTF_8)));throw new AssertionError("bad transfer accepted");}
+                        catch(PlaylistTransfer.Invalid expected){}
+                    }
+                    try{PlaylistTransfer.read(new ByteArrayInputStream(new byte[1024*1024+1]));throw new AssertionError("huge transfer accepted");}
+                    catch(PlaylistTransfer.Invalid expected){}
+                    try{PlaylistTransfer.read(new ByteArrayInputStream(new byte[]{(byte)0xC3,0x28}));throw new AssertionError("broken UTF-8 accepted");}
+                    catch(PlaylistTransfer.Invalid expected){}
+                    MusicLibrary db=new MusicLibrary(getTargetContext());
+                    try{
+                        String first=db.importPlaylistTransfer(list),second=db.importPlaylistTransfer(list);
+                        check(first.equals(title)&&second.equals(title+" (2)"));
+                        List<Playlist> results=db.playlists();
+                        for(String name:new String[]{first,second}){
+                            boolean found=false;
+                            for(Playlist entry:results)if(entry.name.equals(name)){
+                                found=true;
+                                check(entry.ids.equals(Arrays.asList(list.tracks.get(0).id,list.tracks.get(1).id)));
+                            }
+                            check(found);
+                        }
+                        for(Playlist entry:results)if(entry.name.equals(first)||entry.name.equals(second))db.deletePlaylist(entry.id);
+                    }finally{db.close();}
+                    break;
+                }
+                case "downloadLedger":{
+                    android.content.Context c=getTargetContext();
+                    DownloadLedger ledger=new DownloadLedger(c);
+                    Track song=new Track(NETEASE,741114L,"下载样例","演示歌手","",90000L,"","741114","",0);
+                    DownloadLedger.Entry e=ledger.queue(song);
+                    check(e!=null&&e.state==DownloadLedger.State.QUEUED&&ledger.queue(song)==null);
+                    check(ledger.cancel(e)&&e.state==DownloadLedger.State.CANCELED&&!ledger.start(e));
+                    e=ledger.queue(song);
+                    check(ledger.start(e)&&e.state==DownloadLedger.State.RUNNING);
+                    ledger.finish(e,null,"授权未通过");
+                    check(e.state==DownloadLedger.State.FAILED);
+                    DownloadLedger restored=new DownloadLedger(c);
+                    check(restored.find(song.id).state==DownloadLedger.State.FAILED);
+                    check(restored.find(song.id).detail.equals("授权未通过"));
+                    e=restored.queue(song);
+                    check(new DownloadLedger(c).find(song.id).state==DownloadLedger.State.FAILED);
+                    check(restored.start(e));
+                    restored.commit(e);check(!restored.cancel(e));
+                    File f=File.createTempFile("validated-download",".txt",c.getCacheDir());
+                    try{
+                        try(FileOutputStream out=new FileOutputStream(f)){out.write(42);}
+                        check(DownloadLedger.exists(c,android.net.Uri.fromFile(f)));
+                        restored.finish(e,android.net.Uri.fromFile(f),null);
+                        check(new DownloadLedger(c).find(song.id).state==DownloadLedger.State.COMPLETE);
+                    }finally{f.delete();}
+                    check(!DownloadLedger.exists(c,e.uri));
+                    restored.missing(e);check(e.state==DownloadLedger.State.FAILED);
+                    break;
+                }
+                case "downloadProgressFixture":DownloadProgressFixture.verify();break;
+                case "downloadCommitFixture":{
+                    android.content.Context c=getTargetContext();
+                    File f=File.createTempFile("fixture-source-",".wav",c.getCacheDir());
+                    android.net.Uri published=null;
+                    MusicLibrary db=new MusicLibrary(c);
+                    try{
+                        int rate=22050, samples=rate, pcm=samples*2;
+                        java.nio.ByteBuffer bytes=java.nio.ByteBuffer.allocate(44+pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                        bytes.put("RIFF".getBytes(StandardCharsets.US_ASCII));bytes.putInt(36+pcm);
+                        bytes.put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII));bytes.putInt(16);
+                        bytes.putShort((short)1).putShort((short)1).putInt(rate).putInt(rate*2)
+                                .putShort((short)2).putShort((short)16);
+                        bytes.put("data".getBytes(StandardCharsets.US_ASCII));bytes.putInt(pcm);
+                        for(int i=0;i<samples;i++)bytes.putShort((short)(3000*Math.sin(440*2*Math.PI*i/rate)));
+                        try(FileOutputStream out=new FileOutputStream(f)){out.write(bytes.array());}
+                        Track local=new Track(818001234L,android.net.Uri.fromFile(f),
+                                "合成发布验证","仅测试","",1000L,false,0L,false);
+                        java.util.concurrent.atomic.AtomicInteger gates=new java.util.concurrent.atomic.AtomicInteger();
+                        int initial=db.all().size();
+                        boolean blocked=false;
+                        try{
+                            MusicFiles.publish(c,local,true,db,()->{
+                                gates.incrementAndGet();throw new java.io.InterruptedIOException("fixture canceled publication");
+                            });
+                        }catch(java.io.InterruptedIOException expected){blocked=true;}
+                        check(blocked&&gates.get()==1&&db.all().size()==initial);
+                        MusicFiles.Published ready=MusicFiles.publish(c,local,true,db,gates::incrementAndGet);
+                        published=ready.uri;
+                        check(ready.imported&&gates.get()==2&&DownloadLedger.exists(c,published)&&db.all().size()==initial+1);
+                    }finally{
+                        if(published!=null)c.getContentResolver().delete(published,null,null);
+                        db.close();f.delete();
+                    }
+                    break;
+                }
+                case "pinnedCoverDisk":{
+                    android.content.Context c=getTargetContext();
+                    String url="https://fixture.douyinpic.com/cache-only/";
+                    java.lang.reflect.Method digest=CoverStore.class.getDeclaredMethod("digest",String.class);
+                    digest.setAccessible(true);
+                    File dir=CoverStore.directory(c);
+                    if(!dir.exists())check(dir.mkdirs());
+                    File thumb=new File(dir,(String)digest.invoke(null,"256:"+url)+".jpg");
+                    File wrongTier=new File(dir,(String)digest.invoke(null,"768:"+url)+".jpg");
+                    android.graphics.Bitmap tile=android.graphics.Bitmap.createBitmap(24,24,android.graphics.Bitmap.Config.ARGB_8888);
+                    try{
+                        check(!CoverStore.pinnedReady(c,url));
+                        try(FileOutputStream out=new FileOutputStream(wrongTier)){
+                            check(tile.compress(android.graphics.Bitmap.CompressFormat.JPEG,92,out));
+                        }
+                        check(!CoverStore.pinnedReady(c,url));
+                        try(FileOutputStream out=new FileOutputStream(thumb)){out.write(new byte[]{1,4,7,9});}
+                        check(!CoverStore.pinnedReady(c,url));
+                        try(FileOutputStream out=new FileOutputStream(thumb)){
+                            check(tile.compress(android.graphics.Bitmap.CompressFormat.JPEG,92,out));
+                        }
+                        long mod=thumb.lastModified();
+                        check(CoverStore.pinnedReady(c,url)&&thumb.lastModified()==mod);
+                        check(PinnedCache.publicArtwork(url+"?signature=fixture",QISHUI).isEmpty());
+                    }finally{tile.recycle();thumb.delete();wrongTier.delete();}
+                    break;
+                }
+                case "pinnedCache":{
+                    android.content.Context c=getTargetContext();
+                    check(PinnedCache.DELAY==60000&&PinnedCache.fresh(1,PinnedCache.TTL)
+                            &&!PinnedCache.fresh(1,PinnedCache.TTL+1));
+                    PinnedCache cache=new PinnedCache(c);
+                    Track soda=new Track(QISHUI,12345,"公开歌曲","演示","",80000,"","6716961204960512001","",0);
+                    PinnedCache.Scope open=new PinnedCache.Scope(QISHUI,768577000L);
+                    check(open.anonymous);
+                    int old=cache.epoch(open);
+                    check(cache.write(open,old,Collections.singletonList(soda)));
+                    PinnedCache restored=new PinnedCache(c);
+                    List<Track> tracks=restored.read(open);
+                    check(tracks!=null&&tracks.size()==1&&tracks.get(0).mid.equals(soda.mid));
+                    check(PinnedCache.tryRefresh(open)&&!PinnedCache.tryRefresh(open));
+                    File file=new File(new File(c.getCacheDir(),"pinned-catalog-v1"),open.key()+".json");
+                    check(file.isFile()&&file.length()>0);
+                    String json="{\"saved\":1,\"tracks\":[{}]}";
+                    try(FileOutputStream out=new FileOutputStream(file)){out.write(json.getBytes(StandardCharsets.UTF_8));}
+                    check(new PinnedCache(c).read(open)==null);
+                    cache.remove(QISHUI,open.id);
+                    check(!cache.write(open,old,Collections.singletonList(soda)));
+                    check(cache.read(open)==null);
+                    MusicAccount sample=new MusicAccount(BILIBILI,"fiction","101","演示",0);
+                    MusicAccount.accept(sample,sample.seal());
+                    PinnedCache.Scope locked=new PinnedCache.Scope(BILIBILI,156L);
+                    Track video=new Track(BILIBILI,11234,"私有列表样例","","",50000,"","BV1111111111","1",0);
+                    check(!locked.anonymous);
+                    check(cache.write(locked,cache.epoch(locked),Collections.singletonList(video)));
+                    check(cache.read(locked)!=null&&new PinnedCache(c).read(locked)!=null);
+                    MusicAccount other=new MusicAccount(BILIBILI,"fiction2","102","演示 2",0);
+                    MusicAccount.accept(other,other.seal());
+                    check(!locked.current()&&new PinnedCache(c).read(new PinnedCache.Scope(BILIBILI,156L))==null);
+                    MusicAccount.forget(BILIBILI);cache.dropPrivate(BILIBILI);
+                    check(cache.read(new PinnedCache.Scope(BILIBILI,156L))==null);
+                    MusicAccount.accept(sample,sample.seal());
+                    check(new PinnedCache(c).read(new PinnedCache.Scope(BILIBILI,156L))==null);
+                    MusicAccount.forget(BILIBILI);
+                    break;
+                }
                 case "biliFixtures":
                     biliFixtures();
                     break;
@@ -628,6 +850,7 @@ public final class SessionProbe extends Instrumentation {
                     qqFixtures();
                     break;
                 case "write":
+                    QishuiTransport.enabled=true; // also test sealed storage with the synthetic provider
                     for(MusicPlatform p:values()){
                         MusicAccount sample=new MusicAccount(p,"fixture-"+p.name(),"100","sample",2);
                         MusicAccount.accept(sample,sample.seal());
@@ -636,6 +859,7 @@ public final class SessionProbe extends Instrumentation {
                     }
                     break;
                 case "read":
+                    QishuiTransport.enabled=true; // also test sealed storage with the synthetic provider
                     for(MusicPlatform p:values()){
                         MusicAccount account=MusicAccount.current(p);
                         check(account!=null && account.platform==p && account.token.equals("fixture-"+p.name()));
@@ -650,12 +874,14 @@ public final class SessionProbe extends Instrumentation {
                     check(MusicAccount.current(NETEASE)==null && MusicAccount.saved(QQ));
                     break;
                 case "separation":
+                    QishuiTransport.enabled=true; // also test sealed storage with the synthetic provider
                     check(!MusicAccount.saved(NETEASE) && MusicAccount.current(QQ)!=null);
                     store.edit().putString("NETEASE",store.getString("QQ",null)).commit();
                     check(MusicAccount.current(NETEASE)==null);
                     for(MusicPlatform provider:values())MusicAccount.forget(provider);
                     break;
                 case "clear":
+                    QishuiTransport.enabled=true; // also test sealed storage with the synthetic provider
                     for(MusicPlatform p:values())check(!MusicAccount.saved(p) && MusicAccount.current(p)==null);
                     break;
                 case "BILIBILI":case "NETEASE":case "QQ":

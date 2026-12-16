@@ -888,6 +888,57 @@ void AdditionalMusicBridge::playSongs(const QStringList &ids,const QString &star
     for(const auto &track:tracks)if(track.hash.endsWith(":"+start)||track.id==0+start.toLongLong())first=track.id;
     m_facade->playOnline(tracks,first,keepPlaying);
 }
+// A local exchange of track-list metadata. Never serialize provider account or resource data.
+QByteArray AdditionalMusicBridge::playlistTransfer(const QString &name,const QVariantList &rows){
+    constexpr int maxTracks=1000, maxBytes=1024*1024;
+    static const QRegularExpression idFormat(QStringLiteral("^[1-9][0-9]{14,18}$"));
+    static const QRegularExpression invisible(QStringLiteral("[\\p{Cc}\\p{Zl}\\p{Zp}\\x{202A}-\\x{202E}\\x{2066}-\\x{2069}]"));
+    const auto clean=[](QString value,int limit){
+        value.replace(invisible,QStringLiteral(" "));
+        value=value.simplified();
+        if(value.size()>limit){
+            const int length=value.at(limit-1).isHighSurrogate()?limit-1:limit;
+            value.truncate(length);
+        }
+        return value;
+    };
+    if(rows.size()>maxTracks)return {};
+    QJsonArray tracks;
+    QSet<QString> seen;
+    for(const auto &v:rows){
+        const auto row=v.toMap();
+        if(row.value("provider").toString()!=QStringLiteral("qishui"))return {};
+        const auto id=row.value("id").toString();
+        const auto title=clean(row.value("title").toString(),240);
+        if(!idFormat.match(id).hasMatch()||title.isEmpty())return {};
+        if(seen.contains(id))continue;
+        seen.insert(id);
+        tracks.append(QJsonObject{{"id",id},{"title",title},
+            {"artist",clean(row.value("artist").toString(),240)},
+            {"album",clean(row.value("album").toString(),240)}});
+    }
+    if(tracks.isEmpty())return {};
+    auto title=clean(name,40);
+    if(title.isEmpty()||title==QStringLiteral("我喜欢"))title=QStringLiteral("汽水导入歌单");
+    const auto bytes=QJsonDocument(QJsonObject{{"format",QStringLiteral("relaxer-playlist")},
+        {"version",1},{"provider",QStringLiteral("qishui")},{"name",title},{"tracks",tracks}}).toJson(QJsonDocument::Compact);
+    return bytes.size()<=maxBytes?bytes:QByteArray{};
+}
+
+QString AdditionalMusicBridge::exportPlaylistTransfer(const QString &expectedId,const QUrl &file) const{
+    if(m_platform!=Qishui||m_catalogLoading||m_kind!="playlist"||expectedId.isEmpty()||
+       m_currentPlaylist.value("id").toString()!=expectedId||m_argument!=expectedId||m_songs.isEmpty())
+        return QStringLiteral("请先打开汽水歌单，并等待曲目加载完成");
+    if(!file.isLocalFile()||!file.host().isEmpty()||!QFileInfo(file.toLocalFile()).isAbsolute())
+        return QStringLiteral("请选择本机上的 JSON 文件");
+    const auto bytes=playlistTransfer(m_currentPlaylist.value("name").toString(),m_songs);
+    if(bytes.isEmpty())return QStringLiteral("无法导出：最多 1000 首，且曲目信息必须完整");
+    QSaveFile output(file.toLocalFile());
+    if(!output.open(QIODevice::WriteOnly)||output.write(bytes)!=bytes.size()||!output.commit())
+        return QStringLiteral("无法保存歌单文件，请选择可写的文件夹");
+    return {};
+}
+
 bool AdditionalMusicBridge::batchSongs(const QStringList &ids,const QString &action){
     const bool ok=m_facade->batchOnline(tracksFor(ids),action);
     if(!ok)status("请先播放在线歌曲，再向在线队列添加所选歌曲；当前播放歌曲不会重复加入");

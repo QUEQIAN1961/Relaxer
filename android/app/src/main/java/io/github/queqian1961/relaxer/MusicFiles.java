@@ -32,15 +32,23 @@ final class MusicFiles {
         return CloudMusic.streams(c,Collections.singletonList(t),ceiling).get(t.cloudId);
     }
     private static long copy(InputStream input,OutputStream output,long limit)throws IOException{
-        byte[] data=new byte[65536];int n;long total=0;
+        return copyMeasured(input,output,limit,-1,null);
+    }
+    interface Progress { void update(long bytes,long length,boolean verifying); }
+    static long copyMeasured(InputStream input,OutputStream output,long limit,long length,Progress progress)throws IOException{
+        byte[] data=new byte[65536];int n;long total=0,last=0;
+        if(progress!=null)progress.update(0,length,false);
         while((n=input.read(data))!=-1){
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
             if((total+=n)>limit)throw new IOException();
             output.write(data,0,n);
+            long now=SystemClock.elapsedRealtime();
+            if(progress!=null&&(last==0||now-last>=100)){progress.update(total,length,false);last=now;}
         }
+        if(progress!=null)progress.update(total,length,false);
         return total;
     }
-    private static void transfer(Context c,Track t,File file,boolean video)throws Exception{
+    private static void transfer(Context c,Track t,File file,boolean video,Progress progress)throws Exception{
         int ceiling=video?Quality.video(c):Quality.target(c,t);
         Set<String> tried=new HashSet<>();
         IOException last=null;
@@ -56,16 +64,17 @@ final class MusicFiles {
             }
             if(!tried.add(source.url) || !CloudMusic.validSource(t,source.url))continue;
             try{
-                transferOne(t,file,source.url);
+                transferOne(t,file,source.url,progress);
+                if(progress!=null)progress.update(0,-1,true);
                 if(!video && source.clipped(t.duration,new Info(file).ms))
                     throw new CloudMusic.StreamError("平台返回了片段，未保存为完整歌曲");
                 return;
-            }catch(IOException failed){last=failed;}
+            }catch(IOException failed){last=failed;if(progress!=null)progress.update(0,-1,false);}
         }
         if(last!=null)throw last;
         throw new CloudMusic.StreamError("平台未提供可下载的完整音源");
     }
-    private static void transferOne(Track t,File file,String url)throws IOException{
+    private static void transferOne(Track t,File file,String url,Progress progress)throws IOException{
         HttpsURLConnection conn=(HttpsURLConnection)new URL(url).openConnection();
         try{
             conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
@@ -76,7 +85,7 @@ final class MusicFiles {
             long length=conn.getContentLengthLong();
             if(length>LIMIT || length>file.getParentFile().getUsableSpace()/2)throw new IOException();
             try(InputStream input=conn.getInputStream();FileOutputStream out=new FileOutputStream(file)){
-                long actual=copy(input,out,LIMIT);
+                long actual=copyMeasured(input,out,LIMIT,length>0?length:-1,progress);
                 if(actual<=0 || length>0 && length!=actual)throw new EOFException();
             }
         }finally{conn.disconnect();}
@@ -102,7 +111,19 @@ final class MusicFiles {
             }finally{meta.release();}
         }
     }
+    interface Publish { void allowed()throws IOException; }
+    static final class Published {
+        final Uri uri;
+        final boolean imported;
+        Published(Uri uri,boolean imported){this.uri=uri;this.imported=imported;}
+    }
     static boolean save(Context c,Track item,boolean wav,MusicLibrary db)throws Exception{
+        return publish(c,item,wav,db,()->{}).imported;
+    }
+    static Published publish(Context c,Track item,boolean wav,MusicLibrary db,Publish finish)throws Exception{
+        return publish(c,item,wav,db,finish,null);
+    }
+    static Published publish(Context c,Track item,boolean wav,MusicLibrary db,Publish finish,Progress progress)throws Exception{
         SharedPreferences prefs=c.getSharedPreferences("sound",0);
         boolean download=item.cloudId>0;
         boolean video=item.isBili() && prefs.getInt("videoDownload",0)==1;
@@ -113,7 +134,7 @@ final class MusicFiles {
         File converted=null,picture=null,movie=null;
         try{
             if(item.isBili() && item.mediaMid.isEmpty())item=Bilibili.parts(item).get(0);
-            if(download)transfer(c,item,temp,false);
+            if(download)transfer(c,item,temp,false,progress);
             Info info=download?new Info(temp):null;
             if(!download || video && !info.ext.equals("m4a") || convert &&
                     !Arrays.asList("mp3","m4a","flac","wav").contains(info.ext)){
@@ -125,7 +146,7 @@ final class MusicFiles {
             if(video){
                 picture=File.createTempFile("video-",".part",c.getCacheDir());
                 movie=File.createTempFile("movie-",".mp4",c.getCacheDir());
-                transfer(c,item,picture,true);
+                transfer(c,item,picture,true,progress);
                 VideoExport.combine(source,picture,movie);
                 source=movie;info=new Info(movie);
                 if(!info.ext.equals("mp4"))throw new IOException("Missing video");
@@ -163,13 +184,14 @@ final class MusicFiles {
                 try(InputStream in=new FileInputStream(source);OutputStream out=resolver.openOutputStream(uri)){
                     if(out==null || copy(in,out,source.length())!=source.length())throw new IOException();
                 }
+                finish.allowed();
                 if(media){
                     ContentValues complete=new ContentValues();complete.put(MediaStore.Audio.Media.IS_PENDING,0);
                     if(resolver.update(uri,complete,null,null)!=1)throw new IOException();
                 }
                 if(add)db.register(item,uri,info.ms,video);
                 saved=true;
-                return add;
+                return new Published(uri,add);
             }finally{
                 if(!saved){
                     if(!folder.isEmpty())android.provider.DocumentsContract.deleteDocument(resolver,uri);

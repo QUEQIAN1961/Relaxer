@@ -9,12 +9,13 @@ import java.util.regex.*;
 import javax.net.ssl.HttpsURLConnection;
 
 /** Public Qishui catalog and the audio variant published on the song's official share page.
- *  No account credentials are sent to the public endpoints. Account-only operations belong
- *  to the registered service. Track.mid keeps the original 19-digit ID without double rounding.
+ *  No account credentials are sent to public endpoints. Account operations are isolated in
+ *  QishuiClient. Track.mid keeps the original 19-digit ID without double rounding.
  */
 final class Qishui {
     private static final MusicPlatform PLATFORM=MusicPlatform.QISHUI;
     private static final String LUNA="https://beta-luna.douyin.com/luna/";
+    private static final String SHARE="https://www.qishui.com/share/";
     private static final String SEARCH="https://api.qishui.com/luna/pc/search/";
     private static final Pattern ID=Pattern.compile("[1-9][0-9]{14,18}");
     private static final Pattern KRC=Pattern.compile("(?m)^\\[(\\d{1,9}),\\d+\\](.*)$");
@@ -36,7 +37,7 @@ final class Qishui {
     private static JSONObject request(String path,JSONObject body)throws IOException,JSONException{
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
         URL u=new URL(path);
-        if(!path.startsWith(LUNA) && !path.startsWith(SEARCH))throw new IOException();
+        if(!path.startsWith(LUNA) && !path.startsWith(SEARCH) && !path.startsWith(SHARE))throw new IOException();
         HttpsURLConnection conn=(HttpsURLConnection)u.openConnection();
         conn.setInstanceFollowRedirects(false);conn.setUseCaches(false);
         conn.setReadTimeout(8500);conn.setConnectTimeout(6500);
@@ -61,17 +62,19 @@ final class Qishui {
                     out.write(bytes,0,n);
                 }
                 if(out.size()==0 && path.startsWith(SEARCH))return new JSONObject();
-                JSONObject response=new JSONObject(out.toString("UTF-8"));
+                String content=out.toString("UTF-8");
+                if(path.startsWith(SHARE))return shareData(content);
+                JSONObject response=new JSONObject(content);
                 if(response.optInt("status_code")!=0 || response.optInt("err_no")!=0)
                     throw error("汽水暂未开放此内容，请在官方应用中查看");
                 return response;
             }
         }finally{conn.disconnect();}
     }
-    private static String text(JSONObject o,String field){
+    static String text(JSONObject o,String field){
         return o==null || o.isNull(field)?"":o.optString(field,"").trim();
     }
-    private static String cover(JSONObject o){
+    static String cover(JSONObject o){
         if(o==null)return "";
         JSONArray bases=o.optJSONArray("urls");
         String uri=text(o,"uri");
@@ -180,12 +183,16 @@ final class Qishui {
         }
         return new ArrayList<>(tracks.values());
     }
-    private static CloudMusic.Playlist list(JSONObject data){
+    static CloudMusic.Playlist list(JSONObject data){
         long id=number(text(data,"id"));
         String title=text(data,"title");
+        if(title.isEmpty())title=text(data,"public_title");
+        if(title.isEmpty())title=text(data,"name");
         if(id<=0 || title.isEmpty())return null;
         CloudMusic.Playlist result=new CloudMusic.Playlist(PLATFORM,id,title,cover(data.optJSONObject("url_cover")));
         result.count=data.optInt("count_tracks",-1);
+        JSONObject counts=data.optJSONObject("resource_cnt");
+        if(result.count<0 && counts!=null)result.count=counts.optInt("track_cnt",-1);
         return result;
     }
     private static void gatherLists(JSONArray items,Map<Long,CloudMusic.Playlist> out){
@@ -193,6 +200,10 @@ final class Qishui {
             CloudMusic.Playlist p=list(unwrap(items.optJSONObject(n),"playlist"));
             if(p!=null)out.put(p.id,p);
         }
+    }
+    static synchronized List<CloudMusic.Playlist> featured(boolean refresh)throws IOException,JSONException{
+        if(refresh)synchronized(INDEX){refreshed=0;}
+        return featured();
     }
     static synchronized List<CloudMusic.Playlist> featured()throws IOException,JSONException{
         synchronized(INDEX){
@@ -307,18 +318,12 @@ final class Qishui {
         remember(result);
         return result;
     }
+    static void expireCollection(long id){synchronized(INDEX){collections.remove(id);}}
     static List<Track> songs(int feed,long collection,String query)throws IOException,JSONException{
         if(!query.isEmpty()){
             String id=sharedId(query);
             if(!id.isEmpty())return Collections.singletonList(page(id).song.track);
-            publicSearch(query,false);
-            SongQuery filter=new SongQuery(query);
-            List<Track> matches=new ArrayList<>();
-            for(Song song:snapshot()){
-                Track t=song.track;
-                if(filter.matches(t.title,t.artist,t.album))matches.add(t);
-            }
-            return matches;
+            return searchSongs(query);
         }
         if(collection>0)return collection(collection);
         List<Song> pool=snapshot();
@@ -341,27 +346,97 @@ final class Qishui {
     private static List<Song> snapshot(){
         synchronized(INDEX){return new ArrayList<>(recent.values());}
     }
-    private static void publicSearch(String query,boolean playlist)throws IOException,JSONException{
-        // An anonymous response may be empty. Also search public records already loaded locally.
-        if(query.startsWith("http") || query.contains("://"))return;
-        try{
-            JSONObject data=request(SEARCH+(playlist?"playlist":"track")+"?q="+URLEncoder.encode(query,"UTF-8")
-                    +"&cursor=0&count=30&search_method=input",null);
-            JSONArray results=data.optJSONArray("results");
-            if(playlist){
-                Map<Long,CloudMusic.Playlist> found=new LinkedHashMap<>();
-                gatherLists(results,found);
-                synchronized(INDEX){lists.putAll(found);}
-            }else remember(rows(results));
-        }catch(InterruptedIOException stopped){throw stopped;}
-        catch(IOException|JSONException unavailable){
-            synchronized(INDEX){if(playlist?lists.isEmpty():recent.isEmpty())throw unavailable;}
-            return;
+    // Read data, never scripts, from the public share page. No session is sent.
+    private static JSONObject shareData(String html)throws IOException,JSONException{
+        int marker=html.indexOf("_ROUTER_DATA = ");
+        if(marker<0)throw error("汽水分享页暂未提供曲目");
+        Object object=new JSONTokener(html.substring(marker+"_ROUTER_DATA = ".length())).nextValue();
+        if(!(object instanceof JSONObject))throw error("汽水分享页格式已变更");
+        return ((JSONObject)object).getJSONObject("loaderData");
+    }
+    static JSONArray results(JSONObject data)throws JSONException{
+        JSONArray out=new JSONArray(),groups=data.optJSONArray("result_groups");
+        for(int i=-1;i<(groups==null?0:groups.length());i++){
+            JSONObject group=i<0?data:groups.optJSONObject(i);
+            JSONArray batch=group==null?null:group.optJSONArray(i<0?"results":"data");
+            for(int n=0;batch!=null && n<batch.length() && out.length()<150;n++){
+                JSONObject row=batch.optJSONObject(n);
+                if(row!=null)out.put(row);
+            }
         }
-        if(playlist){
-            synchronized(INDEX){if(!lists.isEmpty())return;}
-            featured();
-        }else if(snapshot().isEmpty())daily();
+        return out;
+    }
+    private static JSONArray lookup(String kind,String query)throws IOException,JSONException{
+        if(query.trim().isEmpty() || query.contains("://"))return new JSONArray();
+        return results(request(SEARCH+kind+"?q="+URLEncoder.encode(query,"UTF-8")
+                +"&cursor=0&count=30&search_method=input&aid=386088&device_platform=web&channel=pc_web",null));
+    }
+    private static CatalogItem albumOrArtist(int type,JSONObject data){
+        boolean artist=type==CatalogItem.ARTIST;
+        long id=number(text(data,"id"));
+        String name=text(data,"name");
+        if(name.isEmpty())name=text(data,"simple_display_name");
+        if(id<=0 || name.isEmpty())return null;
+        StringJoiner by=new StringJoiner(" / ");
+        JSONArray people=data.optJSONArray("artists");
+        for(int i=0;people!=null && i<people.length();i++){
+            String who=text(people.optJSONObject(i),"name");
+            if(!who.isEmpty())by.add(who);
+        }
+        String cover=cover(data.optJSONObject(artist?"url_avatar":"url_cover"));
+        int count=data.optInt("count_tracks",-1);
+        CatalogItem item=new CatalogItem(type,id,"",name,cover,by.length()>0?by.toString():
+                count>0?count+" 首":artist?"汽水音乐 · 歌手":"汽水音乐 · 专辑");
+        item.count=count;return item;
+    }
+    private static List<Song> publicDetail(CatalogItem item)throws IOException,JSONException{
+        String kind=item.type==CatalogItem.ARTIST?"artist":"album";
+        JSONObject loader=request(SHARE+kind+"?"+kind+"_id="+item.id,null);
+        JSONObject data=loader.getJSONObject(kind+"_page");
+        if(!Long.toString(item.id).equals(text(data.optJSONObject(kind+"Info"),"id")))
+            throw error("汽水返回的专辑或歌手编号不匹配");
+        JSONArray tracks=data.optJSONArray("trackList");
+        List<Song> batch=new ArrayList<>();
+        for(int i=0;tracks!=null && i<tracks.length();i++){
+            Song parsed=song(tracks.optJSONObject(i));
+            if(parsed!=null && parsed.belongs(item))batch.add(parsed);
+        }
+        return batch;
+    }
+    private static void matched(Map<String,Track> out,List<Song> batch,SongQuery filter){
+        for(Song s:batch){
+            Track t=s.track;
+            if(filter.matches(t.title,t.artist,t.album))out.putIfAbsent(t.mid,t);
+        }
+    }
+    private static List<Track> searchSongs(String query)throws IOException,JSONException{
+        SongQuery filter=new SongQuery(query);
+        Map<String,Track> out=new LinkedHashMap<>();
+        try{
+            List<Song> direct=rows(lookup("track",query));
+            remember(direct);matched(out,direct,filter);
+            // Some anonymous song searches return an empty body. A public artist or
+            // album page can still supply matching songs; never synthesize a stream.
+            if(direct.isEmpty() && !query.contains("://")){
+                for(String kind:new String[]{"artist","album"}){
+                    JSONArray options=lookup(kind,query);
+                    for(int i=0;i<options.length();i++){
+                        CatalogItem hit=albumOrArtist(kind.equals("artist")?CatalogItem.ARTIST:CatalogItem.ALBUM,
+                                unwrap(options.optJSONObject(i),kind));
+                        if(hit==null || !filter.matches(hit.title))continue;
+                        List<Song> batch=publicDetail(hit);
+                        remember(batch);matched(out,batch,filter);break;
+                    }
+                    if(!out.isEmpty())break;
+                }
+            }
+        }catch(InterruptedIOException stop){throw stop;}
+        catch(IOException|JSONException unavailable){
+            matched(out,snapshot(),filter);
+            if(out.isEmpty())throw unavailable;
+        }
+        matched(out,snapshot(),filter);
+        return new ArrayList<>(out.values());
     }
     static List<CatalogItem> search(int type,String query)throws IOException,JSONException{
         SongQuery filter=new SongQuery(query);
@@ -370,37 +445,75 @@ final class Qishui {
             MusicShare ref=MusicShare.parse(query);
             if(ref!=null && ref.shortLink)ref=expand(ref);
             long id=ref!=null && ref.provider==PLATFORM && ref.playlist?number(ref.key):ID.matcher(query).matches()?number(query):0;
-            if(id>0)playlist(id,"0");else publicSearch(query,true);
+            Map<Long,CloudMusic.Playlist> found=new LinkedHashMap<>();
+            if(id>0)playlist(id,"0");else gatherLists(lookup("playlist",query),found);
             synchronized(INDEX){
-                for(CloudMusic.Playlist p:lists.values()){
-                    if(id>0?p.id!=id:!filter.matches(p.name))continue;
-                    CatalogItem item=new CatalogItem(type,p.id,"",p.name,p.cover,p.count<0?"汽水歌单":p.count+" 首");
-                    item.count=p.count;out.put(p.id,item);
-                }
+                lists.putAll(found);
+                for(CloudMusic.Playlist p:lists.values())found.putIfAbsent(p.id,p);
+            }
+            for(CloudMusic.Playlist p:found.values()){
+                if(id>0?p.id!=id:!filter.matches(p.name))continue;
+                CatalogItem item=new CatalogItem(type,p.id,"",p.name,p.cover,p.count<0?"汽水歌单":p.count+" 首");
+                item.count=p.count;out.put(p.id,item);
             }
         }else{
             String id=sharedId(query);
-            if(!id.isEmpty())page(id);else publicSearch(query,false);
+            if(!id.isEmpty())page(id);
+            else{
+                String kind=type==CatalogItem.ARTIST?"artist":"album";
+                JSONArray data=lookup(kind,query);
+                for(int i=0;i<data.length();i++){
+                    CatalogItem item=albumOrArtist(type,unwrap(data.optJSONObject(i),kind));
+                    if(item!=null)out.putIfAbsent(item.id,item);
+                }
+            }
             for(Song song:snapshot()){
                 if(!id.isEmpty() && !id.equals(song.track.mid))continue;
                 List<CatalogItem> group=type==CatalogItem.ARTIST?song.artists:Collections.singletonList(song.album);
                 for(CatalogItem item:group)
-                    if(item!=null && (!id.isEmpty() || filter.matches(item.title,item.subtitle)))out.put(item.id,item);
+                    if(item!=null && (!id.isEmpty() || filter.matches(item.title,item.subtitle)))out.putIfAbsent(item.id,item);
             }
         }
         return new ArrayList<>(out.values());
     }
     static CatalogItem.Detail detail(CatalogItem item)throws IOException,JSONException{
-        List<Track> songs=new ArrayList<>();
-        if(!item.mid.isEmpty())page(item.mid);
-        for(Song s:snapshot())if(s.belongs(item))songs.add(s.track);
-        return new CatalogItem.Detail(songs,"汽水音乐 · 公开曲目");
+        Map<String,Track> songs=new LinkedHashMap<>();
+        try{for(Track t:remember(publicDetail(item)))songs.put(t.mid,t);}
+        catch(InterruptedIOException stop){throw stop;}
+        catch(IOException|JSONException unavailable){
+            if(!item.mid.isEmpty())page(item.mid);
+            for(Song s:snapshot())if(s.belongs(item))songs.put(s.track.mid,s.track);
+            if(songs.isEmpty())throw unavailable;
+        }
+        return new CatalogItem.Detail(new ArrayList<>(songs.values()),"汽水音乐 · 公开曲目");
     }
-    static CatalogItem profile(MusicAccount account)throws IOException{
-        throw error("汽水账号资料需要官方授权");
+    // Never place private playlist contents in the shared public index.
+    static List<Track> accountTracks(MusicAccount user,long id)throws IOException,JSONException{
+        if(user==null || id<=0)throw error("请在汽水音乐 App 内查看私人歌单");
+        Map<String,Track> songs=new LinkedHashMap<>();
+        Set<String> seen=new HashSet<>();
+        String cursor="0";
+        while(seen.size()<20 && seen.add(cursor)){
+            QishuiClient.current(user);
+            JSONObject data=QishuiClient.call(user,"playlist","playlist_id",Long.toString(id),
+                    "cursor",cursor,"count","80");
+            QishuiClient.current(user);
+            String returned=text(data.optJSONObject("playlist"),"id");
+            if(!Long.toString(id).equals(returned))throw error("汽水未返回对应账号歌单");
+            for(Song row:rows(data.getJSONArray("media_resources")))songs.put(row.track.mid,row.track);
+            if(!data.optBoolean("has_more"))break;
+            cursor=text(data,"next_cursor");
+            if(cursor.isEmpty() || seen.contains(cursor) || seen.size()>=20)throw error("汽水歌单分页异常，请重试");
+        }
+        return new ArrayList<>(songs.values());
     }
-    static List<CloudMusic.Playlist> mine(MusicAccount account)throws IOException{
-        throw error("汽水个人歌单需要官方授权");
+    static CatalogItem profile(MusicAccount account)throws IOException,JSONException{
+        MusicAccount current=QishuiClient.profile(account);
+        if(current==null)throw error("请在汽水音乐 App 内确认账号状态");
+        return new CatalogItem(0,0,"",current.name,current.avatar,"汽水音乐").member(current.type==1);
+    }
+    static List<CloudMusic.Playlist> mine(MusicAccount account)throws IOException,JSONException{
+        return QishuiClient.playlists(account);
     }
     private static Lyrics parseLyrics(JSONObject lyric){
         String original=text(lyric,"content");
@@ -512,6 +625,8 @@ final class Qishui {
         if(!select(track,player,3,false).preview)throw new AssertionError("Qishui clipped duration");
         model.put("video_duration",210);
         if(select(track,player,3,false).preview || select(track,player,3,false).downloadable)throw new AssertionError("Qishui full stream");
+        try{select(track,player,3,true);throw new AssertionError("Qishui listening does not grant export");}
+        catch(CloudMusic.StreamError expected){}
         player.put("is_preview",1);
         Quality.Source window=select(track,player,3,false);
         if(!window.preview || window.mediaStart(210000)!=81000 || window.mediaLength(210000)!=30000 ||

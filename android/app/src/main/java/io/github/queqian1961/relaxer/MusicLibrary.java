@@ -166,6 +166,35 @@ public final class MusicLibrary extends SQLiteOpenHelper {
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
+    String importPlaylistTransfer(PlaylistTransfer list){
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransaction();
+        try{
+            for(Track t:list.tracks){
+                try(Cursor row=db.rawQuery("SELECT platform,mid FROM cloud_tracks WHERE id=?",
+                        new String[]{Long.toString(t.id)})){
+                    if(row.moveToFirst()&&(!"QISHUI".equals(row.getString(0))||!t.mid.equals(row.getString(1))))
+                        throw new IllegalArgumentException("歌曲编号与现有曲库冲突，未导入");
+                }
+            }
+            // Choose a new name on the same database transaction as insertion, not from a stale UI list.
+            String title=list.name;
+            int next=2;
+            while(true){
+                try(Cursor row=db.rawQuery("SELECT 1 FROM playlists WHERE name=? COLLATE NOCASE",new String[]{title})){
+                    if(!row.moveToFirst())break;
+                }
+                String suffix=" ("+(next++)+")";
+                int max=Math.min(list.name.length(),40-suffix.length());
+                if(max>0&&Character.isHighSurrogate(list.name.charAt(max-1)))max--;
+                title=list.name.substring(0,max).trim()+suffix;
+            }
+            appendSongs(Playlist.NONE,title,list.tracks);
+            db.setTransactionSuccessful();
+            return title;
+        }finally{db.endTransaction();}
+    }
+
     void appendSongs(long id,String name,List<Track> songs){
         SQLiteDatabase db=getWritableDatabase();
         db.beginTransaction();

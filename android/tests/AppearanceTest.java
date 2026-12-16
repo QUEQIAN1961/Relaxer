@@ -15,6 +15,10 @@ public final class AppearanceTest {
     private static double luminance(int color){
         return .2126*channel(color>>16)+.7152*channel(color>>8)+.0722*channel(color);
     }
+    private static int red(int c){return c>>>16&255;}
+    private static int green(int c){return c>>>8&255;}
+    private static int blue(int c){return c&255;}
+    private static boolean pure(int c){return red(c)==green(c)&&green(c)==blue(c);}
     private static void contrast(boolean night,MusicPlatform source,Tone foreground,double minimum,Tone... surfaces){
         double a=luminance(foreground.resolve(night,source))+.05;
         for(Tone surface:surfaces){
@@ -31,9 +35,14 @@ public final class AppearanceTest {
             for(boolean system:new boolean[]{false,true})
                 check(mode.night(system)==(mode==AppearanceMode.DARK || mode==AppearanceMode.SYSTEM && system),"system override");
         }
+        for(boolean night:new boolean[]{false,true}){
+            java.util.Set<Integer> accents=new java.util.HashSet<>();
+            for(MusicPlatform platform:MusicPlatform.values())
+                check(accents.add(PRIMARY.resolve(night,platform)),"distinct fused button accents");
+        }
         for(MusicPlatform source:MusicPlatform.values())for(boolean night:new boolean[]{false,true}){
             check((luminance(BG.resolve(night,source))<.1)==night,"surface brightness");
-            for(Tone role:new Tone[]{PRIMARY,ACCENT,GLOW,HORIZON}){
+            for(Tone role:new Tone[]{ACCENT,GLOW,HORIZON}){
                 int color=role.resolve(night,source);
                 int red=(color>>16)&255,green=(color>>8)&255,blue=color&255;
                 boolean matches;
@@ -57,10 +66,28 @@ public final class AppearanceTest {
                 check((end>>8&255)>(end>>16&255) && (end>>8&255)>(end&255),"Qishui green");
                 check(luminance(LAKE.resolve(night,source))<.01,"Qishui black");
                 for(Tone role:new Tone[]{INK,MUTED})contrast(night,source,role,4.5,AURA);
+                for(Tone role:new Tone[]{LIGHT_CORE,LIGHT_SPARK,LIGHT_MIX})
+                    check(role.resolve(night,source)==0,"existing Qishui backdrop untouched");
             }else{
-                check((AURA.resolve(night,source)>>>24)==0,"no extra header gradient");
-                check(ACTION_START.resolve(night,source)==PRIMARY.resolve(night,source)
-                        && ACTION_END.resolve(night,source)==PRIMARY.resolve(night,source),"solid controls");
+                int core=LIGHT_CORE.resolve(night,source),spark=LIGHT_SPARK.resolve(night,source),
+                        mix=LIGHT_MIX.resolve(night,source),button=PRIMARY.resolve(night,source);
+                check((core>>>24)==255&&(spark>>>24)==255&&(mix>>>24)==255&&core!=spark&&spark!=mix&&core!=mix,"three separate pigments");
+                switch(source){
+                    case NETEASE:
+                        check(red(core)>blue(core)&&blue(core)>green(core)&&blue(spark)>red(spark)&&red(spark)>green(spark),"red/purple");
+                        check(red(button)>blue(button)&&blue(button)>green(button),"raspberry");break;
+                    case QQ:
+                        check(green(core)>blue(core)&&green(core)>red(core)&&red(spark)>blue(spark)&&green(spark)>blue(spark),"green/yellow");
+                        check(green(button)>red(button)&&red(button)>blue(button),"leaf");break;
+                    case BILIBILI:
+                        check(red(core)>blue(core)&&blue(core)>green(core)&&pure(spark)&&red(spark)==255,"pink/white");
+                        check(red(button)>blue(button)&&blue(button)>green(button),"strawberry");break;
+                    case KUGOU:
+                        check(blue(core)>green(core)&&green(core)>red(core)&&blue(spark)>red(spark)&&green(spark)>red(spark),"blue/cyan");
+                        check(blue(button)>green(button)&&green(button)>red(button),"azure");break;
+                    default:throw new AssertionError();
+                }
+                check(ACTION_START.resolve(night,source)==button && ACTION_END.resolve(night,source)==button,"brand fused controls");
             }
             for(Tone role:new Tone[]{INK,MUTED})
                 contrast(night,source,role,4.5,BG,BAR,PANEL,SOFT,RAISED,SELECTED,HAZE,GLOW);

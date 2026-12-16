@@ -14,7 +14,7 @@ final class MusicShare {
     private static final String NUMBER="([1-9][0-9]{14,18})(?![0-9])";
     private static final Pattern KG=Pattern.compile("https?://(?:www|m|m3ws)\\.kugou\\.com/(?:(?:kg)?mixsong/([a-zA-Z0-9]{1,40})\\.html|yy/special/single/([1-9][0-9]{0,17}|collection_[0-9_]{3,64})\\.html|plist/list/([0-9A-Za-z]{1,40})(?![a-zA-Z0-9]))");
     private static final Pattern QS=Pattern.compile("https?://music\\.douyin\\.com/qishui/share/(track|playlist)/"+NUMBER);
-    private static final Pattern PARAM=Pattern.compile("(?:https?://music\\.douyin\\.com/qishui/share/|luna://luna\\.com/)(track|playlist)/?\\?(?:[^\\s#?]*&)?\\1_id="+NUMBER);
+    private static final Pattern PARAM=Pattern.compile("(?:https?://music\\.douyin\\.com/qishui/share/|https?://www\\.qishui\\.com/share/|luna://luna\\.com/)(track|playlist)/?\\?(?:[^\\s#?]*&)?\\1_id="+NUMBER);
     private static final Pattern SONG=Pattern.compile("https?://(?:www\\.|m\\.)?douyin\\.com/qishui/song/"+NUMBER);
     private static final Pattern SHORT=Pattern.compile("https://qishui\\.douyin\\.com/s/([A-Za-z0-9_-]{4,40})(?:/|$|\\?|\\s)");
     static MusicShare parse(String text){

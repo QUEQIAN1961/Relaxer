@@ -80,6 +80,32 @@ final class CoverStore {
             }
         });
     }
+    private static final LinkedHashMap<String,Long> PIN_MISSES=new LinkedHashMap<>();
+    private static final long PIN_COOLDOWN=90000L;
+    static boolean pinnedReady(Context c,String url) {
+        if(url.isEmpty())return false;
+        String key="256:"+url;
+        if(MEMORY.get(key)!=null)return true;
+        File local=new File(directory(c),digest(key)+".jpg");
+        if(!local.isFile()||local.length()==0)return false;
+        BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;
+        BitmapFactory.decodeFile(local.getPath(),opts);
+        return opts.outWidth>0&&opts.outHeight>0;
+    }
+    static void fillPinned(Context c,String url) {
+        long now=android.os.SystemClock.elapsedRealtime();
+        synchronized(PIN_MISSES){
+            Long last=PIN_MISSES.get(url);
+            if(last!=null&&now-last<PIN_COOLDOWN)return;
+        }
+        Bitmap ready=load(c,url,256);
+        if(Thread.currentThread().isInterrupted())return;
+        synchronized(PIN_MISSES){
+            if(ready!=null)PIN_MISSES.remove(url);
+            else PIN_MISSES.put(url,android.os.SystemClock.elapsedRealtime());
+            while(PIN_MISSES.size()>1000)PIN_MISSES.remove(PIN_MISSES.keySet().iterator().next());
+        }
+    }
     static String key(Track t){return t.cloudId>0?t.artworkUrl:t.midi?"":"local:"+t.id+":"+t.uri;}
     static Bitmap peek(Track t){
         if(t==null)return null;

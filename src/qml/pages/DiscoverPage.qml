@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
 import "../components"
@@ -338,7 +339,13 @@ Item {
                     onAccepted:value=>page.filterCollection(value)
                 }
                 IconButton {objectName:"pinOnlinePlaylist";Layout.preferredWidth:32;Layout.preferredHeight:32;padding:3;symbol:"pin";tip:page.pinnedKey.length?"移出侧栏":"加入侧栏";showTooltip:true;tint:page.pinnedKey.length?Theme.accent:Theme.text;visible:["artist","album","user"].indexOf(page.musicSource.currentPlaylist.kind)<0;onClicked:{if(page.pinnedKey.length){libraryBridge.deletePlaylist(page.pinnedKey);page.pinnedKey=""}else{const key=libraryBridge.pinCloudPlaylist(page.musicSource.currentPlaylist);if(key!=="0")page.pinnedKey=key}}}
-                IconButton {objectName:"onlinePlaylistBack";Layout.preferredWidth:32;Layout.preferredHeight:32;padding:5;symbol:"log-out";tip:"返回";showTooltip:true;onClicked:page.backPage()}
+                  ShellButton {
+                      objectName:"qishuiExportPlaylist";text:"导出到安卓";flat:true
+                      visible:page.provider==="qishui"&&page.activeView.kind==="playlist"
+                      enabled:!sodaMusic.catalogLoading&&sodaMusic.songs.length>0
+                      onClicked:{qishuiTransfer.playlistId=String(sodaMusic.currentPlaylist.id);qishuiTransfer.open()}
+                  }
+                  IconButton {objectName:"onlinePlaylistBack";Layout.preferredWidth:32;Layout.preferredHeight:32;padding:5;symbol:"log-out";tip:"返回";showTooltip:true;onClicked:page.backPage()}
             }
         }
         RowLayout {
@@ -849,6 +856,15 @@ Item {
         }
     }
     Connections {target:page.loginSource;function onLoginCompleted(){if(login.visible)login.close()}}
+    FileDialog {
+        id:qishuiTransfer;objectName:"qishuiExportDialog";title:"导出汽水歌单曲目（不含账户和音频）"
+        property string playlistId:""
+        fileMode:FileDialog.SaveFile;defaultSuffix:"json";nameFilters:["Relaxer 歌单 (*.json)"]
+        onAccepted:{
+            const error=sodaMusic.exportPlaylistTransfer(playlistId,selectedFile)
+            page.batchStatus=error||"歌单文件已保存，可在安卓 Relaxer 导入"
+        }
+    }
     Connections {target:page.musicSource;function onSongsChanged(){const valid=page.musicSource.songs.map(song=>String(song.id));page.selectedIds=page.selectedIds.filter(id=>valid.indexOf(id)>=0);if(page.musicSource.songs.length>0)page.showPlaylists=false}function onChanged(){page.syncPinnedKey()}}
     Connections {target:playlistModel;function onCountChanged(){page.syncPinnedKey()}}
     Connections {target:page.Window.window;function onActiveChanged(){if(!page.Window.window.active)page.closeAccountMenu()}}

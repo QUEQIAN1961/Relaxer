@@ -30,6 +30,15 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("onlineRestore".equals(phase)) onlineRestore();
             else if ("pins".equals(phase)) pinnedSources(result);
             else if ("playlistBackdrop".equals(phase)) playlistBackdrop(result);
+            else if ("ambientFlow".equals(phase)) ambientFlow(result);
+            else if ("badgeModes".equals(phase)) badgeModes(result);
+            else if ("feature37".equals(phase)) feature37(result);
+            else if ("feature37Deep".equals(phase)) feature37Deep(result);
+            else if ("layout38".equals(phase)) layout38(result,false);
+            else if ("layout38Land".equals(phase)) layout38(result,true);
+            else if ("pinned39".equals(phase)) pinned39(result);
+            else if ("search39".equals(phase)) search39(result);
+            else if ("morph39".equals(phase)) morph39(result);
             else if ("interaction".equals(phase)) interaction(result);
             else if (phase.startsWith("launchTab")) checkLaunch(Integer.parseInt(phase.substring(9)),result);
             else if ("partRestore".equals(phase)) partRestore(result);
@@ -38,6 +47,8 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("localVideo".equals(phase)) localVideo(result);
             else if ("excerptRestore".equals(phase)) excerptRestore(result);
             else if ("kgProfileFixture".equals(phase)) kugouProfileFixture();
+            else if ("qsCatalog".equals(phase)) qishuiCatalog(result);
+            else if ("entryRows".equals(phase)) entryRows(result);
             else if (phase.startsWith("kg") || phase.startsWith("qs")) publicTrack(phase,result);
             else if ("cacheWrite".equals(phase)) cacheWrite(result);
             else if ("cacheOffline".equals(phase)) cacheOffline(result);
@@ -75,6 +86,964 @@ public final class PlaybackProbe extends Instrumentation {
         require(bound.await(10, TimeUnit.SECONDS), "service bound");
         service = method(binder[0].getClass(), "service").invoke(binder[0]);
         await(() -> (Boolean) field(service,"ready"), "service ready");
+    }
+
+    private void ambientFlow(Bundle result)throws Exception{
+        bindAndLaunch();
+        final Class<?> m=activity.getClass();
+        final SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        final boolean hadFlow=prefs.contains("flowingHeader"),oldFlow=prefs.getBoolean("flowingHeader",false);
+        final boolean hadMotion=prefs.contains("animationMode");
+        final int oldMotion=prefs.getInt("animationMode",0);
+        final Object platform=field(activity,"platforms"),oldPlatform=field(platform,"selected");
+        final Class<?> type=oldPlatform.getClass();
+        final Object[] brands=type.getEnumConstants();
+        final Method select=method(platform.getClass(),"select",type), refresh=method(m,"refreshAmbientLight");
+        final Object browse=field(activity,"browseBackground");
+        try{
+            ui(()->{prefs.edit().putBoolean("flowingHeader",true).putInt("animationMode",0).commit();
+                select.invoke(platform,brands[0]);refresh.invoke(activity);return null;});
+            await(()->(Boolean)field(browse,"scheduled"),"main header scheduled");
+            require(ui(()->{Object root=field(activity,"root");
+                int height=((android.view.View)root).getHeight();
+                float light=(Float)field(browse,"lightHeight");
+                return height>0 && light/height>.199f && light/height<.23f;
+            }),"one loop and bounded top height");
+            float first=ui(()->(Float)field(browse,"phase"));
+            Thread.sleep(520);
+            require(ui(()->Math.abs((Float)field(browse,"phase")-first)>.01f),"continuous phase updates");
+            ui(()->{method(m,"drawerSettings",int.class).invoke(activity,4);return null;});
+            require(ui(()->((android.view.View)field(activity,"root")).getBackground()==browse &&
+                    ((android.view.View)field(activity,"settings")).getBackground()==null &&
+                    ((android.view.View)field(activity,"library")).getVisibility()==android.view.View.INVISIBLE &&
+                    (Boolean)field(browse,"scheduled")),"one root surface beneath status and settings");
+            float fullHeight=ui(()->(Float)field(browse,"lightHeight"));
+            ui(()->{prefs.edit().putBoolean("flowingHeader",false).commit();refresh.invoke(activity);return null;});
+            require(ui(()->!(Boolean)field(browse,"scheduled")&&(Float)field(browse,"lightHeight")==fullHeight),
+                    "static and moving use the same full-width top");
+            ui(()->{prefs.edit().putBoolean("flowingHeader",true).commit();refresh.invoke(activity);return null;});
+            ui(()->{prefs.edit().putInt("animationMode",1).commit();refresh.invoke(activity);return null;});
+            float reduced=ui(()->(Float)field(browse,"phase"));
+            Thread.sleep(280);
+            require(ui(()->!(Boolean)field(browse,"scheduled")&&(Float)field(browse,"phase")==reduced),
+                    "reduced motion keeps wide geometry but does not schedule frames");
+            ui(()->{prefs.edit().putInt("animationMode",0).commit();refresh.invoke(activity);return null;});
+            await(()->(Boolean)field(browse,"scheduled"),"resumed settings flow");
+            try(android.os.ParcelFileDescriptor ignored=getUiAutomation().executeShellCommand("input keyevent 3")){}
+            await(()->!(Boolean)field(browse,"scheduled")
+                    && !(Boolean)field(activity,"lightingResumed"),"background app unschedules shared header");
+            float stopped=ui(()->(Float)field(browse,"phase"));
+            Thread.sleep(280);
+            require(ui(()->(Float)field(browse,"phase")==stopped),"background phase stationary");
+            result.putBoolean("bounded25fps",true);
+            result.putBoolean("reducedMotionStops",true);
+            result.putBoolean("singleRootSurface",true);
+            result.putBoolean("activityPauseStops",true);
+        }finally{
+            ui(()->{SharedPreferences.Editor restore=prefs.edit();
+                if(hadFlow)restore.putBoolean("flowingHeader",oldFlow);else restore.remove("flowingHeader");
+                if(hadMotion)restore.putInt("animationMode",oldMotion);else restore.remove("animationMode");
+                restore.commit();select.invoke(platform,oldPlatform);refresh.invoke(activity);return null;});
+        }
+    }
+    private static void badge(android.widget.TextView view,int mode,String provider,String body,boolean playlist)throws Exception{
+        String decorated=mode==3&&!body.isEmpty()?provider+" · "+body:mode==3?provider:body;
+        require(view.getText().toString().equals(decorated),"badge text "+mode+" "+view.getText());
+        boolean icon=view.getCompoundDrawablesRelative()[0]!=null;
+        require(icon==(mode==1||mode==2),"badge drawable "+mode);
+        String description=mode==2?provider:mode==1?(playlist?"云端歌单":"云端歌曲"):null;
+        if(description!=null&&!body.isEmpty())description+=" · "+body;
+        require(Objects.equals(description,view.getContentDescription()),"badge a11y "+mode);
+        require(view.getVisibility()==(mode==0&&body.isEmpty()?android.view.View.GONE:android.view.View.VISIBLE),
+                "no empty badge-only row");
+    }
+    private void badgeModes(Bundle result)throws Exception{
+        bindAndLaunch();
+        final Class<?> m=activity.getClass();
+        final Object platforms=field(activity,"platforms"),previous=field(platforms,"selected");
+        final Class<?> platform=previous.getClass();
+        final Object net=platform.getEnumConstants()[0];
+        final String provider="网易云音乐";
+        final Class<?> track=loader.loadClass(context.getPackageName()+".Track");
+        final Class<?> playlist=loader.loadClass(context.getPackageName()+".CloudMusic$Playlist");
+        Constructor<?> trackCtor=track.getDeclaredConstructor(platform,long.class,String.class,String.class,
+                String.class,long.class,String.class,String.class,String.class,int.class);
+        trackCtor.setAccessible(true);
+        final Object t=trackCtor.newInstance(net,321009876L,"主题验收示例","示例歌手","示例专辑",60000L,"","321009876","",0);
+        Constructor<?> pc=playlist.getDeclaredConstructor(platform,long.class,String.class,String.class);
+        pc.setAccessible(true);
+        final Object collection=pc.newInstance(net,321009877L,"验收歌单","");
+        final Object home=field(activity,"home"),discovery=field(activity,"discover");
+        final Class<?> songRow=loader.loadClass(context.getPackageName()+".MainActivity$SongRow");
+        Constructor<?> rc=songRow.getDeclaredConstructor(m);rc.setAccessible(true);
+        final SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        final Map<String,?> initial=prefs.getAll();
+        final String[] keys={"songMark","playlistMark","songAreas","playlistAreas"};
+        try{
+            ui(()->{
+                method(platforms.getClass(),"select",platform).invoke(platforms,net);
+                method(m,"restoreDailyHome").invoke(activity);
+                method(discovery.getClass(),"cancelHome").invoke(discovery);
+                method(home.getClass(),"onlineSongs",List.class,boolean.class).invoke(home,Collections.singletonList(t),false);
+                method(home.getClass(),"onlineLists",List.class).invoke(home,Collections.singletonList(collection));
+                android.widget.LinearLayout rec=(android.widget.LinearLayout)field(home,"cards");
+                android.widget.LinearLayout songs=(android.widget.LinearLayout)field(home,"songRows");
+                require(rec.getChildCount()==1&&songs.getChildCount()==1,"actual home fixture ready");
+                method(discovery.getClass(),"showFeatured",List.class).invoke(discovery,Collections.singletonList(collection));
+                android.widget.LinearLayout rails=(android.widget.LinearLayout)field(discovery,"cards");
+                Object row=rc.newInstance(activity);
+                android.widget.TextView details=(android.widget.TextView)field(row,"by");
+                android.widget.TextView homeBadge=(android.widget.TextView)field(home,"source");
+                android.widget.TextView playlistBadge=(android.widget.TextView)((android.widget.LinearLayout)rec.getChildAt(0)).getChildAt(2);
+                android.widget.TextView discoverBadge=(android.widget.TextView)((android.widget.LinearLayout)rails.getChildAt(0)).getChildAt(2);
+                android.widget.TextView content=new android.widget.TextView(activity);
+                Method rendered=method(m,"songCredit",android.widget.TextView.class,track,String.class,int.class);
+                Method refresh=method(m,"refreshMarks");
+                for(int song=0;song<4;song++)for(int pl=0;pl<4;pl++){
+                    prefs.edit().putInt("songMark",song).putInt("playlistMark",pl).putInt("songAreas",31).putInt("playlistAreas",31).commit();
+                    refresh.invoke(activity);
+                    method(songRow,"bind",track).invoke(row,t);
+                    badge(homeBadge,song,provider,"",false);
+                    badge(playlistBadge,pl,provider,"",true);
+                    badge(discoverBadge,pl,provider,"",true);
+                    rendered.invoke(activity,details,t,"示例歌手 · 1:00",16);
+                    badge(details,song,provider,"示例歌手 · 1:00",false);
+                    rendered.invoke(activity,content,t,"示例歌手 · 示例专辑",2);
+                    badge(content,song,provider,"示例歌手 · 示例专辑",false);
+                }
+                prefs.edit().putInt("songMark",3).putInt("playlistMark",2).putInt("songAreas",2).putInt("playlistAreas",1).commit();
+                refresh.invoke(activity);
+                badge(homeBadge,0,provider,"",false);
+                badge(playlistBadge,2,provider,"",true);
+                badge(discoverBadge,0,provider,"",true);
+                rendered.invoke(activity,content,t,"示例歌手",2);
+                badge(content,3,provider,"示例歌手",false);
+                return null;
+            });
+            result.putInt("songPlaylistModeCombinations",16);
+            result.putBoolean("homeDiscoverAndDetailBadges",true);
+            result.putBoolean("noBadgeOnlyLineOrProviderSeparator",true);
+        }finally{
+            ui(()->{
+                SharedPreferences.Editor restore=prefs.edit();
+                for(String key:keys){Object value=initial.get(key);if(value instanceof Integer)restore.putInt(key,(Integer)value);else restore.remove(key);}
+                restore.commit();
+                method(platforms.getClass(),"select",platform).invoke(platforms,previous);
+                method(m,"refreshMarks").invoke(activity);
+                return null;
+            });
+        }
+    }
+
+    private static android.view.View named(android.view.View tree,String label){
+        if(label.contentEquals(tree.getContentDescription()==null?"":tree.getContentDescription()))return tree;
+        if(tree instanceof android.widget.TextView&&label.contentEquals(((android.widget.TextView)tree).getText()))return tree;
+        if(tree instanceof android.view.ViewGroup){
+            android.view.ViewGroup group=(android.view.ViewGroup)tree;
+            for(int i=0;i<group.getChildCount();i++){
+                android.view.View found=named(group.getChildAt(i),label);if(found!=null)return found;
+            }
+        }
+        return null;
+    }
+    private static void clickNamed(android.view.View tree,String title){
+        android.view.View target=named(tree,title);
+        for(android.view.View view=target;view!=null;){
+            if(view.isClickable()&&view.performClick())return;
+            view=view.getParent() instanceof android.view.View?(android.view.View)view.getParent():null;
+        }
+        throw new AssertionError("not clickable: "+title);
+    }
+    private void feature37(Bundle result)throws Exception{
+        bindAndLaunch();
+        Class<?> m=activity.getClass();
+        Object playlists=field(activity,"playlists"), finder=field(activity,"finder");
+        final SharedPreferences prefs=context.getSharedPreferences("sound",0),
+                catalog=context.getSharedPreferences("catalog",0);
+        boolean hadLikes=prefs.contains("likedInLists"),likes=prefs.getBoolean("likedInLists",false);
+        String oldOrder=catalog.getString("playlistOrder",null);
+        try{
+            ui(()->{method(m,"openPlaylists").invoke(activity);return null;});
+            await(()->named((android.view.View)playlists,"下载记录")!=null,"download history entry laid out");
+            ui(()->{
+                android.view.View tree=(android.view.View)playlists;
+                android.view.View liked=(android.view.View)field(playlists,"likedShortcut");
+                require(named(tree,"下载记录")!=null,"download history fourth entry");
+                require(((android.view.ViewGroup)liked).getChildCount()==2,"quick-card count removed");
+                prefs.edit().putBoolean("likedInLists",true).commit();
+                method(m,"refreshPlaylistEntries").invoke(activity);
+                require(liked.getVisibility()==android.view.View.GONE,"favorite hidden from quick cards");
+                List<?> rows=(List<?>)field(playlists,"ordered");
+                require(rows.stream().filter(row->{try{return field(row,"name").equals("我喜欢");}catch(Exception e){return false;}}).count()==1,
+                        "exactly one favorite row");
+                android.view.View dots=named(tree,"我的歌单选项");require(dots!=null&&dots.performClick(),"playlist options");
+                android.app.Dialog sheet=(android.app.Dialog)field(activity,"sheet");
+                android.view.View group=sheet.getWindow().getDecorView();
+                require(named(group,"新建歌单")!=null&&named(group,"调整顺序")!=null,"menu entries");
+                if(rows.size()>1){
+                    String title=(String)field(rows.get(0),"name");
+                    clickNamed(group,"调整顺序");
+                    sheet=(android.app.Dialog)field(activity,"sheet");group=sheet.getWindow().getDecorView();
+                    android.view.View up=named(group,"下移"+title);
+                    require(up!=null&&up.performClick(),"accessible reorder");
+                    require(Objects.equals(oldOrder,catalog.getString("playlistOrder",null)),"draft doesn't save");
+                    named(group,"取消").performClick();
+                    require(Objects.equals(oldOrder,catalog.getString("playlistOrder",null)),"cancel doesn't save");
+                    dots.performClick();
+                    sheet=(android.app.Dialog)field(activity,"sheet");
+                    clickNamed(sheet.getWindow().getDecorView(),"调整顺序");
+                    sheet=(android.app.Dialog)field(activity,"sheet");group=sheet.getWindow().getDecorView();
+                    named(group,"下移"+title).performClick();
+                    named(group,"保存").performClick();
+                    require(catalog.getString("playlistOrder",null)!=null,"saved local order");
+                }else sheet.dismiss();
+                clickNamed(tree,"下载记录");
+                android.view.View downloads=(android.view.View)field(activity,"downloadPage");
+                require(downloads.isShown()&&named((android.view.View)field(activity,"header"),"下载记录")!=null,
+                       "download history is a real navigable page");
+                require((field(activity,"sheet")==null||!((android.app.Dialog)field(activity,"sheet")).isShowing())&&(int)field(activity,"page")==4,"no sheet");
+                require(((android.view.View)field(activity,"dock")).isShown(),"primary dock stays visible");
+                Bundle state=new Bundle();
+                method(m,"onSaveInstanceState",Bundle.class).invoke(activity,state);
+                require(state.getInt("page")==4&&state.getInt("downloadOrigin")==3,"stores download route for rotation");
+                ((android.view.View)field(activity,"goBack")).performClick();
+                require((int)field(activity,"page")==3&&!downloads.isShown(),"download back returns to My");
+                clickNamed(tree,"最近");
+                String pkg=context.getPackageName();
+                Class<?> trackType=loader.loadClass(pkg+".Track"), platformType=loader.loadClass(pkg+".MusicPlatform");
+                Constructor<?> local=trackType.getDeclaredConstructor(long.class,Uri.class,String.class,String.class,String.class,
+                        long.class,boolean.class,long.class,boolean.class);local.setAccessible(true);
+                Constructor<?> cloud=trackType.getDeclaredConstructor(platformType,long.class,String.class,String.class,String.class,
+                        long.class,String.class,String.class,String.class,int.class);cloud.setAccessible(true);
+                List<Object> shown=(List<Object>)field(activity,"rows");shown.clear();
+                Object fixture=local.newInstance(6420044L,Uri.parse("content://qa.synthetic/irrelevant"),"本地历史夹具","歌手","",1000L,false,System.currentTimeMillis(),false);
+                shown.add(fixture);
+                Object cloudRow=cloud.newInstance(platformType.getEnumConstants()[0],85127891L,"云端历史夹具","演示","",1000L,"","","",0);
+                setField(cloudRow,"lastPlayed",System.currentTimeMillis()-15000L);
+                shown.add(cloudRow);
+                android.widget.BaseAdapter songAdapter=(android.widget.BaseAdapter)field(activity,"adapter");
+                android.view.ViewGroup parent=(android.view.ViewGroup)field(activity,"songs");
+                for(int i=0;i<shown.size();i++){
+                    Object row=field(songAdapter.getView(i,null,parent),"face");
+                    android.view.View block=(android.view.View)field(row,"playbackSource");
+                    require(((android.view.View)field(row,"like")).getVisibility()==android.view.View.GONE,"no recent heart");
+                    require(((android.view.View)field(row,i==0?"playbackLocal":"playbackLogo")).getVisibility()==android.view.View.VISIBLE&&
+                            (i==0?"本地":"网易云音乐").contentEquals(block.getContentDescription()),"boxed local or native provider logo");
+                    android.widget.TextView stamp=(android.widget.TextView)field(row,"played"),artist=(android.widget.TextView)field(row,"by");
+                    require(stamp.getText().toString().startsWith("今天")&&!stamp.getText().toString().contains("有效播放"),
+                            "timestamp retained without count");
+                    require(artist.getCompoundDrawablesRelative()[0]==null&&artist.getContentDescription()==null,
+                            "no duplicate inline badge");
+                    require(((android.view.View)field(row,"menu")).getVisibility()==android.view.View.VISIBLE,"song menu retained");
+                }
+                result.putBoolean("recentHistoryLogoTimestampAndNoHeart",true);
+                method(m,"restoreDailyHome").invoke(activity);
+                android.view.View toolbar=(android.view.View)field(activity,"header");
+                android.view.View browser=(android.view.View)field(activity,"browser");
+                float alpha=toolbar.getAlpha();
+                android.graphics.Rect actual=new android.graphics.Rect();toolbar.getHitRect(actual);
+                method(finder.getClass(),"show",android.view.View.class,android.view.View.class,boolean.class,boolean.class,String.class)
+                        .invoke(finder,toolbar,field(activity,"homePlatform"),false,true,"");
+                android.view.View card=(android.view.View)field(finder,"card");
+                require(card.getAlpha()==1&&card.getBackground()==null&&toolbar.getAlpha()==0,"native backdrop and covered toolbar at first frame");
+                android.view.View pill=(android.view.View)field(finder,"bar"),body=(android.view.View)field(finder,"scroll");
+                require(pill.getBackground().getAlpha()==255&&body.getBackground()!=null,"opaque pill and legible results independent of the header");
+                require(browser.getImportantForAccessibility()==android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+                        "search traps accessibility");
+                method(finder.getClass(),"dismiss").invoke(finder);
+                return null;
+            });
+            await(()->!(Boolean)method(finder.getClass(),"open").invoke(finder),"search collapsed cleanly");
+            result.putBoolean("searchPillOnlyAndUnderlyingToolbarIntact",true);
+            result.putBoolean("favoritePlacementAndReorderCancel",true);
+            result.putBoolean("downloadHistoryQuickEntry",true);
+        }finally{
+            ui(()->{
+                SharedPreferences.Editor p=prefs.edit();
+                if(hadLikes)p.putBoolean("likedInLists",likes);else p.remove("likedInLists");
+                p.commit();
+                SharedPreferences.Editor c=catalog.edit();if(oldOrder==null)c.remove("playlistOrder");else c.putString("playlistOrder",oldOrder);
+                c.commit();
+                return null;
+            });
+        }
+    }
+
+    private void feature37Deep(Bundle result)throws Exception{
+        bindAndLaunch();
+        String pkg=context.getPackageName();
+        Class<?> main=activity.getClass(), type=loader.loadClass(pkg+".MusicPlatform"),
+                collectionType=loader.loadClass(pkg+".CloudMusic$Playlist"), trackType=loader.loadClass(pkg+".Track"),
+                scopeType=loader.loadClass(pkg+".PinnedCache$Scope");
+        Object catalog=field(activity,"discover");
+        Object guest=Arrays.stream(type.getEnumConstants()).filter(it->it.toString().equals("QISHUI")).findFirst().get();
+        long id=818001190020299999L;
+        Constructor<?> item=collectionType.getDeclaredConstructor(type,long.class,String.class,String.class);item.setAccessible(true);
+        Constructor<?> track=trackType.getDeclaredConstructor(type,long.class,String.class,String.class,String.class,
+              long.class,String.class,String.class,String.class,int.class);track.setAccessible(true);
+        Constructor<?> scopeConstructor=scopeType.getDeclaredConstructor(type,long.class);scopeConstructor.setAccessible(true);
+        Object list=item.newInstance(guest,id,"独立缓存验收","");
+        Object song=track.newInstance(guest,81800119L,"固定缓存哨兵","演示","",1000L,"","81800119","",0);
+        Object scope=scopeConstructor.newInstance(guest,id),cache=field(catalog,"pinnedCache");
+        Object playlists=field(activity,"playlists");
+        List<Object> bookmarks=(List<Object>)field(playlists,"bookmarks");
+        android.widget.TextView pull=(android.widget.TextView)field(catalog,"pull");
+        android.widget.ListView listView=(android.widget.ListView)field(catalog,"list");
+        android.view.View browser=(android.view.View)catalog;
+        Method open=method(main,"openCollection",collectionType), openMy=method(main,"openPlaylists");
+        try{
+            int epoch=(int)method(cache.getClass(),"epoch",scopeType).invoke(cache,scope);
+            require((boolean)method(cache.getClass(),"write",scopeType,int.class,List.class)
+                    .invoke(cache,scope,epoch,Collections.singletonList(song)),"fixture prepared");
+            ui(()->{bookmarks.add(list);open.invoke(activity,list);return null;});
+            await(()->field(catalog,"delayedPin")!=null&&named(browser,"固定缓存哨兵")!=null,"cached fixture visible before revalidation");
+            require(ui(()->field(catalog,"pinRefresh")==null&&!(boolean)field(catalog,"pinChecked")),"not requested immediately");
+            ui(()->{openMy.invoke(activity);return null;});
+            require(ui(()->field(catalog,"delayedPin")==null),"leaving cancels scheduled check");
+            ui(()->{open.invoke(activity,list);return null;});
+            await(()->field(catalog,"delayedPin")!=null,"reopened collection requeues check");
+            // The app retains its own live handler and time delay. Pre-spend this
+            // fixture ID's throttle to ensure the eventual live endpoint is not contacted.
+            require((boolean)method(cache.getClass(),"tryRefresh",scopeType).invoke(null,scope),"fixture throttle ID");
+            long start=SystemClock.elapsedRealtime();
+            Thread.sleep(50000);
+            require(ui(()->field(catalog,"delayedPin")!=null&&!(boolean)field(catalog,"pinChecked")),"no request by 50 seconds");
+            await(()->(boolean)field(catalog,"pinChecked")&&field(catalog,"delayedPin")==null,"60-second visible check fired");
+            long elapsed=SystemClock.elapsedRealtime()-start;
+            require(elapsed>=58000&&elapsed<66000,"actual sixty-second timer");
+            result.putLong("elapsedPinnedCheckMs",elapsed);
+            result.putBoolean("cachedImmediatelyAndCancelOnLeave",true);
+            ui(()->{openMy.invoke(activity);method(main,"openDiscover").invoke(activity);return null;});
+            await(()->browser.isShown() && listView.getHeight()>100,"Discover feed active");
+            ui(()->{
+                Future<?> current=(Future<?>)field(catalog,"feedRequest");
+                if(current!=null)current.cancel(true);
+                // Drive the real parent touch dispatcher, not the internal refresh method.
+                int expected=(int)field(catalog,"featuredRevision");
+                long now=SystemClock.uptimeMillis();
+                float x=browser.getWidth()*.53f;
+                float y=((android.view.View)field(catalog,"header")).getBottom()+20;
+                for(int action:new int[]{0,2,1}){
+                    android.view.MotionEvent event=android.view.MotionEvent.obtain(now,now+(action==0?0:180),
+                       action,x,action==0?y:y+browser.getHeight()*.28f,0);
+                    browser.dispatchTouchEvent(event);event.recycle();
+                }
+                require((int)field(catalog,"featuredRevision")==expected+1&&
+                        (int)field(catalog,"pullRemaining")>=2,"both feeds requested from pull");
+                require(pull.getVisibility()==android.view.View.VISIBLE&&listView.getTranslationY()>0,
+                        "visible refresh label with gap below");
+                require(field(catalog,"feedRequest")!=null&&field(catalog,"playlistRequest")!=null,"two refresh jobs");
+                // Settle through the same callback the two branches use, so internet uptime
+                // cannot make this UI assertion flaky.
+                long token=(long)field(catalog,"pullGeneration");
+                Method step=method(catalog.getClass(),"pullDone",long.class);
+                for(int n=(int)field(catalog,"pullRemaining");n>0;n--)step.invoke(catalog,token);
+                require(pull.getVisibility()!=android.view.View.VISIBLE,"settles when requested branches finish");
+                return null;
+            });
+            result.putBoolean("actualDiscoverPullCoordinatesTwoJobsAndShowsIndicator",true);
+        }finally{
+            ui(()->{openMy.invoke(activity);bookmarks.remove(list);return null;});
+            method(cache.getClass(),"remove",type,long.class).invoke(cache,guest,id);
+        }
+    }
+
+    private void layoutGesture(android.view.View target,float x,float y,float travel){
+        long now=SystemClock.uptimeMillis();
+        for(int action:new int[]{0,2,1}){
+            android.view.MotionEvent event=android.view.MotionEvent.obtain(now,now+(action==0?0:180),action,
+                    x,action==0?y:y+travel,0);
+            target.dispatchTouchEvent(event);event.recycle();
+        }
+    }
+    private void layoutCapture(String name)throws Exception{
+        Thread.sleep(520);
+        android.graphics.Bitmap first=getUiAutomation().takeScreenshot();
+        if(first!=null)first.recycle();
+        Thread.sleep(90);
+        android.graphics.Bitmap image=getUiAutomation().takeScreenshot();
+        require(image!=null,"Android screenshot");
+        File dir=context.getExternalFilesDir("accept38");
+        try(OutputStream out=new FileOutputStream(new File(dir,name+".png"))){
+            require(image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out),"screenshot saved");
+        }finally{image.recycle();}
+    }
+    private void searchSkin38(Bundle result)throws Exception{
+        Object picker=field(activity,"finder"),mode=field(activity,"appearance");
+        Class<?> type=mode.getClass(),m=activity.getClass();
+        android.view.View header=(android.view.View)field(activity,"header"),
+               pill=(android.view.View)field(picker,"bar");
+        Method change=method(m,"appearance",type),open=method(picker.getClass(),"show",
+                android.view.View.class,android.view.View.class,boolean.class,boolean.class,String.class);
+        SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        int oldMotion=prefs.getInt("animationMode",0);
+        boolean oldFlow=prefs.getBoolean("flowingHeader",false), hadFlow=prefs.contains("flowingHeader"),
+                hadMotion=prefs.contains("animationMode"), hadTheme=prefs.contains("appearance");
+        try{
+            for(Object skin:type.getEnumConstants()){
+                if(skin.toString().equals("SYSTEM"))continue;
+                ui(()->{
+                    prefs.edit().putBoolean("flowingHeader",false).putInt("animationMode",2).commit();
+                    change.invoke(activity,skin);method(m,"refreshAmbientLight").invoke(activity);
+                    return null;
+                });
+                Thread.sleep(850);
+                final android.graphics.Bitmap closed=getUiAutomation().takeScreenshot();
+                require(closed!=null,"closed search pixels");
+                ui(()->{open.invoke(picker,header,field(activity,"homePlatform"),false,true,"");return null;});
+                await(()->pill.getWidth()>20&&pill.isShown(),"native search pill");
+                Thread.sleep(650);
+                android.graphics.Bitmap opened=getUiAutomation().takeScreenshot();
+                require(opened!=null,"open search pixels");
+                int[] p=new int[2];
+                ui(()->{pill.getLocationOnScreen(p);return null;});
+                int end=Math.min(opened.getHeight(),p[1]+pill.getHeight());
+                int w=opened.getWidth(),x=Math.max(0,p[0]/3);
+                long delta=0;int count=0;
+                for(int y=p[1]+6;y<end-5;y+=2){
+                    int b=closed.getPixel(x,y),a=opened.getPixel(x,y);
+                    delta+=Math.abs(android.graphics.Color.red(a)-android.graphics.Color.red(b))+
+                            Math.abs(android.graphics.Color.green(a)-android.graphics.Color.green(b))+
+                            Math.abs(android.graphics.Color.blue(a)-android.graphics.Color.blue(b));
+                    count+=3;
+                }
+                BitmapSave(closed,w,Math.min(closed.getHeight(),end+20),"closed-"+skin.toString().toLowerCase(Locale.ROOT));
+                BitmapSave(opened,w,Math.min(opened.getHeight(),end+20),"search-"+skin.toString().toLowerCase(Locale.ROOT));
+                closed.recycle();opened.recycle();
+                require(count>0&&delta/(double)count<3,"native pixels outside pill match "+skin+" delta "+delta);
+                ui(()->{method(picker.getClass(),"dismiss").invoke(picker);return null;});
+                await(()->header.getAlpha()==1&&!(boolean)method(picker.getClass(),"open").invoke(picker),
+                       "underlying toolbar restored, no movement");
+                result.putDouble("edgeDelta"+skin,delta/(double)count);
+            }
+        }finally{
+            ui(()->{
+                method(picker.getClass(),"dismiss").invoke(picker);change.invoke(activity,mode);
+                SharedPreferences.Editor edit=prefs.edit();
+                if(hadFlow)edit.putBoolean("flowingHeader",oldFlow);else edit.remove("flowingHeader");
+                if(hadMotion)edit.putInt("animationMode",oldMotion);else edit.remove("animationMode");
+                if(!hadTheme)edit.remove("appearance");
+                edit.commit();method(m,"refreshAmbientLight").invoke(activity);return null;
+            });
+        }
+    }
+    private void BitmapSave(android.graphics.Bitmap image,int w,int h,String name)throws Exception{
+        android.graphics.Bitmap crop=android.graphics.Bitmap.createBitmap(image,0,0,w,h);
+        try(OutputStream out=new FileOutputStream(new File(context.getExternalFilesDir("accept38"),name+".png"))){
+            require(crop.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out),"toolbar crop");
+        }finally{if(crop!=image)crop.recycle();}
+    }
+
+    private void turn38(boolean landscape)throws Exception{
+        android.app.Activity old=activity;
+        Instrumentation.ActivityMonitor next=addMonitor(old.getClass().getName(),null,false);
+        int orient=landscape?android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE:
+                            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        ui(()->{old.setRequestedOrientation(orient);return null;});
+        android.app.Activity active=waitForMonitorWithTimeout(next,12000);
+        removeMonitor(next);
+        if(active!=null)activity=active;
+        await(()->(activity.getResources().getConfiguration().orientation==
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE)==landscape,"real orientation change");
+    }
+    private void layout38(Bundle result,boolean requestedLand)throws Exception {
+        bindAndLaunch();
+        if((activity.getResources().getConfiguration().orientation==
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE)!=requestedLand)turn38(requestedLand);
+        Class<?> m=activity.getClass();
+        String pkg=context.getPackageName();
+        android.content.res.Configuration c=context.getResources().getConfiguration();
+        boolean landscape=c.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        boolean split=landscape&&c.screenWidthDp>=500;
+        boolean wide=landscape&&c.screenWidthDp>=620;
+        String tag=(landscape?"landscape":"portrait")+"-"+c.screenWidthDp;
+        result.putString("profile",tag);
+        Class<?> platformType=loader.loadClass(pkg+".MusicPlatform"),
+                trackType=loader.loadClass(pkg+".Track"), collectionType=loader.loadClass(pkg+".CloudMusic$Playlist"),
+                ownType=loader.loadClass(pkg+".Playlist");
+        Object provider=platformType.getEnumConstants()[0];
+        Constructor<?> track=trackType.getDeclaredConstructor(platformType,long.class,String.class,String.class,String.class,
+              long.class,String.class,String.class,String.class,int.class);track.setAccessible(true);
+        Constructor<?> cloud=collectionType.getDeclaredConstructor(platformType,long.class,String.class,String.class);cloud.setAccessible(true);
+        Constructor<?> own=ownType.getDeclaredConstructor(long.class,String.class,List.class);own.setAccessible(true);
+        List<Object> songs=new ArrayList<>(),featured=new ArrayList<>(),mine=new ArrayList<>();
+        for(int i=0;i<8;i++){
+            String title=i==0?"海边 Live Mix 特别公演版本 限定曲目 演奏现场 Encore 一首非常非常长的歌曲名":i==1?"无人署名曲":"示例歌曲 "+(1+i);
+            songs.add(track.newInstance(provider,33099390L+i,title,i==0?"海盐 Studio Orchestra":i==1?"":"演示歌手","合成专辑",120000L,"","","",0));
+            featured.add(cloud.newInstance(provider,33099500L+i,"推荐歌单 "+(1+i),""));
+            mine.add(own.newInstance(33099600L+i,"我的示例歌单 "+(1+i),Collections.emptyList()));
+        }
+        Object home=field(activity,"home"),catalog=field(activity,"discover"),playlists=field(activity,"playlists");
+        android.widget.LinearLayout today=(android.widget.LinearLayout)field(home,"songRows");
+        android.widget.LinearLayout homeCovers=(android.widget.LinearLayout)field(home,"cards");
+        android.view.View discoverDeck=(android.view.View)field(catalog,"featured"),
+                discoverTabs=(android.view.View)field(catalog,"tabs");
+        android.widget.ListView discoverList=(android.widget.ListView)field(catalog,"list");
+        android.view.View profile=(android.view.View)field(playlists,"profileEntry"),
+                like=(android.view.View)field(playlists,"likedShortcut");
+        android.content.SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        boolean had=prefs.contains("likedInLists"),old=prefs.getBoolean("likedInLists",false);
+        try {
+            ui(()->{
+                method(m,"restoreDailyHome").invoke(activity);
+                setField(home,"internet",true);setField(home,"online",songs);setField(home,"albums",featured);
+                method(home.getClass(),"bindSongs").invoke(home);method(home.getClass(),"bindLists").invoke(home);
+                return null;
+            });
+            await(()->today.getChildCount()>0&&homeCovers.getChildCount()>0&&homeCovers.getChildAt(0).getWidth()>0,"fixture daily layout");
+            ui(()->{
+                require(today.getChildCount()==(wide?5:3),"adaptive song slots");
+                int cover=(int)field(homeCovers.getChildAt(0),"width");
+                require(!landscape||cover>=104&&cover<=132,"landscape covers near portrait size");
+                for(int i=0;i<today.getChildCount();i++){
+                    Object row=field(today.getChildAt(i),"face");
+                    Object playing=((android.view.View)row).getTag();
+                    String title=(String)field(playing,"title"),artist=(String)field(playing,"artist");
+                    android.widget.TextView name=(android.widget.TextView)field(row,"name"),body=(android.widget.TextView)field(row,"by");
+                    require((title+(landscape&&!artist.isEmpty()?" - "+artist:"")).contentEquals(name.getText())&&name.getMaxLines()==1,
+                            "horizontal Home title and artist share original text layout");
+                    require(!landscape||artist.isEmpty()||!body.getText().toString().contains(artist),"no repeated Home artist subtitle");
+                }
+                return null;
+            });
+            layoutCapture(tag+"-home");
+            if(!landscape)searchSkin38(result);
+
+            ui(()->{
+                method(m,"openDiscover").invoke(activity);
+                Future<?> feed=(Future<?>)field(catalog,"feedRequest"),cats=(Future<?>)field(catalog,"playlistRequest");
+                if(feed!=null)feed.cancel(true);if(cats!=null)cats.cancel(true);
+                method(catalog.getClass(),"showFeatured",List.class).invoke(catalog,featured);
+                method(catalog.getClass(),"displayResults",List.class,int.class,boolean.class).invoke(catalog,songs,0,false);
+                discoverList.setSelection(0);
+                return null;
+            });
+            await(()->discoverDeck.isShown()&&discoverList.getHeight()>80&&discoverTabs.isShown(),"actual Discover displayed");
+            ui(()->{
+                require(((boolean)field(catalog,"sideBySide"))==split,"discover landscape-only columns");
+                if(split){
+                    int[] p1=new int[2],p2=new int[2];
+                    discoverDeck.getLocationOnScreen(p1);discoverList.getLocationOnScreen(p2);
+                    require(p1[0]+discoverDeck.getWidth()<=p2[0]+2&&Math.abs(p1[1]-p2[1])<5,
+                            "left playlist independent of right list");
+                    require(discoverList.getWidth()>discoverDeck.getWidth(),"track column not clipped");
+                }
+                for(Object song:songs.subList(0,2)){
+                    String title=(String)field(song,"title"),artist=(String)field(song,"artist");
+                    String line=title+(landscape&&!artist.isEmpty()?" - "+artist:"");
+                    android.widget.TextView label=(android.widget.TextView)named((android.view.View)catalog,line);
+                    require(label!=null&&label.getMaxLines()==1,"CJK/Latin and absent artist use actual Discover row");
+                    if(!artist.isEmpty()&&landscape)require(label.getLayout()!=null&&label.getLayout().getEllipsisCount(0)>0,
+                            "long combined title ellipsizes on original baseline");
+                }
+                return null;
+            });
+            layoutCapture(tag+"-discover");
+            if(split)ui(()->{
+                android.view.View root=(android.view.View)catalog,header=(android.view.View)field(catalog,"header");
+                float y=header.getBottom()+25, distance=root.getHeight()*.42f;
+                Future<?> current=(Future<?>)field(catalog,"feedRequest");
+                if(current!=null)current.cancel(true);
+                int featuredRevision=(int)field(catalog,"featuredRevision");
+                setField(catalog,"changingChart",false);
+                require(!discoverList.canScrollVertically(-1),"top of right feed");
+                layoutGesture(root,discoverDeck.getWidth()/2f,y,distance);
+                require((int)field(catalog,"featuredRevision")==featuredRevision,"left scroll doesn't trigger refresh");
+                layoutGesture(root,discoverDeck.getRight()+discoverList.getWidth()/2f,y,distance);
+                require((int)field(catalog,"featuredRevision")==featuredRevision+1&&
+                        (int)field(catalog,"pullRemaining")>=2,"right pull refreshes both lists");
+                method(catalog.getClass(),"cancelPull").invoke(catalog);
+                ((android.view.ViewGroup)discoverTabs).getChildAt(2).performClick();
+                Bundle saved=new Bundle();
+                method(catalog.getClass(),"save",Bundle.class).invoke(catalog,saved);
+                require(saved.getInt("feed")==2,"requested right tab persisted");
+                result.putBoolean("landscapePullAndTabState",true);
+                return null;
+            });
+
+            ui(()->{
+                prefs.edit().putBoolean("likedInLists",false).commit();
+                method(m,"openPlaylists").invoke(activity);
+                List<Object> shown=(List<Object>)field(playlists,"ordered");
+                shown.clear();shown.addAll(mine);
+                android.widget.BaseAdapter rows=(android.widget.BaseAdapter)field(playlists,"adapter");rows.notifyDataSetChanged();
+                require(rows.getCount()==(split?4:8),"rows page-wide but two cells per landscape row");
+                android.view.View first=rows.getView(0,null,(android.view.ViewGroup)playlists);
+                require(named(first,"我的示例歌单 1")!=null&&(named(first,"我的示例歌单 2")!=null)==split,"left-to-right row fill");
+                require((profile.getParent() instanceof android.widget.LinearLayout&&((android.widget.LinearLayout)profile.getParent()).getOrientation()==android.widget.LinearLayout.HORIZONTAL)==wide,"responsive profile and shortcuts row");
+                return null;
+            });
+            await(()->named((android.view.View)playlists,"我的示例歌单 1")!=null,"fixture My layout");
+            layoutCapture(tag+"-my");
+            ui(()->{
+                method(m,"downloadHistory").invoke(activity);
+                return null;
+            });
+            await(()-> named((android.view.View)field(activity,"header"),"下载记录")!=null&&
+                      ((android.view.View)field(activity,"downloadPage")).isShown(),"full-page route");
+            layoutCapture(tag+"-downloads");
+            if(requestedLand){
+                boolean statusOriginal=prefs.getBoolean("landscapeStatusBar",true),
+                        statusSaved=prefs.contains("landscapeStatusBar");
+                Method refresh=method(activity.getClass(),"refreshStatusBar");
+                if(android.os.Build.VERSION.SDK_INT>=30){
+                    ui(()->{prefs.edit().putBoolean("landscapeStatusBar",false).commit();refresh.invoke(activity);return null;});
+                    await(()->!activity.getWindow().getDecorView().getRootWindowInsets().isVisible(android.view.WindowInsets.Type.statusBars()),
+                        "system status bar hidden in landscape");
+                    ui(()->{prefs.edit().putBoolean("landscapeStatusBar",true).commit();refresh.invoke(activity);return null;});
+                    await(()->activity.getWindow().getDecorView().getRootWindowInsets().isVisible(android.view.WindowInsets.Type.statusBars()),
+                        "system status bar shown in landscape");
+                    ui(()->{prefs.edit().putBoolean("landscapeStatusBar",false).commit();refresh.invoke(activity);return null;});
+                }
+                turn38(false);
+                if(split)require(ui(()->(int)field(field(activity,"discover"),"feed")==2),"actual rotation preserved selected right tab");
+                if(android.os.Build.VERSION.SDK_INT>=30){
+                    await(()->activity.getWindow().getDecorView().getRootWindowInsets().isVisible(android.view.WindowInsets.Type.statusBars()),
+                        "portrait unaffected by off toggle");
+                    ui(()->{SharedPreferences.Editor edit=prefs.edit();
+                        if(statusSaved)edit.putBoolean("landscapeStatusBar",statusOriginal);else edit.remove("landscapeStatusBar");
+                        edit.commit();method(activity.getClass(),"refreshStatusBar").invoke(activity);return null;});
+                    result.putBoolean("realLandscapeStatusBarAndPortraitInvariant",true);
+                }
+                await(()->(int)field(activity,"page")==4&&((android.view.View)field(activity,"downloadPage")).isShown(),
+                        "independent download route restored after actual rotation");
+                result.putBoolean("downloadPageSurvivesRotation",true);
+            }
+            activity.runOnUiThread(()->activity.onBackPressed());
+            await(()->(int)field(activity,"page")==3,"back to My");
+            result.putBoolean("homeCoverRailAndMixSlots",true);
+            result.putBoolean("discoverColumnsAndMyRowMajorGrid",true);
+        } finally {
+            ui(()->{
+                SharedPreferences.Editor edit=prefs.edit();
+                if(had)edit.putBoolean("likedInLists",old);else edit.remove("likedInLists");
+                edit.commit();
+                return null;
+            });
+        }
+    }
+
+    private void pinned39(Bundle result)throws Exception{
+        bindAndLaunch();
+        String pkg=context.getPackageName();
+        Class<?> main=activity.getClass(), type=loader.loadClass(pkg+".MusicPlatform"),
+               collection=loader.loadClass(pkg+".CloudMusic$Playlist"), trackType=loader.loadClass(pkg+".Track"),
+               scopeType=loader.loadClass(pkg+".PinnedCache$Scope"),
+               storeType=loader.loadClass(pkg+".PinnedCoverWarmup$Store");
+        Object catalog=field(activity,"discover"), mine=field(activity,"playlists"), cache=field(catalog,"pinnedCache");
+        Object owner=Arrays.stream(type.getEnumConstants()).filter(it->it.toString().equals("QISHUI")).findFirst().get();
+        long id=818011190020299999L;
+        Constructor<?> listType=collection.getDeclaredConstructor(type,long.class,String.class,String.class);listType.setAccessible(true);
+        Constructor<?> track=trackType.getDeclaredConstructor(type,long.class,String.class,String.class,String.class,long.class,
+                String.class,String.class,String.class,int.class);track.setAccessible(true);
+        Constructor<?> scopeCtor=scopeType.getDeclaredConstructor(type,long.class);scopeCtor.setAccessible(true);
+        Object row=listType.newInstance(owner,id,"封面验收歌单","");
+        Object scope=scopeCtor.newInstance(owner,id);
+        List<Object> tracks=new ArrayList<>();
+        Set<String> expected=new LinkedHashSet<>();
+        String base="https://relaxer-fixture.douyinpic.com/approved-covers/";
+        for(int i=0;i<28;i++){
+            String original=i==23?"":i==24?base+"signed?signature=fixture":base+(i==27?4:i)+".jpg";
+            tracks.add(track.newInstance(owner,9113000L+i,"封面哨兵 "+i,"离线夹具","",1500L,original,"","",0));
+            if(i!=23&&i!=24)expected.add(original);
+        }
+        List<Object> bookmarks=(List<Object>)field(mine,"bookmarks");
+        Object originalStore=field(catalog,"pinCoverStore");
+        ExecutorService realImages=(ExecutorService)field(catalog,"images");
+        java.util.concurrent.ThreadPoolExecutor localImages=new java.util.concurrent.ThreadPoolExecutor(1,1,2,
+                 TimeUnit.SECONDS,new java.util.concurrent.LinkedBlockingQueue<Runnable>()){
+            @Override public void execute(Runnable task){/* Do not send visible fixture URLs to a real service. */}
+        };
+        List<String> attempted=Collections.synchronizedList(new ArrayList<>());
+        Set<String> warmed=Collections.newSetFromMap(new ConcurrentHashMap<String,Boolean>());
+        CountDownLatch block=new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean hold=new java.util.concurrent.atomic.AtomicBoolean(true);
+        Object fakeStore=Proxy.newProxyInstance(loader,new Class<?>[]{storeType},(proxy,m,args)->{
+            String key=(String)args[0];
+            if(m.getName().equals("ready"))return warmed.contains(key);
+            if(m.getName().equals("load")){
+                attempted.add(key);
+                if(hold.get()){
+                    try{block.await();}catch(InterruptedException left){Thread.currentThread().interrupt();return null;}
+                }
+                try{Thread.sleep(16);}catch(InterruptedException left){Thread.currentThread().interrupt();return null;}
+                if(key.equals(base+"13.jpg"))throw new IllegalStateException("unavailable fixture cover");
+                warmed.add(key);
+            }
+            return null;
+        });
+        Method open=method(main,"openCollection",collection),my=method(main,"openPlaylists");
+        try{
+            int epoch=(int)method(cache.getClass(),"epoch",scopeType).invoke(cache,scope);
+            require((boolean)method(cache.getClass(),"write",scopeType,int.class,List.class)
+                    .invoke(cache,scope,epoch,tracks),"pinned catalog fixture saved");
+            ui(()->{
+                setField(catalog,"pinCoverStore",fakeStore);
+                setField(catalog,"images",localImages);
+                bookmarks.add(row);open.invoke(activity,row);return null;
+            });
+            await(()->named((android.view.View)catalog,"封面哨兵 0")!=null&&attempted.size()>0,"cached list rendered while first cover is held");
+            require(ui(()->field(catalog,"coverWarmup")!=null&&field(catalog,"delayedPin")==null),
+                    "metadata timer blocked by active cover phase");
+            require(attempted.get(0).startsWith(base)&&Integer.parseInt(attempted.get(0).replace(base,"").replace(".jpg",""))<8,
+                    "real visible leading covers selected first");
+            ui(()->{my.invoke(activity);return null;});
+            require(ui(()->field(catalog,"coverWarmup")==null&&field(catalog,"delayedPin")==null),
+                    "leaving cancels warmup and timer");
+            hold.set(false);block.countDown();Thread.sleep(120);attempted.clear();
+            ui(()->{open.invoke(activity,row);return null;});
+            await(()->field(catalog,"delayedPin")!=null,"full cold sweep finishes before timer");
+            require(new HashSet<>(attempted).equals(expected)&&attempted.size()==expected.size(),
+                    "every eligible URL attempted once beyond old limit; missing, signed, duplicate skipped");
+            require(attempted.size()>16,"no legacy 16 maximum");
+            require((boolean)method(cache.getClass(),"tryRefresh",scopeType).invoke(null,scope),"fixture throttle avoids live metadata call");
+            long start=SystemClock.elapsedRealtime();
+            Thread.sleep(50000);
+            require(ui(()->field(catalog,"delayedPin")!=null&&!(boolean)field(catalog,"pinChecked")),"no early metadata refresh");
+            await(()->(boolean)field(catalog,"pinChecked"),"continuous 60 seconds from cover settlement");
+            long elapsed=SystemClock.elapsedRealtime()-start;
+            require(elapsed>=58000&&elapsed<67000,"actual delayed metadata recheck");
+            warmed.addAll(expected);attempted.clear();
+            ui(()->{my.invoke(activity);open.invoke(activity,row);return null;});
+            await(()->field(catalog,"delayedPin")!=null,"warm presentation preserves usual delayed timer");
+            require(attempted.isEmpty(),"warm cache did not launch cover fetches");
+            result.putLong("millisecondsFromColdCoverSettlement",elapsed);
+            result.putInt("eligibleCoverAttempts",expected.size());
+            result.putBoolean("firstPaintVisiblePriorityLeaveCancelWarmReuseFailedAndSignedSkipped",true);
+        }finally{
+            block.countDown();
+            ui(()->{my.invoke(activity);bookmarks.remove(row);
+                setField(catalog,"pinCoverStore",originalStore);setField(catalog,"images",realImages);return null;});
+            localImages.shutdownNow();
+            method(cache.getClass(),"remove",type,long.class).invoke(cache,owner,id);
+        }
+    }
+
+    private void searchFrame39(android.view.View root,String title,int h)throws Exception{
+        android.graphics.Bitmap crop=ui(()->{
+            android.graphics.Bitmap b=android.graphics.Bitmap.createBitmap(root.getWidth(),h,android.graphics.Bitmap.Config.ARGB_8888);
+            root.draw(new android.graphics.Canvas(b));return b;
+        });
+        try(OutputStream out=new FileOutputStream(new File(context.getExternalFilesDir("accept39"),title+".png"))){
+            require(crop.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out),"search frame crop");
+        }finally{crop.recycle();}
+    }
+    private void testSearchPath39(String label,boolean local,Bundle result)throws Exception{
+        Class<?> m=activity.getClass();
+        Object finder=field(activity,"finder");
+        android.view.View root=(android.view.View)field(activity,"root"),
+                browser=(android.view.View)field(activity,"browser"), bar=(android.view.View)field(finder,"bar");
+        android.view.View anchor=(android.view.View)field(activity,local?"searchBar":"header");
+        android.view.View icon=(android.view.View)field(finder,local?"library":"logo");
+        android.view.View original=local?null:(android.view.View)field(activity,"homePlatform");
+        Method open=method(finder.getClass(),"show",android.view.View.class,android.view.View.class,
+                boolean.class,boolean.class,String.class);
+        Method frame=method(finder.getClass(),"frame",float.class);
+        ui(()->{
+            if(local)method(m,"runSearch",String.class,boolean.class).invoke(activity,"",true);
+            else method(m,"restoreDailyHome").invoke(activity);
+            return null;
+        });
+        await(()->anchor.getWidth()>40&&anchor.isShown(),"source toolbar layout");
+        float oldAlpha=ui(anchor::getAlpha);
+        ui(()->{
+            open.invoke(finder,anchor,original,local,!local,"");
+            require(bar.getAlpha()==0f&&anchor.getAlpha()==0f,"opening begins with no solid flash");
+            require(browser.getImportantForAccessibility()==android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+                    "underlay not accessible");
+            return null;
+        });
+        await(()->(float)field(finder,"fraction")==1f&&bar.getAlpha()==1f,"settled real search frame");
+        float[][] measured=new float[7][3];
+        float[] progress={0f,.25f,.7f,1f,.7f,.25f,0f};
+        int h=Math.min(root.getHeight(),root.getPaddingTop()+Math.round(root.getResources().getDisplayMetrics().density*85));
+        for(int i=0;i<progress.length;i++){
+            int slot=i;float f=progress[i];
+            ui(()->{
+                frame.invoke(finder,f);
+                measured[slot][0]=bar.getTranslationX();measured[slot][1]=bar.getTranslationY();
+                measured[slot][2]=(int)field(finder,"pillWidth");
+                require(icon.getParent()==bar&&icon.getTranslationX()==0f&&icon.getTranslationY()==0f,
+                        "pill and icon share an identical moving coordinate system");
+                require(((android.view.View)field(finder,"card")).getBackground()==null,"no header-sized rectangle");
+                if(f==0f)require(bar.getAlpha()==0f,"no pill backing at time zero");
+                if(f==1f)require(bar.getAlpha()==1f&&measured[slot][2]==0f,"full opaque capsule at destination");
+                return null;
+            });
+            if(i==0||i==1||i==3||i==5)searchFrame39(root,label+"-f"+i,h);
+        }
+        require(measured[1][0]>measured[2][0]&&measured[2][0]>measured[3][0]&&measured[3][0]==0f,
+                "moves right to left toward endpoint");
+        require(measured[1][2]>0f&&measured[2][2]>measured[1][2]&&Arrays.equals(measured[1],measured[5])&&
+                Arrays.equals(measured[2],measured[4]),"cover grows and reverse travel is identical");
+        ui(()->{frame.invoke(finder,1f);method(finder.getClass(),"dismiss").invoke(finder);return null;});
+        await(()->!(boolean)method(finder.getClass(),"open").invoke(finder)&&anchor.getAlpha()==oldAlpha,
+                "normal animated close restored original toolbar");
+        result.putBoolean("search39-"+label,true);
+    }
+    private void search39(Bundle result)throws Exception{
+        bindAndLaunch();
+        SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        Map<String,?> saved=prefs.getAll();
+        Class<?> mode=loader.loadClass(context.getPackageName()+".AppearanceMode");
+        Object old=field(activity,"appearance");
+        Method set=method(activity.getClass(),"appearance",mode);
+        try{
+            boolean initial=activity.getResources().getConfiguration().orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+            if(initial)turn38(false);
+            ui(()->{prefs.edit().putInt("animationMode",0).putBoolean("flowingHeader",false).commit();
+                set.invoke(activity,mode.getEnumConstants()[1]);method(activity.getClass(),"refreshAmbientLight").invoke(activity);return null;});
+            Thread.sleep(520);
+            testSearchPath39("portrait-light-home",false,result);
+            ui(()->{set.invoke(activity,mode.getEnumConstants()[2]);return null;});
+            Thread.sleep(520);
+            testSearchPath39("portrait-dark-results",true,result);
+            turn38(true);
+            testSearchPath39("landscape-dark-home",false,result);
+            ui(()->{set.invoke(activity,mode.getEnumConstants()[1]);return null;});
+            Thread.sleep(520);
+            testSearchPath39("landscape-light-results",true,result);
+            Object finder=field(activity,"finder");
+            android.view.View origin=(android.view.View)field(activity,"header"),
+                bar=(android.view.View)field(finder,"bar");
+            ui(()->{prefs.edit().putInt("animationMode",2).commit();method(activity.getClass(),"restoreDailyHome").invoke(activity);
+                method(finder.getClass(),"show",android.view.View.class,android.view.View.class,boolean.class,boolean.class,String.class)
+                  .invoke(finder,origin,field(activity,"homePlatform"),false,true,"");return null;});
+            await(()->bar.getAlpha()==1f&&bar.getTranslationX()==0f&&(field(finder,"motion")==null||!((android.animation.ValueAnimator)field(finder,"motion")).isRunning()),
+                    "reduced motion displays final pill without a slide");
+            ui(()->{method(finder.getClass(),"dismiss").invoke(finder);return null;});
+            result.putBoolean("reducedMotionFinalFrame",true);
+        }finally{
+            ui(()->{
+                set.invoke(activity,old);
+                SharedPreferences.Editor edit=prefs.edit();
+                for(String key:new String[]{"appearance","flowingHeader","animationMode"}){
+                    Object val=saved.get(key);
+                    if(val instanceof String)edit.putString(key,(String)val);
+                    else if(val instanceof Boolean)edit.putBoolean(key,(Boolean)val);
+                    else if(val instanceof Integer)edit.putInt(key,(Integer)val);
+                    else edit.remove(key);
+                }
+                edit.commit();method(activity.getClass(),"refreshAmbientLight").invoke(activity);return null;
+            });
+        }
+    }
+
+    private static Object enumValue(Class<?> type,String name){
+        return Arrays.stream(type.getEnumConstants()).filter(v->v.toString().equals(name)).findFirst().get();
+    }
+    private int morphPixels39(android.graphics.drawable.Drawable glyph,String capture)throws Exception{
+        android.graphics.Bitmap tile=ui(()->{
+            android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(128,128,android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Rect prior=new android.graphics.Rect(glyph.getBounds());
+            glyph.setBounds(8,8,120,120);
+            glyph.draw(new android.graphics.Canvas(image));glyph.setBounds(prior);return image;
+        });
+        int ink=0;
+        for(int y=0;y<128;y++)for(int x=0;x<128;x++)if(android.graphics.Color.alpha(tile.getPixel(x,y))>24)ink++;
+        if(capture!=null)try(OutputStream out=new FileOutputStream(new File(context.getExternalFilesDir("accept39"),"download-"+capture+".png"))){
+            require(tile.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out),"morph frame written");
+        }
+        tile.recycle();return ink;
+    }
+    private void morph39(Bundle result)throws Exception{
+        bindAndLaunch();
+        String pkg=context.getPackageName();
+        Class<?> glyphType=loader.loadClass(pkg+".DownloadGlyph"), entryType=loader.loadClass(pkg+".DownloadLedger$Entry"),
+                 progressType=loader.loadClass(pkg+".DownloadLedger$Entry$Progress"),
+                 stateType=loader.loadClass(pkg+".DownloadLedger$State"), platformType=loader.loadClass(pkg+".MusicPlatform"),
+                 trackType=loader.loadClass(pkg+".Track");
+        Constructor<?> glyphCtor=glyphType.getDeclaredConstructor(activity.getClass());glyphCtor.setAccessible(true);
+        Constructor<?> entryCtor=entryType.getDeclaredConstructor(trackType,stateType,String.class,Uri.class);entryCtor.setAccessible(true);
+        Constructor<?> progress=progressType.getDeclaredConstructor(long.class,long.class,boolean.class);progress.setAccessible(true);
+        Constructor<?> track=trackType.getDeclaredConstructor(platformType,long.class,String.class,String.class,String.class,long.class,
+                String.class,String.class,String.class,int.class);track.setAccessible(true);
+        Object item=track.newInstance(platformType.getEnumConstants()[0],11992301L,"下载动画夹具","离线","",1200L,"","","",0);
+        long id=(long)field(item,"id");
+        Object e=entryCtor.newInstance(item,enumValue(stateType,"QUEUED"),"",null);
+        android.graphics.drawable.Drawable glyph=(android.graphics.drawable.Drawable)glyphCtor.newInstance(activity);
+        Method bind=method(glyphType,"entry",long.class,entryType),sample=method(glyphType,"sample",long.class,boolean.class);
+        android.widget.FrameLayout root=(android.widget.FrameLayout)field(activity,"root");
+        android.widget.ImageView view=new android.widget.ImageView(activity);
+        int oldMotion=context.getSharedPreferences("sound",0).getInt("animationMode",-1),minInk=Integer.MAX_VALUE;
+        try{
+            ui(()->{
+                context.getSharedPreferences("sound",0).edit().putInt("animationMode",0).commit();
+                root.addView(view,new android.widget.FrameLayout.LayoutParams(96,96,android.view.Gravity.CENTER));
+                view.setImageDrawable(glyph);bind.invoke(glyph,id,null);return null;
+            });
+            await(()->view.isShown()&&activity.hasWindowFocus(),"visible drawable callback");
+            minInk=Math.min(minInk,morphPixels39(glyph,"idle"));
+            android.animation.ValueAnimator animator=android.animation.ValueAnimator.ofFloat(0,1);
+            ui(()->{
+                bind.invoke(glyph,id,e);
+                float[] from=(float[])field(glyph,"from"),goal=(float[])field(glyph,"target");
+                require(from[2]>.95f&&goal[2]==0f&&goal[1]<100f,"idle arrow contracts from current rendered pose");
+                return null;
+            });
+            minInk=Math.min(minInk,morphPixels39(glyph,"tap"));
+            Thread.sleep(48);minInk=Math.min(minInk,morphPixels39(glyph,"spinner-mid"));
+            ui(()->{
+                setField(e,"state",enumValue(stateType,"RUNNING"));
+                setField(e,"progress",progress.newInstance(42L,100L,false));
+                bind.invoke(glyph,id,e);
+                float[] target=(float[])field(glyph,"target");
+                require(Math.abs(target[6]-.42f)<.001f&&target[7]==-90f,"measured progress from bytes, clockwise top anchor");
+                return null;
+            });
+            minInk=Math.min(minInk,morphPixels39(glyph,"meter-start"));
+            Thread.sleep(100);minInk=Math.min(minInk,morphPixels39(glyph,"meter-mid"));
+            ui(()->{
+                setField(e,"progress",progress.newInstance(0L,-1L,true));
+                bind.invoke(glyph,id,e);
+                require(((float[])field(glyph,"target"))[3]==0f&&((float[])field(glyph,"target"))[6]==0f,
+                        "validation is neutral without completed check or fake percent");
+                return null;
+            });
+            minInk=Math.min(minInk,morphPixels39(glyph,"validation"));
+            Thread.sleep(50);
+            ui(()->{
+                setField(e,"state",enumValue(stateType,"COMPLETE"));
+                bind.invoke(glyph,id,e);
+                require(((float[])field(glyph,"from"))[3]==0f&&((float[])field(glyph,"target"))[3]==1f,
+                        "completed draws forward from current verified phase");
+                return null;
+            });
+            minInk=Math.min(minInk,morphPixels39(glyph,"commit-start"));
+            Thread.sleep(235);minInk=Math.min(minInk,morphPixels39(glyph,"commit-finish"));
+            ui(()->{
+                sample.invoke(glyph,SystemClock.uptimeMillis(),true);
+                require(((float[])field(glyph,"visible"))[3]>=.99f,"full check after complete");
+                setField(e,"state",enumValue(stateType,"FAILED"));bind.invoke(glyph,id,e);
+                require(((float[])field(glyph,"target"))[4]==1f,"failure cross");
+                return null;
+            });
+            minInk=Math.min(minInk,morphPixels39(glyph,"failure"));
+            Thread.sleep(25);
+            ui(()->{
+                setField(e,"state",enumValue(stateType,"CANCELED"));bind.invoke(glyph,id,e);
+                require(((float[])field(glyph,"target"))[5]==1f,"canceled dash");
+                return null;
+            });
+            minInk=Math.min(minInk,morphPixels39(glyph,"cancel"));
+            ui(()->{
+                setField(e,"state",enumValue(stateType,"COMPLETE"));bind.invoke(glyph,id+1,e);
+                require((long)field(glyph,"started")<=SystemClock.uptimeMillis()-220,"recycled row displays known result immediately");
+                context.getSharedPreferences("sound",0).edit().putInt("animationMode",2).commit();
+                setField(e,"state",enumValue(stateType,"QUEUED"));bind.invoke(glyph,id+1,e);
+                require((long)field(glyph,"started")<=SystemClock.uptimeMillis()-220,"reduced motion immediately settles");
+                return null;
+            });
+            require(minInk>160,"no sampled stage cleared the downloadable glyph");
+            result.putInt("minimumNonTransparentPixels",minInk);
+            result.putBoolean("downloadVisualTransitionsMeasuredVerifiedAndStableOnRecycle",true);
+        }finally{
+            ui(()->{
+                root.removeView(view);SharedPreferences.Editor restore=context.getSharedPreferences("sound",0).edit();
+                if(oldMotion<0)restore.remove("animationMode");else restore.putInt("animationMode",oldMotion);
+                restore.commit();return null;
+            });
+        }
     }
 
     private void checkLaunch(int tab,Bundle result)throws Exception{
@@ -599,6 +1568,69 @@ public final class PlaybackProbe extends Instrumentation {
         result.putInt("relativePositionMs",relative);
         require(Math.abs(relative+81408-stored)<1300 && (Boolean)field(service,"preview"),"relative playhead after restart");
         ui(()->{method(service.getClass(),"stopPlayback").invoke(service);return null;});
+    }
+    private void qishuiCatalog(Bundle report)throws Exception{
+        bindAndLaunch();
+        String pkg=context.getPackageName();
+        Class<?> qs=loader.loadClass(pkg+".Qishui"),ci=loader.loadClass(pkg+".CatalogItem");
+        Method search=method(qs,"search",int.class,String.class);
+        Method songs=method(qs,"songs",int.class,long.class,String.class);
+        Method detail=method(qs,"detail",ci);
+        List<?> tracks=(List<?>)songs.invoke(null,0,0L,"周杰伦");
+        require(!tracks.isEmpty(),"no public tracks");
+        report.putInt("songs",tracks.size());
+        for(int type=1;type<=3;type++){
+            List<?> hits=(List<?>)search.invoke(null,type,"周杰伦");
+            require(!hits.isEmpty(),"no results: "+type);
+            Object first=hits.get(0);
+            List<?> rows=type==1?(List<?>)songs.invoke(null,0,(Long)field(first,"id"),""):
+                    (List<?>)field(detail.invoke(null,first),"songs");
+            require(!rows.isEmpty(),"no detail: "+type);
+            report.putInt("results"+type,hits.size());report.putInt("detail"+type,rows.size());
+        }
+    }
+    @SuppressWarnings("unchecked")
+    private void entryRows(Bundle report)throws Exception{
+        bindAndLaunch();
+        Class<?> cls=activity.getClass(),track=loader.loadClass(context.getPackageName()+".Track");
+        Constructor<?> create=track.getDeclaredConstructor(long.class,Uri.class,String.class,String.class,
+                String.class,long.class,boolean.class,long.class,boolean.class);
+        create.setAccessible(true);
+        long id=8999900999L;
+        Object entry=create.newInstance(id,Uri.EMPTY,"QA entry","QA","QA",180000L,true,1234L,false);
+        Map<Long,Object> library=(Map<Long,Object>)field(service,"tracks");
+        ui(()->{
+            require(!library.containsKey(id),"fixture collision");
+            require((Boolean)method(cls,"fullMotion").invoke(activity),"test device requires full animation");
+            library.put(id,entry);
+            method(cls,"openPlaylists").invoke(activity);return null;
+        });
+        try{
+            Thread.sleep(450);
+            for(String page:new String[]{"openLibrary","showHistory","openList"}){
+                String[] rows=page.equals("openLibrary")?new String[]{"categories","resultsHeader"}:new String[]{"resultsHeader"};
+                ui(()->{
+                    if(page.equals("openList"))method(cls,page,long.class,boolean.class).invoke(activity,0L,false);
+                    else method(cls,page).invoke(activity);
+                    for(String name:rows){
+                        android.view.View row=(android.view.View)field(activity,name);
+                        require(row.getVisibility()==0 && row.getAlpha()<.5f && Math.abs(row.getTranslationX())>1,
+                                page+" "+name+" missing animation");
+                    }
+                    return null;
+                });
+                Thread.sleep(480);
+                ui(()->{
+                    for(String name:rows){
+                        android.view.View row=(android.view.View)field(activity,name);
+                        require(row.isShown() && row.getAlpha()>.99f && Math.abs(row.getTranslationX())<1,
+                                page+" "+name+" did not settle");
+                    }
+                    return null;
+                });
+                report.putBoolean(page,true);
+            }
+        }finally{ui(()->{library.remove(id);return null;});}
     }
     private void publicTrack(String phase,Bundle report)throws Exception{
         bindAndLaunch();

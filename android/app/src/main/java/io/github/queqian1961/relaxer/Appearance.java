@@ -25,6 +25,8 @@ final class Appearance {
         change(mode,config,platform,false);
     }
     int color(Tone tone){return colors[tone.ordinal()];}
+    boolean wovenHeader(){return source!=MusicPlatform.QISHUI;}
+    boolean dark(){return night;}
     void change(AppearanceMode mode,Configuration config,MusicPlatform platform,boolean animate){
         systemNight=(config.uiMode & Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
         boolean dark=mode.night(systemNight);

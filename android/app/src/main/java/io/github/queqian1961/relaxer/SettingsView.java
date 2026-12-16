@@ -301,6 +301,7 @@ final class SettingsView extends LinearLayout {
                 prefs.edit().putInt(key,next).apply();
                 for(int n=0;n<row.getChildCount();n++)selected((TextView)row.getChildAt(n),multi?(next&(1<<n))!=0:next==n);
                 if(page==CLOUD)a.refreshMarks();
+                if(key.equals("animationMode"))a.refreshAmbientLight();
             });
             a.add(row,button,0,43,1);
             if(i>0)a.margin(button,6,0,0,0);
@@ -314,6 +315,8 @@ final class SettingsView extends LinearLayout {
         toggle(visual,R.drawable.note,ACCENT,"展开背景使用歌曲封面","coverBackground",true,a::refreshBlur);
         toggle(visual,R.drawable.playlists,ACCENT,"歌单顶部使用封面","playlistBackground",true,a::refreshPlaylistBackdrop);
         toggle(visual,R.drawable.home,ACCENT,"Dock栏标识","dockLabels",true,a::updateDock);
+        toggle(visual,R.drawable.heart,ACCENT,"在「我的歌单」显示我喜欢","likedInLists",false,a::refreshPlaylistEntries);
+        toggle(visual,R.drawable.info,ACCENT,"横屏显示系统状态栏","landscapeStatusBar",true,a::refreshStatusBar);
         toggle(visual,R.drawable.lyrics,ACCENT,"歌词常亮","awake",false,a::keepLyricsAwake);
         item(visual,R.drawable.edit,ACCENT,"界面字体",prefs.getString("fontName","系统默认"),()->{
             LinearLayout panel=a.sheetContent("界面字体");
@@ -322,8 +325,14 @@ final class SettingsView extends LinearLayout {
             a.presentSheet();
         });
         heading("动画效果");
-        choices(panel(),"animationMode",a.animations(),false,"全量动画","少量动画","关闭动画");
-        note(content,"少量动画保留短暂渐变和歌词跟随，减少滑移与缩放。");
+        LinearLayout animation=panel();
+        choices(animation,"animationMode",a.animations(),false,"全量动画","少量动画","关闭动画");
+        View divider=new View(a);
+        a.palette.bind(divider,v->v.setBackgroundColor(a.palette.color(LINE)));
+        animation.addView(divider,new LinearLayout.LayoutParams(FILL,1));
+        a.margin(divider,14,2,14,2);
+        toggle(animation,R.drawable.sun,ACCENT,"背景流光","flowingHeader",false,a::refreshAmbientLight);
+        note(content,"光影覆盖顶部约五分之一。关闭时保留静态配色；开启且使用全量动画时才流动。汽水音乐保持原样。");
     }
     private void platformRows(LinearLayout box){
         box.removeAllViews();
@@ -384,11 +393,11 @@ final class SettingsView extends LinearLayout {
         resourceOptions("song",2);
         heading("云端歌单标记");
         resourceOptions("playlist",1);
-        note(content,"个人指平台个人主页，固定与自建指「我的」里的两类歌单。混合来源的歌单使用云朵。");
+        note(content,"个人指平台个人主页，固定与自建指「我的」里的两类歌单。混合来源的歌单只在「云朵」模式显示云朵。");
     }
     private void resourceOptions(String key,int defaultMark){
         LinearLayout box=panel();
-        choices(box,key+"Mark",defaultMark,false,"无","云朵","平台标志");
+        choices(box,key+"Mark",defaultMark,false,"无","云朵","平台标志","平台名");
         note(box,"显示区域 · 可多选");
         choices(box,key+"Areas",31,true,"首页","发现","个人","固定","自建");
     }

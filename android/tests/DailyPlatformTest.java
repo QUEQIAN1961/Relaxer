@@ -40,6 +40,9 @@ public final class DailyPlatformTest {
         check(kg.provider==KUGOU && kg.playlist && kg.key.equals("3tdppbc") && !kg.link.contains("?"));
         check(MusicShare.parse("https://www.kugou.com/yy/special/single/collection_3_2132029040_287_0.html").playlist);
         check(MusicShare.parse("https://m.kugou.com/mixsong/j75pvef.html?share=1").key.equals("j75pvef"));
+        MusicShare official=MusicShare.parse("https://www.qishui.com/share/track?track_id=7714189045069498420&from=app");
+        check(official.provider==QISHUI && !official.playlist && official.key.equals("7714189045069498420") && !official.link.contains("?"));
+        check(MusicShare.parse("https://www.qishui.com.example.org/share/track?track_id=7714189045069498420")==null);
         MusicShare qs=MusicShare.parse("https://music.douyin.com/qishui/share/playlist?from=app&playlist_id=7031084035897870344&x=abc");
         check(qs.provider==QISHUI && qs.playlist && qs.key.equals("7031084035897870344") && !qs.link.contains("?"));
         check(MusicShare.parse("https://qishui.douyin.com/s/iQrXfpep/").shortLink);

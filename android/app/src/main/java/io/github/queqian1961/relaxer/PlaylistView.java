@@ -20,11 +20,15 @@ final class PlaylistView extends ListView {
     private static final int FILL=-1, WRAP=-2;
     private final MainActivity a;
     final ProfileCard profileEntry;
-    private final TextView likedCount,heading,libraryCount,recent;
+    private final TextView heading;
+    private final View likedShortcut;
+    private final List<Object> ordered=new ArrayList<>();
+    private final List<String> order=new ArrayList<>();
     private final List<Playlist> items=new ArrayList<>();
     private final List<CloudMusic.Playlist> bookmarks=new ArrayList<>();
     private final SharedPreferences saved;
     private final BaseAdapter adapter;
+    private final boolean grid;
     long selected=Playlist.NONE;
     boolean fromHome,fromKugou;
     Playlist current;
@@ -39,6 +43,10 @@ final class PlaylistView extends ListView {
                 if(entry.id>0 && !entry.name.isEmpty())bookmarks.add(entry);
             }
         }catch(JSONException ignored){ /* Ignore invalid cache data. */ }
+        try{
+            JSONArray data=new JSONArray(saved.getString("playlistOrder","[]"));
+            for(int i=0;i<data.length();i++)order.add(data.getString(i));
+        }catch(JSONException ignored){order.clear();}
         if(state!=null){
             selected=state.getLong("selectedPlaylist",Playlist.NONE);
             fromHome=state.getBoolean("listFromHome");fromKugou=state.getBoolean("listFromKugou");
@@ -46,67 +54,108 @@ final class PlaylistView extends ListView {
         setDivider(null);setVerticalScrollBarEnabled(false);a.listFeedback(this);
         LinearLayout top=a.column();
         profileEntry=new ProfileCard(a,false);
-        a.add(top,profileEntry,FILL,WRAP,0);a.margin(profileEntry,16,5,16,8);
+        int width=getResources().getConfiguration().screenWidthDp;
+        grid=a.landscape()&&width>=500;
+        boolean together=grid&&width>=620;
+        LinearLayout shortcutsHost=together?a.row():top;
+        if(together){a.add(top,shortcutsHost,FILL,WRAP,0);shortcutsHost.setGravity(Gravity.CENTER_VERTICAL);}
+        a.add(shortcutsHost,profileEntry,together?0:FILL,WRAP,together?1:0);
+        a.margin(profileEntry,16,5,together?0:16,8);
         LinearLayout shortcuts=a.row();
         a.pad(shortcuts,16,0);
-        libraryCount=shortcut(shortcuts,"本地",R.drawable.library,a::openLibrary);
-        recent=shortcut(shortcuts,"最近",R.drawable.history,a::showHistory);
-        likedCount=shortcut(shortcuts,"我喜欢",R.drawable.heart,()->a.openList(Playlist.FAVORITES,false));
-        a.add(top,shortcuts,FILL,WRAP,0);a.margin(shortcuts,0,5,0,8);
+        shortcut(shortcuts,"本地",R.drawable.library,a::openLibrary);
+        shortcut(shortcuts,"最近",R.drawable.history,a::showHistory);
+        likedShortcut=shortcut(shortcuts,"我喜欢",R.drawable.heart,()->a.openList(Playlist.FAVORITES,false));
+        shortcut(shortcuts,"下载记录",R.drawable.download,a::downloadHistory);
+        a.add(shortcutsHost,shortcuts,together?0:FILL,WRAP,together?1.65f:0);a.margin(shortcuts,0,5,0,8);
         LinearLayout actions=a.row();a.pad(actions,17,0);
         heading=a.label("我的歌单",18,INK,true);
         a.add(actions,heading,0,52,1);
-        TextView create=a.label("＋ 新建歌单",14,ACCENT,true);
-        a.buttonBg(create,CLEAR,18);a.pad(create,6,0);
-        create.setOnClickListener(v->name(null,null));
-        a.add(actions,create,WRAP,48,0);a.add(top,actions,FILL,56,0);
+        ImageButton more=a.icon(R.drawable.more,"我的歌单选项",v->playlistActions());
+        a.add(actions,more,46,48,0);a.add(top,actions,FILL,56,0);
         addHeaderView(top,null,false);
         adapter=new BaseAdapter(){
-            public int getCount(){return Math.max(1,items.size()+bookmarks.size());}
-            public int getItemViewType(int i){return i<items.size()?0:bookmarks.isEmpty()?2:1;}
-            public int getViewTypeCount(){return 3;}
+            public int getCount(){return Math.max(1,grid?(ordered.size()+1)/2:ordered.size());}
+            public int getItemViewType(int i){Object entry=getItem(i);return entry==null?2:grid?3:entry instanceof Playlist?0:1;}
+            public int getViewTypeCount(){return 4;}
             public Object getItem(int i){
-                if(i<items.size())return items.get(i);
-                return bookmarks.isEmpty()?null:bookmarks.get(i-items.size());
+                int index=grid?i*2:i;
+                return index>=0&&index<ordered.size()?ordered.get(index):null;
             }
             public long getItemId(int i){return i;}
             public View getView(int i,View recycled,ViewGroup parent){
+                if(grid&&getItem(i)!=null){
+                    GridRow pair=recycled instanceof GridRow?(GridRow)recycled:new GridRow();
+                    pair.bind(i*2);return pair;
+                }
                 if(getItem(i) instanceof CloudMusic.Playlist){
                     CloudRow row=recycled instanceof CloudRow?(CloudRow)recycled:new CloudRow();
                     row.bind((CloudMusic.Playlist)getItem(i));return row;
                 }
-                if(items.isEmpty()){
+                if(getItem(i)==null){
                     TextView first=a.label("新建歌单，把喜欢的歌放在一起",14,MUTED,false);
                     first.setGravity(Gravity.CENTER);a.pad(first,8,24);return first;
                 }
                 ListRow row=recycled instanceof ListRow?(ListRow)recycled:new ListRow();
-                row.bind(items.get(i));return row;
+                row.bind((Playlist)getItem(i));return row;
             }
         };
         setAdapter(adapter);
+        if(grid)setItemsCanFocus(true);
         setOnItemClickListener((p,v,i,id)->{
             int pos=i-getHeaderViewsCount();
             if(pos<0)return;
-            if(items.isEmpty() && bookmarks.isEmpty())name(null,null);
-            else if(pos>=items.size())a.openCollection(bookmarks.get(pos-items.size()));
-            else a.openList(items.get(pos).id,false);
+            Object entry=adapter.getItem(pos);
+            if(entry==null||!grid)openEntry(entry);
         });
         setOnItemLongClickListener((p,v,i,id)->{
-            if(i==0 || i>items.size())return false;
-            manage(items.get(i-1));return true;
+            if(grid)return false;
+            Object entry=adapter.getItem(i-getHeaderViewsCount());
+            if(!(entry instanceof Playlist)||((Playlist)entry).id==Playlist.FAVORITES)return false;
+            manage((Playlist)entry);return true;
         });
     }
-    private TextView shortcut(LinearLayout parent,String title,int icon,Runnable click){
+    private void openEntry(Object entry){
+        if(entry==null)name(null,null);
+        else if(entry instanceof CloudMusic.Playlist)a.openCollection((CloudMusic.Playlist)entry);
+        else a.openList(((Playlist)entry).id,false);
+    }
+    private final class GridRow extends LinearLayout{
+        GridRow(){super(a);setOrientation(HORIZONTAL);a.pad(this,8,0);}
+        void bind(int index){
+            View[] old={getChildAt(0),getChildAt(1)};
+            removeAllViews();
+            for(int slot=0;slot<2;slot++){
+                Object entry=index+slot<ordered.size()?ordered.get(index+slot):null;
+                View v;
+                if(entry instanceof CloudMusic.Playlist){
+                    CloudRow row=old[slot] instanceof CloudRow?(CloudRow)old[slot]:new CloudRow();
+                    row.bind((CloudMusic.Playlist)entry);v=row;
+                }else if(entry instanceof Playlist){
+                    ListRow row=old[slot] instanceof ListRow?(ListRow)old[slot]:new ListRow();
+                    row.bind((Playlist)entry);v=row;
+                    boolean manageable=((Playlist)entry).id!=Playlist.FAVORITES;
+                    v.setOnLongClickListener(manageable?view->{manage((Playlist)entry);return true;}:null);
+                    v.setLongClickable(manageable);
+                }else v=new View(a);
+                if(entry!=null){
+                    a.touchFeedback(v,12);
+                    v.setOnClickListener(view->openEntry(entry));v.setFocusable(true);
+                }
+                a.add(this,v,0,WRAP,1);
+            }
+        }
+    }
+    private View shortcut(LinearLayout parent,String title,int icon,Runnable click){
         LinearLayout card=a.column();card.setGravity(Gravity.CENTER);
         a.buttonBg(card,SOFT,18);
         ImageView glyph=new ImageView(a);glyph.setImageResource(icon);a.palette.icon(glyph,ACCENT);
         a.add(card,glyph,23,23,0);
         TextView label=a.label(title,14,INK,true);label.setGravity(Gravity.CENTER);
         a.add(card,label,FILL,24,0);a.margin(label,0,5,0,0);
-        TextView count=a.label("",12,MUTED,false);count.setGravity(Gravity.CENTER);
-        a.add(card,count,FILL,18,0);a.add(parent,card,0,92,1);
+        a.add(parent,card,0,77,1);
         if(parent.getChildCount()>1)a.margin(card,9,0,0,0);
-        card.setOnClickListener(v->click.run());return count;
+        card.setOnClickListener(v->click.run());return card;
     }
     void count(MusicPlatform platform,long id,int n){
         for(CloudMusic.Playlist list:bookmarks)if(list.platform==platform && list.id==id && list.count!=n){
@@ -143,7 +192,7 @@ final class PlaylistView extends ListView {
         List<CloudMusic.Playlist> next=new ArrayList<>(bookmarks);
         if(removing)next.removeIf(item->item.platform==p.platform && item.id==p.id);else next.add(0,p);
         if(!persist(next))return;
-        bookmarks.clear();bookmarks.addAll(next);adapter.notifyDataSetChanged();
+        bookmarks.clear();bookmarks.addAll(next);rebindOrder();
         a.notice(removing?"已取消固定":"已固定到「我的」");
     }
     private boolean persist(List<CloudMusic.Playlist> next){
@@ -171,7 +220,6 @@ final class PlaylistView extends ListView {
             a.add(this,arrow,19,19,0);
         }
         void bind(CloudMusic.Playlist p){
-            if(p.count<0)a.catalog().lookupCount(p);
             name.setText(p.name);
             a.playlistCredit(provider,p,MainActivity.AREA_PIN);
             a.catalog().playlistArtwork(art,p);
@@ -184,11 +232,113 @@ final class PlaylistView extends ListView {
         current=service.playlist(selected);
         if(current==null)clearSelectionPage();
         items.clear();items.addAll(service.playlists());
-        libraryCount.setText(service.library().size()+" 首");
-        recent.setText(service.history().size()+" 首");
-        likedCount.setText(service.playlist(Playlist.FAVORITES).ids.size()+" 首");
-        heading.setText("我的歌单  ·  "+(items.size()+bookmarks.size()));
+        boolean likedInList=a.sound().getBoolean("likedInLists",false);
+        likedShortcut.setVisibility(likedInList?GONE:VISIBLE);
+        if(likedInList)items.add(0,service.playlist(Playlist.FAVORITES));
+        rebindOrder();
+    }
+    private static String identity(Object entry){
+        if(entry instanceof Playlist)return "local:"+((Playlist)entry).id;
+        CloudMusic.Playlist p=(CloudMusic.Playlist)entry;
+        return "cloud:"+p.platform.name()+":"+p.id;
+    }
+    private static String entryTitle(Object entry){
+        return entry instanceof Playlist?((Playlist)entry).name:((CloudMusic.Playlist)entry).name;
+    }
+    private void rebindOrder(){
+        LinkedHashMap<String,Object> remaining=new LinkedHashMap<>();
+        for(Playlist p:items)remaining.put(identity(p),p);
+        for(CloudMusic.Playlist p:bookmarks)remaining.put(identity(p),p);
+        ordered.clear();
+        for(String key:order){Object entry=remaining.remove(key);if(entry!=null)ordered.add(entry);}
+        ordered.addAll(remaining.values());
+        heading.setText("我的歌单  ·  "+ordered.size());
         adapter.notifyDataSetChanged();
+    }
+    private void playlistActions(){
+        LinearLayout choices=a.sheetContent("我的歌单");
+        a.option(choices,R.drawable.add,"新建歌单",()->name(null,null));
+        a.option(choices,R.drawable.menu,"调整顺序",this::reorder);
+        a.presentSheet();
+    }
+    private void reorder(){
+        if(ordered.size()<2){a.notice("至少两张歌单才能调整顺序");return;}
+        LinearLayout panel=a.sheetContent("调整歌单顺序");
+        TextView hint=a.label("拖动三线手柄，或用上移和下移按钮。点保存才会应用。",13,MUTED,false);
+        hint.setSingleLine(false);a.pad(hint,18,4);a.add(panel,hint,FILL,WRAP,0);
+        ReorderBoard board=new ReorderBoard(new ArrayList<>(ordered));
+        a.add(panel,board,FILL,Math.min(405,Math.max(100,a.availableDp()-198)),0);
+        LinearLayout actions=a.row();a.pad(actions,16,0);
+        TextView cancel=primary("取消"), save=primary("保存");
+        a.palette.text(cancel,INK);a.buttonBg(cancel,RAISED,20);
+        a.add(actions,cancel,0,46,1);a.add(actions,save,0,46,1);a.margin(save,9,0,0,0);
+        a.add(panel,actions,FILL,54,0);
+        Dialog dialog=a.presentSheet();
+        cancel.setOnClickListener(v->dialog.dismiss());
+        save.setOnClickListener(v->{
+            List<String> next=new ArrayList<>();for(Object entry:board.draft)next.add(identity(entry));
+            if(!a.sound().getBoolean("likedInLists",false)&&order.contains("local:0"))
+                next.add(Math.min(order.indexOf("local:0"),next.size()),"local:0");
+            saved.edit().putString("playlistOrder",new JSONArray(next).toString()).apply();
+            order.clear();order.addAll(next);rebindOrder();dialog.dismiss();a.notice("已保存歌单顺序");
+        });
+    }
+    private final class ReorderBoard extends ScrollView {
+        final LinearLayout body=a.column();
+        final List<Object> draft;
+        private int from=-1,to=-1;
+        ReorderBoard(List<Object> draft){
+            super(a);this.draft=draft;
+            addView(body,new ScrollView.LayoutParams(FILL,WRAP));populate();
+        }
+        void move(int start,int end){
+            if(start!=end&&start>=0&&end>=0&&end<draft.size())draft.add(end,draft.remove(start));
+            populate();
+        }
+        void populate(){
+            body.removeAllViews();
+            for(int i=0;i<draft.size();i++){
+                final int position=i;
+                String title=entryTitle(draft.get(i));
+                LinearLayout row=a.row();a.pad(row,15,0);a.add(body,row,FILL,54,0);
+                ImageButton handle=a.icon(R.drawable.menu,"拖动"+title,v->{});
+                a.add(row,handle,42,48,0);
+                a.add(row,a.label(title,14,INK,true),0,FILL,1);
+                ImageButton up=a.icon(R.drawable.down,"上移"+title,v->move(position,position-1));up.setRotation(180);
+                ImageButton down=a.icon(R.drawable.down,"下移"+title,v->move(position,position+1));
+                up.setEnabled(i>0);down.setEnabled(i<draft.size()-1);
+                a.add(row,up,41,46,0);a.add(row,down,41,46,0);
+                handle.setOnTouchListener((v,event)->{
+                    switch(event.getActionMasked()){
+                        case MotionEvent.ACTION_DOWN:
+                            requestDisallowInterceptTouchEvent(true);from=to=position;
+                            row.setElevation(a.dp(4));row.setAlpha(.8f);
+                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);return true;
+                        case MotionEvent.ACTION_MOVE:
+                            if(from!=position)return true;
+                            int[] board=new int[2];getLocationOnScreen(board);
+                            float y=event.getRawY()-board[1];
+                            if(y<a.dp(35))scrollBy(0,-a.dp(12));
+                            else if(y>getHeight()-a.dp(35))scrollBy(0,a.dp(12));
+                            int target=Math.max(0,Math.min(draft.size()-1,(int)((y+getScrollY())/a.dp(54))));
+                            if(target!=to){
+                                to=target;v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                                for(int n=0;n<body.getChildCount();n++){
+                                    int slot=n==from?to:from<to&&n>from&&n<=to?n-1:from>to&&n>=to&&n<from?n+1:n;
+                                    body.getChildAt(n).setTranslationY((slot-n)*a.dp(54));
+                                }
+                            }
+                            return true;
+                        case MotionEvent.ACTION_UP:
+                            if(from==position){v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY_RELEASE);int targetIndex=to;from=-1;move(position,targetIndex);}
+                            requestDisallowInterceptTouchEvent(false);return true;
+                        case MotionEvent.ACTION_CANCEL:
+                            from=-1;populate();requestDisallowInterceptTouchEvent(false);return true;
+                        default:return true;
+                    }
+                });
+            }
+        }
     }
     private void play(long id){
         if(a.player()==null)return;
@@ -206,6 +356,7 @@ final class PlaylistView extends ListView {
         final ImageView art=a.image(13);
         final TextView name=a.label("",16,INK,true),count=a.label("",13,MUTED,false);
         Playlist list;
+        final ImageButton more;
         ListRow(){
             super(a);setGravity(Gravity.CENTER_VERTICAL);setPadding(a.dp(17),a.dp(8),a.dp(6),a.dp(8));
             a.add(this,art,60,60,0);
@@ -213,12 +364,12 @@ final class PlaylistView extends ListView {
             a.add(words,name,FILL,26,0);a.add(words,count,FILL,22,0);
             a.add(this,words,0,WRAP,1);a.margin(words,13,0,0,0);
             ImageButton play=a.icon(R.drawable.play,"播放歌单",v->play(list.id));
-            ImageButton more=a.icon(R.drawable.more,"管理歌单",v->manage(list));
+            more=a.icon(R.drawable.more,"管理歌单",v->manage(list));
             a.palette.icon(more,MUTED);play.setFocusable(false);more.setFocusable(false);
             a.add(this,play,46,48,0);a.add(this,more,46,48,0);
         }
         void bind(Playlist p){
-            list=p;name.setText(p.name);a.playlistMark(count,p,MainActivity.AREA_CREATED);count.setText(p.ids.size()+" 首歌曲");
+            list=p;more.setVisibility(p.id==Playlist.FAVORITES?GONE:VISIBLE);name.setText(p.name);a.localPlaylistCredit(count,p,MainActivity.AREA_CREATED,p.ids.size()+" 首歌曲");
             Track t=p.ids.isEmpty() || a.player()==null?null:a.player().local(p.ids.get(0));
             if(t!=null)a.thumbnail(art,t);
             else{art.setTag(null);art.setImageDrawable(new MusicArtwork(MusicArtwork.COVER,p.name.hashCode()));}
@@ -345,8 +496,8 @@ final class PlaylistView extends ListView {
                 a.sizeThumbnail((ImageView)row.getChildAt(0),track,42);
                 a.thumbnail((ImageView)row.getChildAt(0),track);
                 LinearLayout words=(LinearLayout)row.getChildAt(1);
-                ((TextView)words.getChildAt(0)).setText(track.title);
-                a.songCredit((TextView)words.getChildAt(1),track,track.artist);
+                a.landscapeSongTitle((TextView)words.getChildAt(0),track);
+                a.songCredit((TextView)words.getChildAt(1),track,a.landscape()?"":track.artist,MainActivity.AREA_CREATED);
                 TextView mark=(TextView)row.getChildAt(2);
                 Runnable check=()->{
                     boolean on=chosen.contains(track.id);

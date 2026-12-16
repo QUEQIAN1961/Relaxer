@@ -206,6 +206,13 @@ Item {
         RoundMenuItem {objectName:"playlistEqualizerEntry";text:"歌单均衡器…";onTriggered:equalizerBridge.requestPlaylist(libraryBridge.playlistId)}
         RoundMenuItem {objectName:"playlistEditEntry";text:page.isCloud?"编辑备注/标记…":"编辑名称/图标/封面…";onTriggered:page.editRequested(libraryBridge.playlistId,libraryBridge.playlistName)}
         RoundMenuItem {objectName:"playlistMetadataEntry";text:"编辑标签/简介…";onTriggered:page.editMetadata()}
+        RoundMenuItem {
+            objectName:"qishuiPinnedExportPlaylist";text:"导出到安卓…"
+            visible:page.isCloud&&page.details.provider==="qishui"
+            enabled:!sodaMusic.catalogLoading&&sodaMusic.songs.length>0&&
+                    String(page.details.remoteId||"")===String(sodaMusic.currentPlaylist.id||"")
+            onTriggered:{qishuiPinnedTransfer.playlistId=String(page.details.remoteId);qishuiPinnedTransfer.open()}
+        }
         RoundMenuItem {objectName:"playlistFilterEntry";text:"歌手/专辑查找";onTriggered:page.optionsExpanded=true}
         MenuSeparator{visible:playlistHeader.compactLayout}
         RoundMenuItem {objectName:"playlistMoveUp";visible:playlistHeader.compactLayout;text:"上移";enabled:playlistHeader.reorderEnabled;onTriggered:libraryBridge.moveTracksInPlaylist(trackList.selectedKeys(),-1)}
@@ -222,6 +229,23 @@ Item {
         function review(){targetId=libraryBridge.playlistId;targetName=libraryBridge.playlistName;open()}
         contentItem:UiText {text:"确认删除“"+playlistDeletion.targetName+"”？\n"+(page.isCloud?"仅移出左侧列表，平台中的歌单和歌曲保留。":"只删除歌单及关联，音乐仍保留在曲库。");textFormat:Text.PlainText;wrapMode:Text.Wrap;color:Theme.text}
         onAccepted:libraryBridge.deletePlaylist(targetId)
+    }
+    FileDialog {
+        id:qishuiPinnedTransfer;objectName:"qishuiPinnedExportDialog";title:"导出汽水歌单曲目（不含账户和音频）"
+        property string playlistId:""
+        fileMode:FileDialog.SaveFile;defaultSuffix:"json";nameFilters:["Relaxer 歌单 (*.json)"]
+        onAccepted:{
+            const error=sodaMusic.exportPlaylistTransfer(playlistId,selectedFile)
+            qishuiExportStatus.message=error||"歌单文件已保存，可在安卓 Relaxer 导入"
+            qishuiExportStatus.open()
+        }
+    }
+    ConfirmDialog {
+        id:qishuiExportStatus
+        parent:page.Overlay.overlay;anchors.centerIn:parent;width:Math.min(460,parent.width-32)
+        modal:true;title:"导出到安卓";standardButtons:Dialog.Ok
+        property string message:""
+        contentItem:UiText {text:qishuiExportStatus.message;wrapMode:Text.Wrap;textFormat:Text.PlainText}
     }
     ConfirmDialog {
         id:metadata;objectName:"playlistMetadataDialog";parent:page.Overlay.overlay;anchors.centerIn:parent;width:Math.min(460,parent.width-32);modal:true;title:"编辑标签/简介";standardButtons:Dialog.Ok|Dialog.Cancel

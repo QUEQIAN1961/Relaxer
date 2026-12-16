@@ -49,6 +49,8 @@ public:
     Q_INVOKABLE void showPage(const QString &kind,const QString &argument,bool refresh=false);
     Q_INVOKABLE void search(const QString &query,int category=0);
     Q_INVOKABLE void openPlaylist(const QString &id);
+    Q_INVOKABLE QString exportPlaylistTransfer(const QString &expectedId,const QUrl &file) const;
+    static QByteArray playlistTransfer(const QString &name,const QVariantList &rows);
     Q_INVOKABLE void playSong(const QString &id,bool keepPlaying=false);
     Q_INVOKABLE void cancelRecommendation();
     void playSongs(const QStringList &ids,const QString &start,bool keepPlaying=false);

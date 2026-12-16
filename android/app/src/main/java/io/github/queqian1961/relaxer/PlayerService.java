@@ -96,6 +96,12 @@ public final class PlayerService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        downloads=new DownloadLedger(this);
+        transfers.execute(()->{
+            for(DownloadLedger.Entry e:downloads.all())
+                if(e.state==DownloadLedger.State.COMPLETE&&!DownloadLedger.exists(this,e.uri))downloads.missing(e);
+            main.post(this::downloadChanged);
+        });
         MusicAccount.init(this);
         PlaybackCache.trim(this);
         db = new MusicLibrary(this);
@@ -229,7 +235,70 @@ public final class PlayerService extends Service {
     }
     private final Set<Long> saving=new HashSet<>();
     private final ExecutorService transfers=Executors.newSingleThreadExecutor();
-    void download(Track track){saveMusic(track,false);}
+    private DownloadLedger downloads;
+    private int downloadVersion;
+    private void downloadChanged(){if(!destroyed){downloadVersion++;changed();}}
+    int downloadVersion(){return downloadVersion;}
+    DownloadLedger.Entry downloadEntry(Track track){return track==null?null:downloads.find(track.id);}
+    List<DownloadLedger.Entry> downloads(){return downloads.all();}
+    DownloadLedger.State downloadState(Track track){
+        DownloadLedger.Entry e=downloads.find(track.id);
+        return e==null?null:e.state;
+    }
+    void cancelDownload(DownloadLedger.Entry e){
+        if(downloads.cancel(e))downloadChanged();
+        else message("文件正在保存或任务已结束");
+    }
+    void download(Track track){
+        if(track==null||track.cloudId<=0||track.platform==MusicPlatform.QISHUI)return;
+        DownloadLedger.Entry e=downloads.queue(track);
+        if(e==null){
+            DownloadLedger.Entry prior=downloads.find(track.id);
+            if(prior!=null&&prior.state==DownloadLedger.State.COMPLETE){
+                transfers.execute(()->{
+                    boolean exists=DownloadLedger.exists(this,prior.uri);
+                    main.post(()->{
+                        if(destroyed)return;
+                        if(exists)message("已下载，可在下载记录查看");
+                        else{downloads.missing(prior);download(track);}
+                    });
+                });
+            }else message("已在下载队列中");
+            return;
+        }
+        downloadChanged();
+        transfers.execute(()->{
+            if(!downloads.start(e))return;
+            main.post(this::downloadChanged);
+            MusicFiles.Published file=null;
+            String failure=null;
+            try(MusicLibrary writer=new MusicLibrary(this)){
+                final long[] lastUi={-1000};
+                file=MusicFiles.publish(this,track,false,writer,()->{
+                    downloads.commit(e);
+                    main.post(this::downloadChanged);
+                },(received,total,verifying)->{
+                    if(e.state!=DownloadLedger.State.RUNNING)return;
+                    DownloadLedger.Entry.Progress old=e.progress;
+                    e.progress=new DownloadLedger.Entry.Progress(received,total,verifying);
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    if(old.verifying!=verifying||old.total!=total||now-lastUi[0]>=100){
+                        lastUi[0]=now;main.post(this::downloadChanged);
+                    }
+                });
+            }catch(CloudMusic.StreamError refused){failure=refused.getMessage();}
+            catch(Exception error){failure="未完成，请检查歌曲权限、网络和存储空间";}
+            downloads.finish(e,file==null?null:file.uri,failure);
+            MusicFiles.Published result=file;
+            main.post(()->{
+                downloadChanged();
+                if(destroyed||e.state==DownloadLedger.State.CANCELED)return;
+                if(result==null)message(e.detail);
+                else if(result.imported)refresh(()->message("下载完成，已加入本地音乐"));
+                else message("下载完成，未自动导入");
+            });
+        });
+    }
     void convert(Track track,boolean wav){saveMusic(track,wav);}
     private void saveMusic(Track track,boolean wav){
         if(!saving.add(track.id)){message("该歌曲已在处理中");return;}
@@ -391,6 +460,21 @@ public final class PlayerService extends Service {
     boolean liked(Track t){Track item=local(t.id);return item!=null && item.favorite;}
     private Map<Long,Track> savedCloud=Collections.emptyMap();
     Track local(long id){return tracks.containsKey(id)?tracks.get(id):savedCloud.get(id);}
+    void importPlaylistTransfer(PlaylistTransfer list){
+        background(()->{
+            try{
+                String title=db.importPlaylistTransfer(list);
+                List<Playlist> result=db.playlists();
+                Map<Long,Track> cloud=db.savedCloud();
+                main.post(()->{
+                    if(destroyed)return;
+                    lists=result;savedCloud=cloud;libraryVersion++;
+                    changed();message("已导入《"+title+"》 · "+list.tracks.size()+" 首");
+                });
+            }catch(IllegalArgumentException invalid){main.post(()->message(invalid.getMessage()));}
+            catch(android.database.sqlite.SQLiteException invalid){main.post(()->message("无法保存歌单，未完成导入"));}
+        });
+    }
     void appendSongs(long playlist,String name,List<Track> additions){
         List<Track> snapshot=new ArrayList<>(additions);
         updateLists(()->db.appendSongs(playlist,name,snapshot),playlist==Playlist.NONE?"已创建歌单":"已添加到歌单，重复歌曲会跳过");
@@ -458,12 +542,19 @@ public final class PlayerService extends Service {
             catch (RuntimeException ex) { main.post(() -> message("读写失败，请检查文件授权或存储空间")); }
         });
     }
+    private boolean checkedPastDownloads;
     private void refresh(Runnable callback) {
         background(() -> {
             CoverStore.trim(this);
             List<Track> snapshot = db.all();
             List<Playlist> savedLists=db.playlists();
             Map<Long,Track> cloud=db.savedCloud();
+            if(!checkedPastDownloads){
+                checkedPastDownloads=true;
+                boolean restored=false;
+                for(Track local:snapshot)if(local.sourceId>0)restored|=downloads.restoreExisting(this,cloud.get(local.sourceId),local);
+                if(restored)main.post(this::downloadChanged);
+            }
             main.post(() -> {
                 if (destroyed) return;
                 savedCloud=cloud;

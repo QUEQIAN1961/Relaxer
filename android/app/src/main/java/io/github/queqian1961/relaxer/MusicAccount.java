@@ -42,8 +42,13 @@ final class MusicAccount {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
         return maker.generateKey();
     }
-    static synchronized boolean saved(MusicPlatform p){return (p!=MusicPlatform.KUGOU || KugouApi.enabled()) && vault.contains(p.name());}
+    static synchronized boolean saved(MusicPlatform p){
+        return (p!=MusicPlatform.QISHUI || QishuiTransport.accountEnabled())
+                && (p!=MusicPlatform.KUGOU || KugouApi.enabled()) && vault.contains(p.name());
+    }
     static synchronized MusicAccount current(MusicPlatform p){
+        // An older desktop QR session is not a mobile-app grant. Leave the vault intact.
+        if(p==MusicPlatform.QISHUI && !QishuiTransport.accountEnabled())return null;
         if(p==MusicPlatform.KUGOU && !KugouApi.enabled())return null;
         if(accounts.containsKey(p))return accounts.get(p);
         String sealed=vault.getString(p.name(),null);
@@ -87,6 +92,7 @@ final class MusicAccount {
         }
     }
     static synchronized void accept(MusicAccount account,String sealed){
+        if(account.platform==MusicPlatform.QISHUI && !QishuiTransport.accountEnabled())return;
         accounts.put(account.platform,account);
         vault.edit().putString(account.platform.name(),sealed).apply();
     }
@@ -106,7 +112,7 @@ final class MusicAccount {
                 return new MusicAccount(platform,token,uid,profile.title,type);
             }catch(KugouApi.Expired expired){return null;}
         }
-        if(platform.additional())return null;
+        if(platform==MusicPlatform.QISHUI)return QishuiClient.profile(this);
         if(platform==MusicPlatform.BILIBILI){
             JSONObject data=Bilibili.nav(this);
             String id=data.optString("mid");
