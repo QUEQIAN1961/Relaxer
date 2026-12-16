@@ -99,17 +99,27 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         db.execSQL("DELETE FROM cloud_tracks WHERE last_played=0 AND favorite=0 AND local_id IS NULL AND queued=0 AND NOT EXISTS (SELECT 1 FROM members WHERE cloud=cloud_tracks.id)");
         try(Cursor c=db.rawQuery("SELECT platform,song,title,artist,album,duration,art,mid,media,kind,favorite,last_played,plays,local_id,vip,preview_start FROM cloud_tracks",null)){
             while(c.moveToNext()){
+                String art=c.getString(6);
+                boolean cached=art!=null&&art.startsWith("thumb:");
                 Track t=new Track(MusicPlatform.read(c.getString(0)),c.getLong(1),c.getString(2),c.getString(3),
-                        c.getString(4),c.getLong(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getInt(10)!=0,c.getLong(11));
+                        c.getString(4),c.getLong(5),cached?"":art,c.getString(7),c.getString(8),c.getInt(9),c.getInt(10)!=0,c.getLong(11));
+                if(cached)t.cachedThumbnail=art.substring(6);
                 t.playCount=c.getInt(12);t.sourceId=c.getLong(13);t.vip=c.getInt(14)!=0;t.previewStartMs=c.getLong(15);
                 result.put(t.id,t);
             }
         }
         return result;
     }
+    void repairArtwork(Track t,String url){
+        if(t.platform.media(url,false).isEmpty())return;
+        getWritableDatabase().execSQL("UPDATE cloud_tracks SET art=? WHERE id=? AND (art IS NULL OR art='' OR art=? OR art LIKE 'thumb:%')",
+                new Object[]{url,t.id,t.artworkUrl});
+    }
     private static void remember(SQLiteDatabase db,Track t){
+        // A restored pin can have a disk-only thumbnail and no reusable URL.
+        String art=t.artworkUrl.isEmpty()&&!t.cachedThumbnail.isEmpty()?"thumb:"+t.cachedThumbnail:t.artworkUrl;
         db.execSQL("INSERT OR IGNORE INTO cloud_tracks(id,platform,song,title,artist,album,duration,art,mid,media,kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                new Object[]{t.id,t.platform.name(),t.cloudId,t.title,t.artist,t.album,t.duration,t.artworkUrl,t.mid,t.mediaMid,t.songType});
+                new Object[]{t.id,t.platform.name(),t.cloudId,t.title,t.artist,t.album,t.duration,art,t.mid,t.mediaMid,t.songType});
         if(t.vip)db.execSQL("UPDATE cloud_tracks SET vip=1 WHERE id=?",new Object[]{t.id});
         if(t.previewStartMs>0)db.execSQL("UPDATE cloud_tracks SET preview_start=? WHERE id=?",
                 new Object[]{t.previewStartMs,t.id});
@@ -123,9 +133,10 @@ public final class MusicLibrary extends SQLiteOpenHelper {
             }
         }
         if(t.isBili() && !t.mediaMid.isEmpty())db.execSQL(
-                "UPDATE cloud_tracks SET media=?,kind=?,title=?,album=?,duration=?,art=? WHERE id=? AND (media IS NULL OR media='')",
-                new Object[]{t.mediaMid,t.songType,t.title,t.album,t.duration,t.artworkUrl,t.id});
-        if(!t.artworkUrl.isEmpty())db.execSQL("UPDATE cloud_tracks SET art=? WHERE id=? AND (art IS NULL OR art='')",new Object[]{t.artworkUrl,t.id});
+                "UPDATE cloud_tracks SET media=?,kind=?,title=?,album=?,duration=? WHERE id=? AND (media IS NULL OR media='')",
+                new Object[]{t.mediaMid,t.songType,t.title,t.album,t.duration,t.id});
+        if(!t.artworkUrl.isEmpty())db.execSQL("UPDATE cloud_tracks SET art=? WHERE id=? AND art IS NOT ?",new Object[]{art,t.id,art});
+        else if(!art.isEmpty())db.execSQL("UPDATE cloud_tracks SET art=? WHERE id=? AND (art IS NULL OR art='' OR art LIKE 'thumb:%')",new Object[]{art,t.id});
     }
     void queueSnapshot(List<Track> songs){
         SQLiteDatabase db=getWritableDatabase();

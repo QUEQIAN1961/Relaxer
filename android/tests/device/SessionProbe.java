@@ -401,6 +401,8 @@ public final class SessionProbe extends Instrumentation {
                         db.getWritableDatabase().execSQL("INSERT INTO tracks(uri,title,artist,album,duration) VALUES ('fixture','local','','',123)");
                         long id=db.writePlaylist(Playlist.NONE,"Mix",java.util.Collections.singletonList(1L),false);
                         Track net=new Track(33,"N","Artist","",1000,"");
+                        net.cachedThumbnail=CoverStore.thumbnailKey("https://p1.music.126.net/test.jpg?temp");
+                        db.onlineActivity(net,false,1000);
                         Track qq=new Track(QQ,33,"Q","Artist","",1111,"","m","media",1);
                         qq.previewStartMs=61200;
                         Track kg=new Track(KUGOU,33,"K","Singer","",210000,"","hash","123|h|||slug|0",0);
@@ -415,6 +417,16 @@ public final class SessionProbe extends Instrumentation {
                     try(MusicLibrary db=new MusicLibrary(getTargetContext())){
                         Playlist mix=db.playlists().get(0);
                         check(db.all().size()==1 && mix.ids.size()==5);
+                        Track prior=db.savedCloud().get(NETEASE.trackId(33));
+                        check(prior.lastPlayed>0&&prior.artworkUrl.isEmpty());
+                        check(prior.cachedThumbnail.equals(CoverStore.thumbnailKey("https://p1.music.126.net/test.jpg?temp")));
+                        String newer="https://p1.music.126.net/fresh.jpg";
+                        db.repairArtwork(prior,newer);
+                        check(newer.equals(db.savedCloud().get(prior.id).artworkUrl));
+                        db.onlineActivity(new Track(33,"N","Artist","",1000,"https://p1.music.126.net/second.jpg"),false,1000);
+                        db.onlineActivity(prior,false,1000);
+                        check(db.savedCloud().get(prior.id).artworkUrl.endsWith("/second.jpg"));
+                        db.getWritableDatabase().execSQL("UPDATE cloud_tracks SET last_played=0 WHERE id=?",new Object[]{prior.id});
                         check(db.savedCloud().get(QQ.trackId(33)).mediaMid.equals("media"));
                         check(db.savedCloud().get(QQ.trackId(33)).previewStartMs==61200);
                         check(db.savedCloud().get(KUGOU.trackId(33)).mediaMid.equals("123|h|sq||slug|345"));

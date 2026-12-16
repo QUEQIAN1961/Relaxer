@@ -377,6 +377,28 @@ final class CloudMusic {
         return Lyrics.parse(new byte[0]);
     }
 
+    // Repair old history records using the original provider ID, never a title match.
+    static String historyArtwork(Track t){
+        try{
+            if(t.platform==MusicPlatform.NETEASE){
+                JSONObject songs=json("v3/song/detail","c="+Uri.encode("[{\"id\":"+t.cloudId+"}]"));
+                JSONObject song=songs.getJSONArray("songs").getJSONObject(0);
+                if(song.optLong("id")==t.cloudId)return cdn(song.getJSONObject("al").optString("picUrl"));
+            }else if(t.platform==MusicPlatform.BILIBILI)return Bilibili.historyArtwork(t);
+            else if(t.platform==MusicPlatform.QQ&&!t.mid.isEmpty()){
+                JSONObject song=QQMusic.data("music.pf_song_detail_svr","get_song_detail_yqq",
+                        new JSONObject().put("song_mid",t.mid),MusicAccount.current(t.platform)).getJSONObject("track_info");
+                if(t.mid.equals(song.optString("mid"))){
+                    String album=song.getJSONObject("album").optString("mid");
+                    if(album.matches("[a-zA-Z0-9]{1,48}"))return "https://y.gtimg.cn/music/photo_new/T002R300x300M000"+album+".jpg";
+                }
+            }else if(t.platform==MusicPlatform.KUGOU&&t.mid.startsWith("kg:")){
+                Track match=Kugou.publicRecording(t);
+                if(match!=null)return match.artworkUrl;
+            }
+        }catch(IOException|JSONException unavailable){/* Retry on a future visit. */}
+        return "";
+    }
     static Bitmap image(String path,int size) {
         boolean qq=!MusicPlatform.QQ.media(path,false).isEmpty();
         boolean bili=!MusicPlatform.BILIBILI.media(path,false).isEmpty();
@@ -384,8 +406,16 @@ final class CloudMusic {
         if(!qq && !bili && !extra && cdn(path).isEmpty())return null;
         if(qq && size>300)path=path.replace("T002R300x300","T002R800x800");
         try {
-            byte[] bytes=MusicHttp.fetch(qq || bili || extra?path:path+(path.contains("?")?"&":"?")+"param="+size+"y"+size,
-                    null,null,2*1024*1024).bytes;
+            // Full-size Bilibili covers can exceed the old 2 MiB ceiling. Keep the
+            // native aspect ratio; the image view crops videos and avatars differently.
+            String original=qq || bili || extra?path:path+(path.contains("?")?"&":"?")+"param="+size+"y"+size;
+            byte[] bytes=null;
+            if(bili&&!path.contains("@")&&!path.contains("?")){
+                String variant=path+(size<=256?"@480w.webp":"@1280w.webp");
+                try{bytes=MusicHttp.fetch(variant,null,null,2*1024*1024).bytes;}
+                catch(IOException unavailable){if(Thread.currentThread().isInterrupted())return null;}
+            }
+            if(bytes==null)bytes=MusicHttp.fetch(original,null,null,6*1024*1024).bytes;
             BitmapFactory.Options opt=new BitmapFactory.Options();
             opt.inJustDecodeBounds=true;
             BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt);

@@ -325,6 +325,7 @@ final class DiscoverView extends LinearLayout {
         top.setClickable(true);
         list.addHeaderView(top,null,true);
         list.setAdapter(adapter);
+        a.watchCovers(list);
         list.setOnItemClickListener((p,v,i,id)->{
             if(!changingChart && v instanceof SongRow)play((Track)v.getTag());
         });
@@ -1088,6 +1089,7 @@ final class DiscoverView extends LinearLayout {
             });
         });
     }
+    void fetchCover(Runnable work){images.execute(work);}
     int coverCacheBytes(){return cache.size();}
     void clearCoverCache(){
         ++backdropRevision;
@@ -1101,7 +1103,7 @@ final class DiscoverView extends LinearLayout {
         boolean folder=playlist.platform==MusicPlatform.BILIBILI&&playlist.cover.isEmpty()&&playlist.count!=0;
         PinnedCache.Scope pin=a.isBookmarked(playlist.platform,playlist.id)?
                 new PinnedCache.Scope(playlist.platform,playlist.id):null;
-        artwork(view,playlist.cover,playlist.name,256,folder?playlist.id:0,"",pin);
+        artwork(view,playlist.cover,playlist.name,256,folder?playlist.id:0,pin);
     }
     private Bitmap firstPinnedCover(PinnedCache.Scope scope){
         List<Track> tracks=pinnedCache.read(scope);
@@ -1125,17 +1127,16 @@ final class DiscoverView extends LinearLayout {
         artwork(view,url,seed,size,0);
     }
     private void artwork(ImageView view,String url,String seed,int size,long folder){
-        artwork(view,url,seed,size,folder,"",null);
+        artwork(view,url,seed,size,folder,null);
     }
-    private void artwork(ImageView view,String url,String seed,int size,long folder,String thumb,PinnedCache.Scope pin){
-        boolean diskOnly=url.isEmpty()&&!thumb.isEmpty();
-        String imageKey=diskOnly?"thumb:"+thumb:folder>0?"bili-folder:"+folder:url.isEmpty()?seed:size+":"+url;
+    private void artwork(ImageView view,String url,String seed,int size,long folder,PinnedCache.Scope pin){
+        String imageKey=folder>0?"bili-folder:"+folder:url.isEmpty()?seed:size+":"+url;
         String key=pin!=null&&url.isEmpty()?pin.coverKey():imageKey;
         if(!Objects.equals(view.getTag(),key)){
             view.setTag(key);
             view.setImageDrawable(new MusicArtwork(MusicArtwork.COVER,seed.hashCode()));
         }
-        if(closed || pin==null && !diskOnly && folder==0 && url.isEmpty())return;
+        if(closed || pin==null && folder==0 && url.isEmpty())return;
         Bitmap image=cache.get(key);
         if(image!=null){view.setImageBitmap(image);return;}
         Set<ImageView> targets=waiting.get(key);
@@ -1148,7 +1149,7 @@ final class DiscoverView extends LinearLayout {
             String source=url;
             if(folder>0&&fallback==null)try{source=Bilibili.folderCover(folder);}
             catch(Exception unavailable){ /* Keep the placeholder for an empty or inaccessible folder. */ }
-            Bitmap direct=diskOnly?CoverStore.cachedThumbnail(a,thumb):CoverStore.load(a,source,size);
+            Bitmap direct=CoverStore.load(a,source,size);
             Bitmap loaded=direct!=null?direct:pin!=null&&!url.isEmpty()?firstPinnedCover(pin):fallback;
             main.post(()->{
                 // Clearing the cache detaches old requests, including same-URL replacements.
@@ -1556,7 +1557,7 @@ final class DiscoverView extends LinearLayout {
         void bind(Track song){
             setPending(changingChart);
             a.sizeThumbnail(art,song,48);
-            artwork(art,song.artworkUrl,song.title,256,0,song.cachedThumbnail,null);
+            a.thumbnail(art,song);
             setTag(song);a.landscapeSongTitle(name,song);
             int actions=a.sound().getInt("quickActions",7);
             download.setVisibility((actions&1)!=0?VISIBLE:GONE);

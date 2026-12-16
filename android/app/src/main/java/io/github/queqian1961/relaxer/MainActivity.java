@@ -10,7 +10,6 @@ import android.graphics.drawable.*;
 import android.net.Uri;
 import android.os.*;
 import android.text.*;
-import android.util.LruCache;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
@@ -29,11 +28,7 @@ public final class MainActivity extends Activity {
     private static final String[] DESTINATIONS = {"首页", "发现", "我的"};
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService art = Executors.newSingleThreadExecutor();
-    private final LruCache<Long, Bitmap> thumbnails = new LruCache<Long, Bitmap>(6*1024*1024) {
-        @Override protected int sizeOf(Long id, Bitmap image){return image.getAllocationByteCount();}
-    };
-    private int thumbnailGeneration;
-    private final Set<Long> inFlight = new HashSet<>(), noThumbnail = new HashSet<>();
+    private final SongCovers songCovers=new SongCovers(this);
     private final List<Track> rows = new ArrayList<>();
     private final List<Uri> selected = new ArrayList<>();
     private Uri selectedFolder, previousFolder;
@@ -375,6 +370,7 @@ public final class MainActivity extends Activity {
         menu.dispose();picture.close();
         if (sheet != null) sheet.dismiss();
         platforms.close();
+        songCovers.close();
         discover.close();
         handler.removeCallbacksAndMessages(null);
         art.shutdownNow();
@@ -1162,34 +1158,14 @@ public final class MainActivity extends Activity {
         if (bitmap != null) v.setImageDrawable(new BitmapDrawable(getResources(),bitmap));
         else v.setImageDrawable(new MusicArtwork(MusicArtwork.COVER, t.title.hashCode()));
     }
-    int coverCacheBytes(){return CoverStore.size()+thumbnails.size()+(discover==null?0:discover.coverCacheBytes());}
+    int coverCacheBytes(){return CoverStore.size()+songCovers.size()+(discover==null?0:discover.coverCacheBytes());}
     void clearCoverCache(){
-        thumbnailGeneration++;
+        songCovers.clear();
         CoverStore.clear(getApplicationContext(),art);
-        thumbnails.evictAll();
-        inFlight.clear();
-        noThumbnail.clear();
         if(discover!=null)discover.clearCoverCache();
     }
-    void thumbnail(ImageView v, Track t) {
-        Track original=service==null?t:service.origin(t);
-        if(original!=null && original.cloudId>0){discover.artwork(v,original.artworkUrl,t.title);return;}
-        Bitmap cached = thumbnails.get(t.id);
-        artwork(v, t, cached);
-        if(t.midi)return;
-        if (cached != null || noThumbnail.contains(t.id) || art.isShutdown() || !inFlight.add(t.id)) return;
-        final int generation=thumbnailGeneration;
-        art.execute(() -> {
-            Bitmap b = CoverStore.load(getApplicationContext(),t,256);
-            handler.post(() -> {
-                if (isDestroyed() || generation!=thumbnailGeneration) return;
-                inFlight.remove(t.id);
-                if (b == null) { noThumbnail.add(t.id); return; }
-                thumbnails.put(t.id, b);
-                if (Objects.equals(v.getTag(), t.id)) v.setImageBitmap(b);
-            });
-        });
-    }
+    void thumbnail(ImageView v,Track t){songCovers.bind(v,t);}
+    void watchCovers(ListView list){songCovers.watch(list,null);}
 
     private int dockHeight(){return preferences.getBoolean("dockLabels",true)?(shortScreen()?52:56):48;}
     void updateDock(){
@@ -1395,7 +1371,7 @@ public final class MainActivity extends Activity {
         songs = new ListView(this);
         songs.setDivider(null);
         songs.setAdapter(adapter);
-        songActions.watch(songs);
+        songCovers.watch(songs,songActions);
         songs.setOnItemClickListener((p,v,i,id) -> {
             if (showGroups()) {
                 groupTop=songs.getFirstVisiblePosition();groupOffset=listOffset();

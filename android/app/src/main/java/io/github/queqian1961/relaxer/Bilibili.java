@@ -254,6 +254,12 @@ final class Bilibili {
         }
         return items;
     }
+    static String historyArtwork(Track video)throws IOException,JSONException{
+        if(!video.mid.matches("BV[a-zA-Z0-9]{10}"))return "";
+        JSONObject data=get("web-interface/view?bvid="+video.mid);
+        if(data.optLong("aid")!=video.cloudId/1024||!video.mid.equals(data.optString("bvid")))return "";
+        return BILIBILI.media(data.optString("pic"),false);
+    }
     static List<Track> parts(Track video)throws IOException,JSONException{
         if(!video.isBili() || !video.mid.matches("BV[a-zA-Z0-9]{10}"))throw new IOException();
         return parts(video,get("web-interface/view?bvid="+video.mid));

@@ -450,6 +450,20 @@ public final class PlayerService extends Service {
         return found;
     }
     Track origin(Track t){return t.cloudId==0 && t.sourceId>0?savedCloud.get(t.sourceId):t;}
+    void rememberArtwork(Track t,String url){
+        background(()->db.repairArtwork(t,url));
+    }
+    Track coverSource(Track item){
+        Track source=origin(item);
+        if(source==null)return item;
+        if(source.cloudId>0 && source.artworkUrl.isEmpty()){
+            Track available=online.get(source.id);
+            if(available!=null&&!available.artworkUrl.isEmpty())return available;
+            Track saved=savedCloud.get(source.id);
+            if(saved!=null&&!saved.artworkUrl.isEmpty())return saved;
+        }
+        return source;
+    }
     Collection<Track> history(){
         List<Track> result=new ArrayList<>();
         for(Track t:tracks.values())if(t.lastPlayed>0)result.add(t);

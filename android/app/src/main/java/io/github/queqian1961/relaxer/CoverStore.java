@@ -97,7 +97,25 @@ final class CoverStore {
         return large!=null?large:MEMORY.get("256:"+key);
     }
     static Bitmap load(Context c,String url,int size){return read(c,url,null,size);}
-    static Bitmap load(Context c,Track t,int size){return read(c,key(t),t,size);}
+    static Bitmap load(Context c,Track t,int size){
+        if(t.cloudId>0&&t.artworkUrl.isEmpty())return cachedThumbnail(c,t.cachedThumbnail);
+        return read(c,key(t),t,size);
+    }
+    // A disk hit must not queue behind unrelated downloads. Reuse high resolution
+    // player artwork as a sampled thumbnail if the small tier has been evicted.
+    static Bitmap cached(Context c,Track t){
+        Bitmap image=peek(t);
+        if(image!=null)return image;
+        String key=key(t);
+        if(key.isEmpty())return cachedThumbnail(c,t.cachedThumbnail);
+        image=cachedThumbnail(c,thumbnailKey(key));
+        if(image!=null)return image;
+        File high=new File(directory(c),digest("768:"+key)+".jpg");
+        if(!high.isFile())return null;
+        BitmapFactory.Options opts=new BitmapFactory.Options();
+        opts.inSampleSize=4;
+        return BitmapFactory.decodeFile(high.getPath(),opts);
+    }
     private static Bitmap read(Context c,String source,Track t,int size){
         if(source.isEmpty())return null;
         int tier=size>256?768:256;

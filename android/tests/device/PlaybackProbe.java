@@ -29,6 +29,7 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("onlineWrite".equals(phase)) onlineWrite();
             else if ("onlineRestore".equals(phase)) onlineRestore();
             else if ("pins".equals(phase)) pinnedSources(result);
+            else if ("recent41".equals(phase)) recent41(result);
             else if ("playlistBackdrop".equals(phase)) playlistBackdrop(result);
             else if ("ambientFlow".equals(phase)) ambientFlow(result);
             else if ("badgeModes".equals(phase)) badgeModes(result);
@@ -710,6 +711,91 @@ public final class PlaybackProbe extends Instrumentation {
         }
     }
 
+    private void recent41(Bundle result)throws Exception{
+        bindAndLaunch();
+        Object covers=field(activity,"songCovers");
+        android.widget.ListView list=(android.widget.ListView)field(activity,"songs");
+        ui(()->{method(activity.getClass(),"showHistory").invoke(activity);return null;});
+        await(()->list.isShown()&&list.getChildCount()>0,"recent history visible");
+        Set<Long> online=new HashSet<>(),displayed=new HashSet<>(),blank=new HashSet<>();
+        int total=ui(list::getCount);
+        for(int i=0;i<total;i+=4){
+            int first=i;
+            ui(()->{list.setSelectionFromTop(first,0);return null;});
+            Thread.sleep(320);
+            await(()->((Map<?,?>)field(covers,"pending")).isEmpty(),"all visible history covers resolved");
+            ui(()->{
+                for(int n=0;n<list.getChildCount();n++){
+                    Object cell=list.getChildAt(n);
+                    if(!cell.getClass().getName().endsWith(".SwipeRow"))continue;
+                    android.view.View row=(android.view.View)field(cell,"face");
+                    Object t=row.getTag();
+                    if(t==null||(long)field(t,"cloudId")==0L)continue;
+                    long id=(long)field(t,"id");online.add(id);
+                    android.widget.ImageView v=(android.widget.ImageView)field(row,"artView");
+                    require(Objects.equals(v.getTag(),id),"wrong history binding");
+                    if(v.getDrawable() instanceof android.graphics.drawable.BitmapDrawable){
+                        displayed.add(id);
+                        android.graphics.Bitmap b=((android.graphics.drawable.BitmapDrawable)v.getDrawable()).getBitmap();
+                        int low=255,high=0;
+                        for(int x=0;x<12;x++)for(int y=0;y<12;y++){
+                            int color=android.graphics.Color.green(b.getPixel(b.getWidth()*x/12,b.getHeight()*y/12));
+                            low=Math.min(low,color);high=Math.max(high,color);
+                        }
+                        if(high-low<8)blank.add(id);
+                    }else{
+                        String prefix=field(t,"platform").toString();
+                        String url=(String)field(t,"artworkUrl");
+                        result.putString("missing-"+prefix,url.isEmpty()?"empty":android.net.Uri.parse(url).getHost());
+                    }
+                }
+                return null;
+            });
+        }
+        result.putInt("onlineRows",online.size());result.putInt("displayed",displayed.size());
+        result.putInt("nearSolidFrames",blank.size());
+        require(online.size()==displayed.size()&&!online.isEmpty(),"online history loaded");
+    }
+    private int checkCovers(android.widget.ListView list,boolean recent,boolean requireAll)throws Exception{
+        int seen=0;
+        for(int pos=0;pos<list.getChildCount();pos++){
+            android.view.View row=list.getChildAt(pos);
+            if(recent&&row.getClass().getName().endsWith(".SwipeRow"))row=(android.view.View)field(row,"face");
+            if(row.getTag()==null||!row.getClass().getName().endsWith("$SongRow"))continue;
+            int slot=(int)((long)field(row.getTag(),"cloudId")-9113000L);
+            if(slot<0||slot>=180)continue;
+            android.widget.ImageView view=(android.widget.ImageView)field(row,recent?"artView":"art");
+            require(Objects.equals(view.getTag(),field(row.getTag(),"id")),"cover subscribes to current row");
+            if(!(view.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)){
+                if(requireAll)return 0;
+                continue;
+            }
+            android.graphics.Bitmap b=((android.graphics.drawable.BitmapDrawable)view.getDrawable()).getBitmap();
+            int actual=android.graphics.Color.red(b.getPixel(0,0));
+            require(Math.abs(actual-(slot*71%251))<=3,"recycled row has wrong cover: "+slot+" got "+actual);
+            seen++;
+        }
+        return seen;
+    }
+    private void stressCovers(android.widget.ListView list,boolean recent,Bundle result)throws Exception{
+        String label=recent?"recent":"pinned";
+        await(()->checkCovers(list,recent,true)>=3,label+" initial disk covers");
+        int verified=0;
+        for(int i=0;i<72;i++){
+            int position=1+(i%2==0?i:160-i);
+            ui(()->{list.setSelectionFromTop(position,0);return null;});
+            Thread.sleep(18);
+            verified+=ui(()->checkCovers(list,recent,false));
+        }
+        for(int direction:new int[]{1,-1,1,-1}){
+            ui(()->{list.fling(direction*15500);return null;});
+            for(int i=0;i<12;i++){Thread.sleep(22);verified+=ui(()->checkCovers(list,recent,false));}
+        }
+        ui(()->{list.setSelectionFromTop(1,0);return null;});
+        await(()->checkCovers(list,recent,true)>=3,label+" visible covers settle");
+        require(verified>0,label+" bitmap checks during scroll");
+        result.putInt(label+"CorrectVisibleBitmaps",verified);
+    }
     private void pinned39(Bundle result)throws Exception{
         bindAndLaunch();
         String pkg=context.getPackageName();
@@ -728,8 +814,27 @@ public final class PlaybackProbe extends Instrumentation {
         Object scope=scopeCtor.newInstance(owner,id);
         List<Object> tracks=new ArrayList<>();
         String base="https://relaxer-fixture.douyinpic.com/approved-covers/";
-        for(int i=0;i<28;i++)
-            tracks.add(track.newInstance(owner,9113000L+i,"封面哨兵 "+i,"离线夹具","",1500L,base+i+".jpg","","",0));
+        Class<?> store=loader.loadClass(pkg+".CoverStore");
+        File dir=(File)method(store,"directory",android.content.Context.class).invoke(null,context);
+        dir.mkdirs();
+        List<File> fixtures=new ArrayList<>();
+        Map<Long,Object> prior=(Map<Long,Object>)field(service,"savedCloud"),history=new HashMap<>(prior);
+        long played=System.currentTimeMillis()+60000L;
+        for(int i=0;i<180;i++){
+            String url=base+i+".jpg";
+            String hash=(String)method(store,"thumbnailKey",String.class).invoke(null,url);
+            File dst=new File(dir,hash+".jpg");
+            android.graphics.Bitmap tile=android.graphics.Bitmap.createBitmap(64,64,android.graphics.Bitmap.Config.ARGB_8888);
+            int color=i*71%251;tile.eraseColor(android.graphics.Color.rgb(color,color,color));
+            try(FileOutputStream stream=new FileOutputStream(dst)){
+                require(tile.compress(android.graphics.Bitmap.CompressFormat.JPEG,95,stream),"fixture thumbnail");
+            }finally{tile.recycle();}
+            fixtures.add(dst);
+            Object t=track.newInstance(owner,9113000L+i,"封面哨兵 "+i,"离线夹具","",1500L,i%2==0?url:"","","",0);
+            if(i%2!=0)setField(t,"cachedThumbnail",hash);
+            setField(t,"lastPlayed",played-i);
+            history.put((Long)field(t,"id"),t);tracks.add(t);
+        }
         List<Object> bookmarks=(List<Object>)field(mine,"bookmarks");
         Object originalStore=field(catalog,"pinSource");
         ExecutorService realImages=(ExecutorService)field(catalog,"images");
@@ -765,18 +870,37 @@ public final class PlaybackProbe extends Instrumentation {
             await(()->calls.get()==2,"second entry refresh is not throttled");
             release.countDown();
             await(()->field(catalog,"songs")==changed&&named((android.view.View)catalog,"封面哨兵 1")!=null,"cloud changes applied");
-            await(()->((List<?>)method(cache.getClass(),"read",scopeType).invoke(cache,scope)).size()==27,"updated rows cached");
+            await(()->((List<?>)method(cache.getClass(),"read",scopeType).invoke(cache,scope)).size()==179,"updated rows cached");
             ui(()->{my.invoke(activity);open.invoke(activity,row);return null;});
             await(()->calls.get()==3&&field(catalog,"pinRefresh")==null,"offline failure finished");
-            require(ui(()->((List<?>)field(catalog,"songs")).size()==27),"offline preserves refreshed rows");
+            require(ui(()->((List<?>)field(catalog,"songs")).size()==179),"offline preserves refreshed rows");
             result.putLong("firstRefreshMs",elapsed);
             result.putInt("checksAcrossThreeVisits",calls.get());
             result.putBoolean("cachedWhileCoversBlockedCloudChangesAndFailureFallback",true);
+            stressCovers((android.widget.ListView)field(catalog,"list"),false,result);
+            ui(()->{
+                my.invoke(activity);setField(service,"savedCloud",history);
+                Object covers=field(activity,"songCovers");method(covers.getClass(),"clear").invoke(covers);
+                method(main,"showHistory").invoke(activity);return null;
+            });
+            stressCovers((android.widget.ListView)field(activity,"songs"),true,result);
+            android.widget.ImageView[] pair=new android.widget.ImageView[2];
+            ui(()->{
+                Object covers=field(activity,"songCovers");method(covers.getClass(),"clear").invoke(covers);
+                Method bind=method(main,"thumbnail",android.widget.ImageView.class,trackType);
+                for(int i=0;i<2;i++){pair[i]=new android.widget.ImageView(activity);bind.invoke(activity,pair[i],tracks.get(35));}
+                bind.invoke(activity,pair[0],tracks.get(39));
+                return null;
+            });
+            await(()->pair[0].getDrawable() instanceof android.graphics.drawable.BitmapDrawable&&
+                    pair[1].getDrawable() instanceof android.graphics.drawable.BitmapDrawable,"second target retained on rebind");
+            result.putBoolean("coalescedSubscribersSurviveRecycling",true);
         }finally{
             release.countDown();localImages.shutdownNow();hold.countDown();
-            ui(()->{my.invoke(activity);bookmarks.remove(row);
+            ui(()->{setField(service,"savedCloud",prior);my.invoke(activity);bookmarks.remove(row);
                 setField(catalog,"pinSource",originalStore);setField(catalog,"images",realImages);return null;});
             method(cache.getClass(),"remove",type,long.class).invoke(cache,owner,id);
+            for(File tile:fixtures)tile.delete();
         }
     }
 
@@ -2325,6 +2449,7 @@ public final class PlaybackProbe extends Instrumentation {
                     activity.onBackPressed();
                     ((android.util.LruCache<?,?>)field(catalog,"cache")).evictAll();
                     ((android.util.LruCache<?,?>)decoded.get(null)).evictAll();
+                    Object covers=field(activity,"songCovers");method(covers.getClass(),"clear").invoke(covers);
                     setField(catalog,"pinnedCache",fresh);setField(catalog,"pinSource",offline);
                     open.invoke(activity,entry);return null;
                 });
@@ -2526,7 +2651,7 @@ public final class PlaybackProbe extends Instrumentation {
         ui(()->{
             require((Integer)method(service.getClass(),"position").invoke(service)==baseline,"preview does not seek");
             ((android.view.ViewGroup)view[0].getParent()).removeView(view[0]);
-            android.util.LruCache<Long,android.graphics.Bitmap> local=(android.util.LruCache<Long,android.graphics.Bitmap>)field(activity,"thumbnails");
+            android.util.LruCache<Long,android.graphics.Bitmap> local=(android.util.LruCache<Long,android.graphics.Bitmap>)field(field(activity,"songCovers"),"thumbnails");
             Object discover=field(activity,"discover");
             android.util.LruCache<String,android.graphics.Bitmap> online=(android.util.LruCache<String,android.graphics.Bitmap>)field(discover,"cache");
             android.graphics.Bitmap sample=android.graphics.Bitmap.createBitmap(48,48,android.graphics.Bitmap.Config.ARGB_8888);
