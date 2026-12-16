@@ -2743,7 +2743,19 @@ public final class PlaybackProbe extends Instrumentation {
     }
     private void lyricStress(Bundle result)throws Exception{
         bindAndLaunch();
-        Object lines=field(activity,"lines");
+        // Keep the fixture independent of asynchronous song restoration. A service
+        // refresh can hide a manually revealed player or replace its adapter.
+        android.view.View lines=ui(()->{
+            Constructor<?> ctor=field(activity,"lines").getClass()
+                    .getDeclaredConstructor(activity.getClass(),Runnable.class);
+            ctor.setAccessible(true);
+            android.view.View view=(android.view.View)ctor.newInstance(activity,(Runnable)()->{});
+            android.view.View root=activity.getWindow().getDecorView();
+            boolean wide=root.getWidth()>root.getHeight();
+            activity.addContentView(view,new android.view.ViewGroup.LayoutParams(
+                    wide?root.getWidth()/2:-1,wide?-1:root.getHeight()*2/3));
+            return view;
+        });
         Class<?> type=loader.loadClass(context.getPackageName()+".Lyrics");
         Method bind=method(lines.getClass(),"bind",type);
         Method position=method(lines.getClass(),"position",int.class);
@@ -2758,8 +2770,6 @@ public final class PlaybackProbe extends Instrumentation {
         Object shortSong=method(type,"parse",byte[].class).invoke(null,(Object)"[0:01]One\n[0:02]Two".getBytes("UTF-8"));
         android.widget.ListView list=(android.widget.ListView)field(lines,"list");
         int baseline=ui(()->{
-            ((android.view.View)field(activity,"details")).setVisibility(0);
-            ((android.view.View)lines).setVisibility(0);
             bind.invoke(lines,longSong);position.invoke(lines,100000);
             return (Integer)method(service.getClass(),"position").invoke(service);
         });
@@ -2786,6 +2796,7 @@ public final class PlaybackProbe extends Instrumentation {
         ui(()->{
             require(!(Boolean)field(lines,"browsing") && list.getCount()==2,"old scrolling cancelled on track change");
             require((Integer)method(service.getClass(),"position").invoke(service)==baseline,"browsing did not seek");
+            ((android.view.ViewGroup)lines.getParent()).removeView(lines);
             return null;
         });
         result.putInt("fastFlings",100);
