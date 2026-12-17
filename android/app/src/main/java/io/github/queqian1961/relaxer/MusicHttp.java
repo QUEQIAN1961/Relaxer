@@ -16,6 +16,14 @@ final class MusicHttp {
         final int status;
         HttpError(int status){super("HTTP "+status);this.status=status;}
     }
+    static boolean transientHomeFailure(Exception error){
+        if(error instanceof MusicHttp.HttpError){
+            int status=((MusicHttp.HttpError)error).status;
+            return status==408 || status>=500 && status<=599;
+        }
+        if(error instanceof CloudMusic.StreamError)return false;
+        return error instanceof IOException || error instanceof JSONException;
+    }
     static class Reply {
         byte[] bytes;
         String location;

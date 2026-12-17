@@ -55,7 +55,7 @@ final class DiscoverView extends LinearLayout {
     private long pullGeneration;
     private java.util.concurrent.Future<?> recommendRefresh;
     private int homeRevision;
-    private Future<?> homeSongs,homeLists;
+    private Future<?> homeDaily,homeSongs,homeLists;
     private int slide;
     private final FrameLayout rail;
     private final boolean sideBySide;
@@ -681,6 +681,7 @@ final class DiscoverView extends LinearLayout {
         cancelSelection();
         if(feedRequest!=null)feedRequest.cancel(true);
         if(playlistRequest!=null)playlistRequest.cancel(true);
+        if(homeDaily!=null)homeDaily.cancel(true);
         if(homeSongs!=null)homeSongs.cancel(true);
         if(homeLists!=null)homeLists.cancel(true);
         revision++;featuredRevision++;homeRevision++;
@@ -1354,6 +1355,7 @@ final class DiscoverView extends LinearLayout {
     }
     void cancelHome(){
         homeRevision++;
+        if(homeDaily!=null)homeDaily.cancel(true);
         if(homeSongs!=null)homeSongs.cancel(true);
         if(homeLists!=null)homeLists.cancel(true);
         pages.remove(listKey(a.platform(),DAILY));
@@ -1379,27 +1381,30 @@ final class DiscoverView extends LinearLayout {
         pool.sort(Comparator.comparingInt((Track t)->affinity.getOrDefault(t.artist,0)).reversed());
         return new ArrayList<>(pool.subList(0,Math.min(pool.size(),40)));
     }
-    void requestHome(boolean needSongs,boolean needLists,DailyHome home){
+    void requestHome(boolean needDaily,boolean needSongs,boolean needLists,DailyHome home){
         int generation=homeRevision;
         MusicPlatform platform=a.platform();
-        if(needSongs)homeSongs=requests.submit(()->{
-            try{
-                List<Track> personal=Collections.emptyList();
-                if(platform.additional() || MusicAccount.saved(platform) && platform!=MusicPlatform.BILIBILI)try{
-                    personal=CloudMusic.daily(a,platform);
-                }catch(Exception unavailable){ /* The daily entry reports failure independently. */ }
-                boolean daily=!personal.isEmpty();
-                List<Track> result=daily?personal:platform==MusicPlatform.BILIBILI?
-                        Bilibili.homeVideos():CloudMusic.songs(platform,0,0,"");
-                if(result.isEmpty() && platform==MusicPlatform.BILIBILI)throw new java.io.IOException("Empty public chart");
-                main.post(()->{if(!closed && generation==homeRevision)home.onlineSongs(result,daily || KugouApi.publicFeed(platform) && !result.isEmpty());});
-            }catch(Exception error){main.post(()->{if(!closed && generation==homeRevision)home.failed(true,error);});}
-        });
+        if(needDaily)homeDaily=homeTracks(platform,generation,true,home);
+        if(needSongs)homeSongs=homeTracks(platform,generation,false,home);
         if(needLists)homeLists=requests.submit(()->{
             try{
                 List<CloudMusic.Playlist> result=CloudMusic.featured(platform);
                 main.post(()->{if(!closed && generation==homeRevision)home.onlineLists(result);});
-            }catch(Exception error){main.post(()->{if(!closed && generation==homeRevision)home.failed(false,error);});}
+            }catch(Exception error){main.post(()->{if(!closed && generation==homeRevision)home.listsFailed(error);});}
+        });
+    }
+    private Future<?> homeTracks(MusicPlatform platform,int generation,boolean daily,DailyHome home){
+        return requests.submit(()->{
+            try{
+                List<Track> result=daily?CloudMusic.daily(a,platform):platform==MusicPlatform.BILIBILI?
+                        Bilibili.homeVideos():CloudMusic.songs(platform,0,0,"");
+                main.post(()->{
+                    if(!closed && generation==homeRevision)
+                        home.onlineSongs(result,daily || KugouApi.publicFeed(platform) && !result.isEmpty());
+                });
+            }catch(Exception error){main.post(()->{
+                if(!closed && generation==homeRevision)home.songsFailed(daily,error);
+            });}
         });
     }
     void parts(Track song,boolean inline){

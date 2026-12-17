@@ -43,6 +43,7 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("interaction".equals(phase)) interaction(result);
             else if (phase.startsWith("launchTab")) checkLaunch(Integer.parseInt(phase.substring(9)),result);
             else if ("partRestore".equals(phase)) partRestore(result);
+            else if ("home44".equals(phase)) home44(result);
             else if ("rail43".equals(phase)) rail43(result);
             else if ("lyricStress".equals(phase)) lyricStress(result);
             else if ("uiPolish".equals(phase)) uiPolish();
@@ -158,6 +159,68 @@ public final class PlaybackProbe extends Instrumentation {
         require(Objects.equals(description,view.getContentDescription()),"badge a11y "+mode);
         require(view.getVisibility()==(mode==0&&body.isEmpty()?android.view.View.GONE:android.view.View.VISIBLE),
                 "no empty badge-only row");
+    }
+    private void home44(Bundle result)throws Exception{
+        bindAndLaunch();
+        Object home=field(activity,"home"),catalog=field(activity,"discover"),picker=field(activity,"platforms");
+        Class<?> h=home.getClass(),platform=field(picker,"selected").getClass();
+        Object old=field(picker,"selected"),provider=platform.getEnumConstants()[3];
+        Method select=method(picker.getClass(),"select",platform);
+        Method cancel=method(catalog.getClass(),"cancelHome");
+        Method request=method(h,"requestDue");
+        Method songs=method(h,"onlineSongs",List.class,boolean.class);
+        Method lists=method(h,"onlineLists",List.class);
+        Constructor<?> ctor=loader.loadClass(context.getPackageName()+".Track").getDeclaredConstructor(
+                platform,long.class,String.class,String.class,String.class,long.class,String.class,String.class,String.class,int.class);
+        ctor.setAccessible(true);
+        Object fallback=ctor.newInstance(provider,998231L,"mix","artist","",60000L,"","998231","",0);
+        Object daily=ctor.newInstance(provider,998232L,"daily","artist","",60000L,"","998232","",0);
+        ui(()->{
+            boolean internet=(boolean)field(home,"internet"),connected=(boolean)field(home,"connected");
+            try{
+                method(activity.getClass(),"restoreDailyHome").invoke(activity);
+                setField(home,"connected",false);
+                select.invoke(picker,provider);
+                cancel.invoke(catalog);
+                method(h,"resetOnline").invoke(home);
+                setField(home,"internet",true);
+                Object d=field(home,"dailyLoad"),s=field(home,"songLoad"),l=field(home,"listLoad");
+                request.invoke(home);
+                require(!(boolean)field(d,"loading")&&!(boolean)field(l,"loading"),"offline wait");
+                setField(home,"connected",true);
+                request.invoke(home);
+                require((boolean)field(d,"loading")&&(boolean)field(l,"loading")&&!(boolean)field(s,"loading"),"daily first");
+                Object first=field(catalog,"homeDaily");
+                request.invoke(home);
+                require(first==field(catalog,"homeDaily"),"no duplicate");
+                songs.invoke(home,Collections.emptyList(),true);
+                lists.invoke(home,Collections.emptyList());
+                require((boolean)field(d,"failed")&&(boolean)field(l,"failed")&&(boolean)field(s,"loading"),"empty feed launches fallback");
+                songs.invoke(home,Collections.singletonList(fallback),false);
+                require((boolean)field(d,"failed")&&((List<?>)field(home,"recommendations")).isEmpty(),"mix does not complete daily");
+                setField(d,"due",0L);setField(l,"due",0L);
+                request.invoke(home);
+                require((boolean)field(d,"loading")&&(boolean)field(l,"loading")&&!(boolean)field(s,"loading"),"only failed feeds retried");
+                songs.invoke(home,Collections.singletonList(daily),true);
+                songs.invoke(home,Collections.singletonList(fallback),false);
+                require(((List<?>)field(home,"online")).get(0)==daily,"late public mix cannot replace daily");
+                result.putBoolean("dailyRecoveryAndLateMix",true);
+                int generation=(int)field(catalog,"homeRevision");
+                select.invoke(picker,platform.getEnumConstants()[2]);
+                require((int)field(catalog,"homeRevision")>generation&&((List<?>)field(home,"recommendations")).isEmpty(),"platform invalidates old results");
+                lists.invoke(home,Collections.emptyList());
+                require(!(boolean)field(l,"failed")&&!(boolean)method(l.getClass(),"pending").invoke(l),"empty Bili folders are valid");
+                cancel.invoke(catalog);method(h,"resetOnline").invoke(home);
+                setField(home,"internet",false);request.invoke(home);
+                require(!(boolean)field(s,"loading")&&!(boolean)field(l,"loading"),"online setting off");
+                result.putBoolean("switchAndOfflineSetting",true);
+            }finally{
+                cancel.invoke(catalog);
+                setField(home,"connected",connected);setField(home,"internet",internet);
+                select.invoke(picker,old);
+            }
+            return null;
+        });
     }
     private void badgeModes(Bundle result)throws Exception{
         bindAndLaunch();

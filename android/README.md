@@ -1,6 +1,8 @@
 # Relaxer Android预览版
 
-本地与在线音乐播放器，包名`io.github.queqian1961.relaxer`，版本`0.2.7-android.43`（20743）。最低Android 8.0（API 26），目标Android 15（API 35）。沿用项目GPL-3.0-only许可和Relaxer图标。
+本地与在线音乐播放器，包名`io.github.queqian1961.relaxer`，版本`0.2.7-android.44`（20744）。最低Android 8.0（API 26），目标Android 15（API 35）。沿用项目GPL-3.0-only许可和Relaxer图标。
+
+首页断网启动时先展示可用的本地内容，恢复联网后自动补载。日推、随听和歌单独立重试，普通歌曲不会覆盖已到达的日推。超时、临时服务错误或异常空结果最多按1.5、3、6秒的间隔重试三次，实际触发随前台首页刷新节奏。登录、平台和日期变更会取消旧请求。关闭“首页在线推荐”后不发起首页请求。
 
 ## 使用
 

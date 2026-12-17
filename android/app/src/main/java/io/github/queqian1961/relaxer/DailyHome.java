@@ -4,6 +4,9 @@ import static io.github.queqian1961.relaxer.Tone.*;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.os.SystemClock;
 import android.view.*;
 import android.widget.*;
 import java.time.LocalDate;
@@ -28,28 +31,72 @@ final class DailyHome extends ScrollView {
     private LocalDate day;
     private int songBatch,listBatch;
     private long lastDateCheck;
-    private boolean requestedSongs,requestedLists,loadingSongs,loadingLists;
+    private final HomeLoad dailyLoad=new HomeLoad(),songLoad=new HomeLoad(),listLoad=new HomeLoad();
     private List<Track> online=Collections.emptyList(),mix=Collections.emptyList();
     private List<CloudMusic.Playlist> albums=Collections.emptyList();
     private final List<Playlist> personal=new ArrayList<>();
     private boolean internet;
-    private int songRetries,listRetries;
-    private long retrySongs,retryLists;
-    private boolean listsFailed;
+    private boolean connected=true;
+    private ConnectivityManager.NetworkCallback network;
     private boolean bili(){return a.platform()==MusicPlatform.BILIBILI;}
-    void failed(boolean songs,Exception error){
-        boolean retry=bili() && Bilibili.transientHomeFailure(error);
-        long now=android.os.SystemClock.elapsedRealtime();
-        // Independent deadlines, driven only while the home page is active. Login/platform
-        // changes cancel old requests and reset both deadlines before binding again.
-        if(songs){
-            loadingSongs=false;
-            if(retry && songRetries<3)retrySongs=now+(1500L<<songRetries++);
-        }else{
-            loadingLists=false;listsFailed=true;
-            if(retry && listRetries<3)retryLists=now+(1500L<<listRetries++);
+    private boolean wantsDaily(){
+        return a.platform().additional() || !bili() && MusicAccount.saved(a.platform());
+    }
+    void start(android.os.Handler handler){
+        ConnectivityManager manager=a.getSystemService(ConnectivityManager.class);
+        if(manager==null)return;
+        network=new ConnectivityManager.NetworkCallback(){
+            @Override public void onAvailable(Network n){
+                if(network!=this)return;
+                connected=true;
+                dailyLoad.reconnect();songLoad.reconnect();listLoad.reconnect();
+                if(a.homeShowing() && isShown() && internet &&
+                        (songLoad.pending() || listLoad.pending() || wantsDaily() && dailyLoad.pending()))bind();
+            }
+            @Override public void onLost(Network n){
+                if(network==this)connected=false;
+            }
+        };
+        try{
+            connected=manager.getActiveNetwork()!=null;
+            manager.registerDefaultNetworkCallback(network,handler);
+        }catch(RuntimeException unavailable){
+            network=null;connected=true; // Timed retries still work without a callback.
         }
-        if(a.homeShowing()){if(songs)bindSongs();else bindLists();}
+    }
+    void stop(){
+        ConnectivityManager.NetworkCallback old=network;
+        network=null;
+        if(old!=null)a.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(old);
+    }
+    private void requestDue(){
+        if(!internet || !connected || a.player()==null || !a.player().ready())return;
+        if(!songLoad.pending() && !listLoad.pending() && !dailyLoad.pending())return;
+        long now=SystemClock.elapsedRealtime();
+        boolean personal=wantsDaily();
+        if(!personal)dailyLoad.success();
+        boolean needDaily=personal && dailyLoad.begin(now);
+        // The public mix may fill the page while the personal feed recovers.
+        boolean needSongs=(!personal || dailyLoad.failed) && songLoad.begin(now);
+        boolean needLists=listLoad.begin(now);
+        if(!needDaily && !needSongs && !needLists)return;
+        if(needSongs && bili() && online.isEmpty())online=Bilibili.recentVideos();
+        a.catalog().requestHome(needDaily,needSongs,needLists,this);
+    }
+    private void failed(HomeLoad load,Exception error){
+        if(load==songLoad && !recommendations.isEmpty())return;
+        load.failure(SystemClock.elapsedRealtime(),MusicHttp.transientHomeFailure(error));
+        if(a.homeShowing()){
+            if(load==dailyLoad && isShown())requestDue();
+            if(load==listLoad)bindLists();else bindSongs();
+        }
+    }
+    void songsFailed(boolean personal,Exception error){failed(personal?dailyLoad:songLoad,error);}
+    void listsFailed(Exception error){failed(listLoad,error);}
+    private void retrySongs(){
+        if(!dailyLoad.loading && wantsDaily())dailyLoad.reset();
+        if(!songLoad.loading && online.isEmpty())songLoad.reset();
+        bind();
     }
 
     DailyHome(MainActivity owner,Bundle state){
@@ -116,8 +163,8 @@ final class DailyHome extends ScrollView {
             if(!internet){a.notice("可在设置中开启首页在线推荐");return;}
             if(a.platform()==MusicPlatform.BILIBILI){a.openDiscover();return;}
             if(!a.platform().additional() && !MusicAccount.saved(a.platform())){a.platforms().show();return;}
-            if(loadingSongs){a.notice("正在读取每日推荐…");return;}
-            if(recommendations.isEmpty()){requestedSongs=false;bind();a.notice("正在重新获取每日推荐");return;}
+            if(dailyLoad.loading){a.notice("正在读取每日推荐…");return;}
+            if(recommendations.isEmpty()){retrySongs();a.notice("正在重新获取每日推荐");return;}
             a.catalog().daily(recommendations);
         });
         a.add(story,stamp,FILL,61,0);
@@ -150,13 +197,13 @@ final class DailyHome extends ScrollView {
             for(int n=0;n<lanes.length;n++)a.add(songRows,lanes[n]=a.column(),0,WRAP,1);
         }
         songAction=change(heading,()->{
-            if(mix.isEmpty()){requestedSongs=false;bind();return;}
+            if(mix.isEmpty()){retrySongs();return;}
             a.catalog().cancelSelection();songBatch++;bindSongs();a.enter(songRows,28,0);
         });
         a.add(right,songRows,FILL,WRAP,0);
         songHint=hint(right,()->{
             if(!internet)a.importMusic();
-            else if(!loadingSongs){songRetries=0;requestedSongs=false;bind();}
+            else if(!songLoad.loading)retrySongs();
         });
         LinearLayout collections=a.tablet()?picks:split?left:right;
         LinearLayout heading2=section(collections,"推荐歌单");
@@ -171,7 +218,7 @@ final class DailyHome extends ScrollView {
         listHint=hint(collections,()->{
             if(!internet)a.openPlaylists();
             else if(bili() && !MusicAccount.saved(a.platform()))a.platforms().show();
-            else if(!loadingLists){listRetries=0;requestedLists=false;bind();}
+            else if(!listLoad.loading){listLoad.reset();bind();}
         });
         if(a.tablet()){
             recent=a.column();a.add(content,recent,FILL,WRAP,0);
@@ -242,18 +289,13 @@ final class DailyHome extends ScrollView {
         long elapsed=android.os.SystemClock.elapsedRealtime();
         if(elapsed-lastDateCheck<1000)return;
         lastDateCheck=elapsed;
-        if(internet && bili() && isShown()){
-            if(retrySongs>0 && elapsed>=retrySongs)requestedSongs=false;
-            if(retryLists>0 && elapsed>=retryLists)requestedLists=false;
-            if(!requestedSongs || !requestedLists)bind();
-        }
         LocalDate now=LocalDate.now();
         if(!now.equals(day)){
             day=now;bindDate();songBatch=listBatch=0;
             a.catalog().cancelHome();
             resetOnline();
             bind();
-        }
+        }else if(isShown() && a.ambientForeground())requestDue();
     }
     void bind(){
         PlayerService p=a.player();if(p==null || !p.ready())return;
@@ -262,26 +304,21 @@ final class DailyHome extends ScrollView {
         for(Playlist pl:p.playlists())if(!pl.ids.isEmpty())personal.add(pl);
         Playlist liked=p.playlist(Playlist.FAVORITES);
         if(!liked.ids.isEmpty())personal.add(liked);
-        boolean needSongs=internet && !requestedSongs && !loadingSongs;
-        boolean needLists=internet && !requestedLists && !loadingLists;
-        if(needSongs){
-            retrySongs=0;requestedSongs=loadingSongs=true;
-            if(bili() && online.isEmpty())online=Bilibili.recentVideos();
-        }
-        if(needLists){retryLists=0;requestedLists=loadingLists=true;}
-        if(needSongs || needLists)a.catalog().requestHome(needSongs,needLists,this);
+        requestDue();
         bindSongs();bindLists();bindHistory(p);
     }
     void resetOnline(){
-        requestedSongs=requestedLists=loadingSongs=loadingLists=listsFailed=false;
-        retrySongs=retryLists=songRetries=listRetries=0;
+        dailyLoad.reset();songLoad.reset();listLoad.reset();
         recommendations=Collections.emptyList();
         landscape.setTag(null);landscape.setImageDrawable(MusicArtwork.panorama(a.palette,0));
         online=Collections.emptyList();albums=Collections.emptyList();
         rail.scrollTo(0,0);
     }
     void onlineSongs(List<Track> result,boolean personal){
-        retrySongs=songRetries=0;loadingSongs=false;online=result;
+        if(!recommendations.isEmpty())return;
+        if(result.isEmpty()){songsFailed(personal,new java.io.IOException("Empty recommendations"));return;}
+        if(personal)dailyLoad.success();
+        songLoad.success();online=result;
         recommendations=personal?result:Collections.emptyList();
         if(!recommendations.isEmpty()){
             Track first=result.get(0);
@@ -290,14 +327,19 @@ final class DailyHome extends ScrollView {
         if(a.homeShowing())bindSongs();
     }
     void onlineLists(List<CloudMusic.Playlist> result){
-        retryLists=listRetries=0;listsFailed=loadingLists=false;albums=result;
+        // An account can legitimately own no folders or playlists.
+        if(result.isEmpty() && !bili() && !(a.platform()==MusicPlatform.KUGOU && KugouApi.personal())){
+            listsFailed(new java.io.IOException("Empty featured playlists"));return;
+        }
+        listLoad.success();albums=result;
         if(a.homeShowing())bindLists();
     }
     private void bindSongs(){
         PlayerService p=a.player();if(p==null || !p.ready())return;
         boolean useCloud=internet && (!online.isEmpty() || p.library().isEmpty());
         daily.setVisibility(internet?VISIBLE:GONE);
-        daily.setText(a.platform()==MusicPlatform.BILIBILI?"发现视频  ›":KugouApi.publicFeed(a.platform())?
+        boolean loadingSongs=connected && dailyLoad.pending() && wantsDaily();
+        daily.setText(!connected && wantsDaily() && recommendations.isEmpty()?"等待联网…":a.platform()==MusicPlatform.BILIBILI?"发现视频  ›":KugouApi.publicFeed(a.platform())?
                 loadingSongs?"读取中…":recommendations.isEmpty()?"重新加载  ›":"今日精选  ›":!MusicAccount.saved(a.platform())?"登录看日推  ›":
                 loadingSongs?"读取日推…":recommendations.isEmpty()?"重试日推  ›":"每日推荐  ›");
         Collection<Track> pool=useCloud?online:p.library();
@@ -306,7 +348,7 @@ final class DailyHome extends ScrollView {
         play.setVisibility(mix.isEmpty()?GONE:VISIBLE);
         songAction.setVisibility(pool.size()>1?VISIBLE:GONE);
         songHint.setVisibility(mix.isEmpty()?VISIBLE:GONE);
-        songHint.setText(!internet?"导入本地音乐，开启今日随听":loadingSongs || retrySongs>0?(bili()?"正在加载视频…":"正在寻找歌曲…"):"暂时没有在线推荐，轻点重试");
+        songHint.setText(!internet?"导入本地音乐，开启今日随听":!connected?"联网后自动加载歌曲":loadingSongs || songLoad.pending()?(bili()?"正在加载视频…":"正在寻找歌曲…"):"暂时没有在线推荐，轻点重试");
         for(int i=0;i<mix.size();i++){
             MainActivity.SongRow row;
             LinearLayout lane=lanes[i%lanes.length];
@@ -352,9 +394,9 @@ final class DailyHome extends ScrollView {
         int n=chosen.size()+cloud.size();
         listAction.setVisibility(n>1?VISIBLE:GONE);
         listHint.setVisibility(n==0?VISIBLE:GONE);
-        listHint.setText(!internet?"新建歌单或收藏歌曲，丰富你的每日推荐":loadingLists || retryLists>0?
+        listHint.setText(!internet?"新建歌单或收藏歌曲，丰富你的每日推荐":!connected?"联网后自动加载歌单":listLoad.pending()?
                 (bili()?"正在读取收藏夹…":"正在寻找歌单…"):bili() && !MusicAccount.saved(a.platform())?"登录哔哩哔哩查看收藏夹":
-                bili() && !listsFailed?"暂无收藏夹，轻点刷新":"暂时没有在线歌单，轻点重试");
+                bili() && !listLoad.failed?"暂无收藏夹，轻点刷新":"暂时没有在线歌单，轻点重试");
         rail.setVisibility(n==0?GONE:VISIBLE);
         for(int i=0;i<n;i++){
             Card c;

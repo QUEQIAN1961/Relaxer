@@ -179,21 +179,13 @@ final class Bilibili {
         return videos(query("space/wbi/arc/search","mid",""+mid,"pn","1","ps","20","order","pubdate")
                 .getJSONObject("list").optJSONArray("vlist"));
     }
-    static boolean transientHomeFailure(Exception error){
-        if(error instanceof MusicHttp.HttpError){
-            int status=((MusicHttp.HttpError)error).status;
-            return status==408 || status>=500 && status<=599;
-        }
-        if(error instanceof CloudMusic.StreamError)return false;
-        return error instanceof IOException || error instanceof JSONException;
-    }
     static List<Track> homeVideos(Transport publicFeed)throws IOException,JSONException{
         // The public charts need no account. Only the favorites rail needs a login.
         try{
             List<Track> items=videos(data(publicFeed.load("web-interface/popular?pn=1&ps=30").json()).optJSONArray("list"));
             if(!items.isEmpty())return items;
         }catch(IOException | JSONException unavailable){
-            if(!transientHomeFailure(unavailable) || Thread.currentThread().isInterrupted())throw unavailable;
+            if(!MusicHttp.transientHomeFailure(unavailable) || Thread.currentThread().isInterrupted())throw unavailable;
         }
         return videos(data(publicFeed.load("web-interface/ranking/v2?rid=3&type=all").json()).optJSONArray("list"));
     }

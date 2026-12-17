@@ -37,12 +37,12 @@ public final class SessionProbe extends Instrumentation {
             if(path.contains("popular"))throw new MusicHttp.HttpError(503);
             return populated;
         }).get(0).id==video.id);
-        check(!Bilibili.transientHomeFailure(new MusicHttp.HttpError(412)));
-        check(!Bilibili.transientHomeFailure(new MusicHttp.HttpError(429)));
+        check(!MusicHttp.transientHomeFailure(new MusicHttp.HttpError(412)));
+        check(!MusicHttp.transientHomeFailure(new MusicHttp.HttpError(429)));
         try{
             Bilibili.homeVideos(path->{check(path.contains("popular"));return verify;});
             throw new AssertionError("verification must be respected");
-        }catch(CloudMusic.StreamError blocked){check(Bilibili.needsVerification(blocked) && !Bilibili.transientHomeFailure(blocked));}
+        }catch(CloudMusic.StreamError blocked){check(Bilibili.needsVerification(blocked) && !MusicHttp.transientHomeFailure(blocked));}
         JSONObject folder=new JSONObject("{info:{},medias:[{cover:'//i0.hdslb.com/first.jpg'}]}");
         check(Bilibili.folderCover(folder).equals("https://i0.hdslb.com/first.jpg"));
         folder.getJSONObject("info").put("cover","https://i1.hdslb.com/own.jpg");

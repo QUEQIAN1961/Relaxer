@@ -370,10 +370,12 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         bound = bindService(new Intent(this, PlayerService.class), connection, BIND_AUTO_CREATE);
+        home.start(handler);
         handler.post(tick);
     }
     @Override protected void onStop() {
         discover.cancelSelection();
+        home.stop();
         handler.removeCallbacks(tick);
         picture.clear();lines.stopBrowsing();
         if (service != null) { service.feedback(null); service.listen(null); service.saveOnExit(); }
