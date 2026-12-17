@@ -43,6 +43,8 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("interaction".equals(phase)) interaction(result);
             else if (phase.startsWith("launchTab")) checkLaunch(Integer.parseInt(phase.substring(9)),result);
             else if ("partRestore".equals(phase)) partRestore(result);
+            else if ("word45Live".equals(phase)) word45Live(result);
+            else if ("word45".equals(phase)) word45(result);
             else if ("home44".equals(phase)) home44(result);
             else if ("rail43".equals(phase)) rail43(result);
             else if ("lyricStress".equals(phase)) lyricStress(result);
@@ -160,6 +162,98 @@ public final class PlaybackProbe extends Instrumentation {
         require(view.getVisibility()==(mode==0&&body.isEmpty()?android.view.View.GONE:android.view.View.VISIBLE),
                 "no empty badge-only row");
     }
+    private void word45Live(Bundle result)throws Exception{
+        bindAndLaunch();
+        Class<?> cloud=loader.loadClass(context.getPackageName()+".CloudMusic");
+        Class<?> track=loader.loadClass(context.getPackageName()+".Track");
+        Class<?> lyrics=loader.loadClass(context.getPackageName()+".Lyrics");
+        Constructor<?> ctor=track.getDeclaredConstructor(long.class,String.class,String.class,String.class,long.class,String.class);
+        ctor.setAccessible(true);
+        Object net=ctor.newInstance(1413464902L,"test","","",0L,"");
+        Object yrc=method(cloud,"lyrics",track).invoke(null,net);
+        result.putBoolean("neteaseNative",(Boolean)field(yrc,"hasWords"));
+        Object title=ctor.newInstance(186016L,"test","","",0L,"");
+        Object empty=method(lyrics,"parse",byte[].class).invoke(null,(Object)new byte[0]);
+        Method community=method(cloud,"community",track,lyrics);
+        Object ttml=community.invoke(null,title,empty);
+        result.putBoolean("neteaseTTML",(Boolean)field(ttml,"hasWords"));
+        Class<?> platform=loader.loadClass(context.getPackageName()+".MusicPlatform");
+        Constructor<?> qqCtor=track.getDeclaredConstructor(platform,long.class,String.class,String.class,
+                String.class,long.class,String.class,String.class,String.class,int.class);
+        qqCtor.setAccessible(true);
+        Object qq=qqCtor.newInstance(platform.getEnumConstants()[1],97773L,"test","","",0L,"","0039MnYb0qxYhV","",0);
+        Object qt=community.invoke(null,qq,empty);
+        result.putBoolean("qqTTML",(Boolean)field(qt,"hasWords"));
+        Object qrc=method(cloud,"lyrics",track).invoke(null,qq);
+        result.putBoolean("qqTimed",(Boolean)field(qrc,"timed"));
+        result.putBoolean("qqNative",(Boolean)field(qrc,"hasWords"));
+        require(result.getBoolean("neteaseNative") && result.getBoolean("neteaseTTML") && result.getBoolean("qqTTML"),"network lyric samples");
+    }
+    private void word45(Bundle result)throws Exception{
+        bindAndLaunch();
+        Class<?> lyrics=loader.loadClass(context.getPackageName()+".Lyrics");
+        Class<?> view=field(activity,"lines").getClass();
+        String script="[0,1000](0,1000,0)前奏\n[1000,5000](1000,1200,0)月光(2200,1400,0)落在(3600,2400,0)遥远的山间\n[6000,1000](6000,1000,0)晚安";
+        Method parse=method(lyrics,"parse",byte[].class);
+        Object song=parse.invoke(null,(Object)script.getBytes("UTF-8"));
+        Object plain=parse.invoke(null,(Object)"[00:00]前奏\n[00:01]月光落在遥远的山间\n[00:06]晚安".getBytes("UTF-8"));
+        Method bind=method(view,"bind",lyrics),position=method(view,"position",int.class);
+        SharedPreferences settings=context.getSharedPreferences("sound",0);
+        boolean had=settings.contains("wordMode");
+        int old=settings.getInt("wordMode",0);
+        android.view.View lines=ui(()->{
+            Constructor<?> ctor=view.getDeclaredConstructor(activity.getClass(),Runnable.class);
+            ctor.setAccessible(true);
+            android.view.View v=(android.view.View)ctor.newInstance(activity,(Runnable)()->{});
+            v.setBackgroundColor(0xfff6f5fb);
+            activity.addContentView(v,new android.view.ViewGroup.LayoutParams(-1,-1));
+            return v;
+        });
+        try{
+            android.widget.ListView list=(android.widget.ListView)field(lines,"list");
+            for(int mode:new int[]{0,1,2}){
+                for(Object sample:new Object[]{song,plain}){
+                    ui(()->{
+                        settings.edit().putInt("wordMode",mode).apply();
+                        bind.invoke(lines,sample);
+                        position.invoke(lines,1750);
+                        return null;
+                    });
+                    await(()->list.getChildCount()>1 && (int)field(lines,"focus")==1,"centered lyric");
+                    Thread.sleep(250);
+                    boolean expected=mode==0 || (mode==1 && sample==song);
+                    int[] counts=new int[2];
+                    for(int i=0;i<2;i++){
+                        int moment=i==0?1750:4900;
+                        counts[i]=ui(()->{
+                            position.invoke(lines,moment);
+                            android.view.View row=list.getChildAt(1-list.getFirstVisiblePosition());
+                            android.widget.TextView text=(android.widget.TextView)field(row,"original");
+                            require((field(text,"timing")!=null)==expected,"timing mode "+mode);
+                            android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(text.getWidth(),text.getHeight(),android.graphics.Bitmap.Config.ARGB_8888);
+                            text.draw(new android.graphics.Canvas(image));
+                            int colored=0;
+                            for(int y=0;y<image.getHeight();y++)for(int x=0;x<image.getWidth();x++)
+                                if(android.graphics.Color.alpha(image.getPixel(x,y))>210)colored++;
+                            image.recycle();
+                            return colored;
+                        });
+                        if(mode==0 && sample==song)layoutCapture("word45-"+i);
+                    }
+                    require(expected?counts[1]>counts[0]+20:counts[1]==counts[0],"highlight sweep "+Arrays.toString(counts));
+                }
+            }
+            result.putBoolean("sixHighlightCases",true);
+        }finally{
+            ui(()->{
+                ((android.view.ViewGroup)lines.getParent()).removeView(lines);
+                SharedPreferences.Editor restore=settings.edit();
+                if(had)restore.putInt("wordMode",old);else restore.remove("wordMode");
+                require(restore.commit(),"restore lyric preference before instrumentation exits");
+                return null;
+            });
+        }
+    }
     private void home44(Bundle result)throws Exception{
         bindAndLaunch();
         Object home=field(activity,"home"),catalog=field(activity,"discover"),picker=field(activity,"platforms");
@@ -253,7 +347,7 @@ public final class PlaybackProbe extends Instrumentation {
                 method(home.getClass(),"onlineLists",List.class).invoke(home,Collections.singletonList(collection));
                 android.widget.LinearLayout rec=(android.widget.LinearLayout)field(home,"cards");
                 android.widget.LinearLayout songs=(android.widget.LinearLayout)field(home,"songRows");
-                require(rec.getChildCount()==1&&songs.getChildCount()==1,"actual home fixture ready");
+                require(rec.getChildCount()==1&&((List<?>)field(home,"mix")).size()==1,"actual home fixture ready");
                 method(discovery.getClass(),"showFeatured",List.class).invoke(discovery,Collections.singletonList(collection));
                 android.widget.LinearLayout rails=(android.widget.LinearLayout)field(discovery,"cards");
                 Object row=rc.newInstance(activity);

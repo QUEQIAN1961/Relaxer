@@ -197,13 +197,24 @@ final class QQMusic {
         return found;
     }
     static Lyrics lyrics(Track song)throws IOException,JSONException {
+        try{
+            Lyrics words=lyrics(song,1);
+            if(words.timed || words.instrumental)return words;
+        }catch(IOException | JSONException unavailable){
+            if(Thread.currentThread().isInterrupted())throw unavailable;
+        }
+        return lyrics(song,0);
+    }
+    private static Lyrics lyrics(Track song,int qrc)throws IOException,JSONException{
         JSONObject result=data("music.musichallSong.PlayLyricInfo","GetPlayLyricInfo",
-                new JSONObject().put("songID",song.cloudId).put("songMID",song.mid).put("qrc",0)
+                new JSONObject().put("songID",song.cloudId).put("songMID",song.mid).put("qrc",qrc)
                         .put("trans",1).put("roma",0).put("crypt",0).put("lrc",1).put("type",0),MusicAccount.current(QQ));
-        return decodeLyrics(result.optString("lyric")).translated(decodeLyrics(result.optString("trans")));
+        Lyrics words=decodeLyrics(result.optString("qrc"));
+        if(!words.hasWords)words=decodeLyrics(result.optString("lyric"));
+        return words.translated(decodeLyrics(result.optString("trans")));
     }
     private static Lyrics decodeLyrics(String lyric){
-        try{return Lyrics.parse(lyric.trim().startsWith("[")||lyric.contains("\n")?lyric.getBytes(StandardCharsets.UTF_8):
+        try{return Lyrics.parse(lyric.trim().startsWith("[")||lyric.trim().startsWith("<")||lyric.contains("\n")?lyric.getBytes(StandardCharsets.UTF_8):
                 Base64.decode(lyric,Base64.DEFAULT));}
         catch(IllegalArgumentException bad){return Lyrics.parse(null);}
     }

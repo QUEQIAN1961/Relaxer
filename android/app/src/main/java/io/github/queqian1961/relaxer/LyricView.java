@@ -19,6 +19,33 @@ final class LyricView extends FrameLayout {
     private android.animation.ValueAnimator glide;
     private final Runnable recenter=()->{if(browsing)select();else if(!fingerDown)follow(false);};
     private int focus=-1,playing=-2;
+    private int wordMode;
+    private long anchor;
+    private long stampMs,lyricMs;
+    private boolean advancing;
+    // Interpolate between real media samples. A delayed update cannot advance through a stall.
+    private final Runnable frame=new Runnable(){
+        @Override public void run(){
+            if(!advancing || !isShown() || !a.ambientForeground()){advancing=false;return;}
+            long delta=android.os.SystemClock.uptimeMillis()-stampMs;
+            if(delta>300){advancing=false;return;}
+            advance(anchor+delta);
+            postOnAnimation(this);
+        }
+    };
+    void pauseClock(){advancing=false;removeCallbacks(frame);}
+    void sync(int ms,boolean running){
+        anchor=(long)ms-a.lyricDelay();stampMs=android.os.SystemClock.uptimeMillis();advance(anchor);
+        if(!running || wordMode==2 || wordMode==1 && !lyrics.hasWords || !a.motion() || !isShown()){pauseClock();return;}
+        if(!advancing){advancing=true;postOnAnimation(frame);}
+    }
+    String timingLabel(){
+        if(lyrics==null || !lyrics.timed)return "暂无同步时间轴";
+        if(wordMode==2)return "逐行高亮";
+        if(lyrics.hasWords)return "原生逐字时间轴";
+        if(wordMode==0)for(WordTiming t:lyrics.timings)if(t!=null)return "智能逐字 · 根据行时间估算";
+        return "逐行高亮 · 当前歌词缺少逐字时间";
+    }
     private final Runnable resume=()->{if(browsing && !fingerDown)follow(true);};
 
     LyricView(MainActivity owner,Runnable cover){
@@ -114,9 +141,11 @@ final class LyricView extends FrameLayout {
         // Translating or switching to a shorter song can otherwise invalidate its target.
         list.setAdapter(null);
         lyrics=value;playing=-2;focus=-1;
+        wordMode=a.sound().getInt("wordMode",0);
         list.setAdapter(adapter);
     }
     void stopBrowsing(){
+        pauseClock();
         removeCallbacks(resume);removeCallbacks(recenter);
         browsing=fingerDown=false;stopGlide();
         marker.animate().cancel();marker.setVisibility(GONE);
@@ -124,10 +153,19 @@ final class LyricView extends FrameLayout {
         for(int i=0;i<list.getChildCount();i++)
             style(list.getChildAt(i),list.getFirstVisiblePosition()+i,false);
     }
-    void position(int ms){
+    void position(int ms){advance((long)ms-a.lyricDelay());}
+    private void advance(long ms){
         if(lyrics==null || !lyrics.timed)return;
-        int next=lyrics.indexAt(ms-a.lyricDelay());
-        if(next==playing)return;
+        lyricMs=ms;
+        int next=lyrics.indexAt(lyricMs);
+        if(next==playing){
+            if(playing>=0 && wordMode!=2){
+                int first=list.getFirstVisiblePosition(),last=Math.min(playing,first+list.getChildCount()-1);
+                for(int i=last;i>=first && lyrics.times.get(playing).equals(lyrics.times.get(i));i--)
+                    ((LyricRow)list.getChildAt(i-first)).sweep(true);
+            }
+            return;
+        }
         boolean animate=playing>=0 && Math.abs(next-playing)<5;
         playing=next;
         if(!browsing && !fingerDown)follow(animate);else restyle();
@@ -144,6 +182,7 @@ final class LyricView extends FrameLayout {
         LyricRow row=(LyricRow)t;
         a.palette.text(row.original,lyrics.timed && active?ACCENT:INK);
         a.palette.text(row.translation,lyrics.timed && active?ACCENT:MUTED);
+        row.sweep(active);
         if(row.getParent()==list)row.edges();
         t.animate().cancel();
         if(animate && a.motion())t.animate().scaleX(scale).scaleY(scale).alpha(alpha).setDuration(235).start();
@@ -219,7 +258,10 @@ final class LyricView extends FrameLayout {
         if(!fingerDown)postDelayed(resume,3000);
     }
     private final class LyricRow extends LinearLayout {
-        private final TextView original, translation;
+        private final VocalLine original;
+        private final TextView translation;
+        private WordTiming timing;
+        void sweep(boolean active){original.highlight(active?timing:null,lyricMs);}
         private final LyricEdge.Line originalEdge,translationEdge;
         // Original and translated text never overlap, so opacity needs no extra layer.
         @Override public boolean hasOverlappingRendering(){return false;}
@@ -228,7 +270,7 @@ final class LyricView extends FrameLayout {
             setOrientation(VERTICAL);
             boolean large=a.tablet()&&a.landscape()&&a.getResources().getConfiguration().screenWidthDp>=960;
             a.pad(this,48,large?18:14);
-            original=line(large?28:23,INK,true);
+            original=(VocalLine)line(large?28:23,INK,true);
             translation=line(large?19:16,MUTED,false);
             originalEdge=edge.new Line(original);
             translationEdge=edge.new Line(translation);
@@ -238,7 +280,7 @@ final class LyricView extends FrameLayout {
             addView(translation,gap);
         }
         private TextView line(int sp,Tone color,boolean strong){
-            TextView text=a.label("",sp,color,strong);
+            TextView text=strong?a.styleLabel(new VocalLine(a),"",sp,color,true):a.label("",sp,color,false);
             text.setSingleLine(false);
             text.setEllipsize(null);
             text.setGravity(Gravity.CENTER);
@@ -278,7 +320,10 @@ final class LyricView extends FrameLayout {
             int split=line.indexOf('\n');
             original.setText(split<0?line:line.substring(0,split));
             String translated=split<0?"":line.substring(split+1);
-            if(a.lyricMode()==2 && !translated.isEmpty())original.setText(translated);
+            boolean translationOnly=a.lyricMode()==2 && !translated.isEmpty();
+            if(translationOnly)original.setText(translated);
+            timing=lyrics.timed && !translationOnly && wordMode!=2?lyrics.timings.get(index):null;
+            if(timing!=null && timing.estimated && wordMode==1)timing=null;
             translation.setText(translated);
             translation.setVisibility(translated.isEmpty() || a.lyricMode()!=0?GONE:VISIBLE);
         }

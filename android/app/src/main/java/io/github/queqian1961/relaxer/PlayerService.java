@@ -533,6 +533,7 @@ public final class PlayerService extends Service {
     Track current() { return lookup(queue.current()); }
     Bitmap cover() { return cover; }
     Lyrics lyrics() { return lyrics; }
+    boolean lyricRunning(){return playing && prepared && !initialSeek && wantsPlay;}
     boolean active() { return wantsPlay; }
     int mode() { return queue.mode(); }
     int position() {
@@ -671,7 +672,7 @@ public final class PlayerService extends Service {
                     changed();
                 });
             } catch (IOException ex) {
-                main.post(() -> message("请选择4MiB以内的LRC或文本歌词"));
+                main.post(() -> message("请选用4MiB以内的LRC、TTML、明文逐字或文本歌词"));
             }
         });
     }
@@ -720,6 +721,14 @@ public final class PlayerService extends Service {
             lyricsRequest=details.submit(()->{
                 Lyrics parsed=CloudMusic.lyrics(art);
                 main.post(()->{if(!destroyed && revision==artRevision && lyrics.lines.isEmpty()){lyrics=parsed;changed();}});
+                if(sound().getBoolean("communityLyrics",false) && sound().getInt("wordMode",0)!=2){
+                    Lyrics better=CloudMusic.community(art,parsed);
+                    if(better!=parsed)main.post(()->{
+                        if(!destroyed && revision==artRevision && lyrics==parsed && sound().getBoolean("communityLyrics",false)){
+                            lyrics=better;changed();
+                        }
+                    });
+                }
             });
             if(t.cloudId!=0)return;
         }

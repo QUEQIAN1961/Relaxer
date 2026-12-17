@@ -360,6 +360,32 @@ final class CloudMusic {
         return null;
     }
 
+    private static Lyrics lyricField(JSONObject data,String name){
+        JSONObject value=data.optJSONObject(name);
+        return Lyrics.parse(value==null?null:value.optString("lyric").getBytes(StandardCharsets.UTF_8));
+    }
+    static Lyrics neteaseLyrics(JSONObject data){
+        Lyrics original=lyricField(data,"yrc");
+        if(!original.hasWords)original=lyricField(data,"lrc");
+        Lyrics translation=lyricField(data,"ytlrc");
+        if(!translation.timed)translation=lyricField(data,"tlyric");
+        return original.translated(translation);
+    }
+    static Lyrics community(Track track,Lyrics base){
+        if(track.cloudId<=0 || base.hasWords || base.instrumental || Thread.currentThread().isInterrupted())return base;
+        String key=track.platform==MusicPlatform.NETEASE?"ncm":track.platform==MusicPlatform.QQ?"qq":null;
+        if(key==null)return base;
+        try{
+            String path="https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/"+key+"-lyrics/"+track.cloudId+".ttml";
+            Lyrics parsed=Lyrics.parse(MusicHttp.fetch(path,null,null,1024*1024).bytes);
+            if(parsed.hasWords && (!base.bilingual || parsed.bilingual))return parsed;
+            if(parsed.hasWords){
+                Lyrics merged=parsed.translated(base.translationLines());
+                if(merged.bilingual)return merged;
+            }
+        }catch(IOException | RuntimeException ignored){ /* Keep provider lyrics on a miss. */ }
+        return base;
+    }
     static Lyrics lyrics(Track track) {
         long id=track.cloudId;
         try {
@@ -367,12 +393,14 @@ final class CloudMusic {
             if(track.platform==MusicPlatform.KUGOU)return Kugou.lyrics(track);
             if(track.platform==MusicPlatform.QISHUI)return Qishui.lyrics(track);
             if(track.platform==MusicPlatform.QQ)return QQMusic.lyrics(track);
-            JSONObject data=json("song/lyric?id="+id+"&lv=-1&tv=-1",null);
-            JSONObject lrc=data.optJSONObject("lrc"),tr=data.optJSONObject("tlyric");
-            if(lrc!=null){
-                Lyrics original=Lyrics.parse(lrc.optString("lyric").getBytes(StandardCharsets.UTF_8));
-                return tr==null?original:original.translated(Lyrics.parse(tr.optString("lyric").getBytes(StandardCharsets.UTF_8)));
+            try{
+                JSONObject data=json("song/lyric/v1?id="+id+"&lv=-1&tv=-1&yv=-1&ytv=-1&rv=-1&yrv=-1",null);
+                Lyrics result=neteaseLyrics(data);
+                if(result.timed || result.instrumental)return result;
+            }catch(IOException | JSONException unavailable){
+                if(Thread.currentThread().isInterrupted())return Lyrics.parse(null);
             }
+            return neteaseLyrics(json("song/lyric?id="+id+"&lv=-1&tv=-1",null));
         } catch (IOException | JSONException | RuntimeException ignored) {}
         return Lyrics.parse(new byte[0]);
     }

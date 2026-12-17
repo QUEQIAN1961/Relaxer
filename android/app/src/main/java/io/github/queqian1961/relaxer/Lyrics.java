@@ -24,13 +24,19 @@ public final class Lyrics {
     public final boolean instrumental;
     public final boolean bilingual;
 
-    private static final class Row implements Comparable<Row> {
+    final List<WordTiming> timings;
+    final boolean hasWords;
+    static final class Row implements Comparable<Row> {
         final long time;
         final String text;
 
-        Row(long time, String text) {
-            this.time = time;
-            this.text = text;
+        WordTiming timing;
+        List<WordTiming.Unit> open;
+        long tail;
+        Row(long time,String text){this(time,text,null);}
+        Row(long time,String text,WordTiming timing){this.time=time;this.text=text;this.timing=timing;}
+        Row(long time,String text,WordTiming timing,List<WordTiming.Unit> open,long tail){
+            this(time,text,timing);this.open=open;this.tail=tail;
         }
 
         @Override public int compareTo(Row other) { return Long.compare(time, other.time); }
@@ -40,7 +46,18 @@ public final class Lyrics {
         List<String> text = new ArrayList<>(rows.size());
         List<Long> stamps = new ArrayList<>(rows.size());
         boolean marker = false, words = false;
-        for (Row row : rows) {
+        List<WordTiming> clocks=new ArrayList<>(rows.size());
+        boolean nativeTiming=false;
+        for(int i=0;i<rows.size();i++){
+            Row row=rows.get(i);
+            long next=i+1<rows.size()?rows.get(i+1).time:-1;
+            if(row.open!=null && next>row.tail && next-row.tail<=8000){
+                int from=row.open.isEmpty()?0:row.open.get(row.open.size()-1).to;
+                row.open.add(new WordTiming.Unit(from,row.text.length(),row.tail,next));
+                row.timing=WordTiming.exact(row.open);
+            }
+            if(row.timing!=null && !row.timing.estimated)nativeTiming=true;
+            clocks.add(row.timing!=null || !timed?row.timing:WordTiming.estimate(row.text,row.time,next));
             text.add(row.text);
             stamps.add(row.time);
             String value = row.text.trim();
@@ -50,6 +67,8 @@ public final class Lyrics {
             }
         }
         instrumental = marker && !words;
+        timings=Collections.unmodifiableList(clocks);
+        hasWords=nativeTiming && !instrumental;
         this.timed = timed && !instrumental;
         this.bilingual = bilingual && !instrumental;
         lines = instrumental ? Collections.singletonList("纯音乐，请欣赏") : Collections.unmodifiableList(text);
@@ -74,6 +93,12 @@ public final class Lyrics {
     public static Lyrics parse(byte[] data) {
         String source = decode(data);
         if (source.startsWith("\ufeff")) source = source.substring(1);
+        if(source.trim().startsWith("<") && (source.contains("<tt ") || source.contains("<tt>") || source.contains("<tt\n") || source.contains("<tt\r")))
+            return Ttml.parse(source);
+        if(source.contains("LyricContent=\"")){
+            int from=source.indexOf("LyricContent=\"")+14,end=source.indexOf('"',from);
+            if(end>from)source=source.substring(from,end).replace("&#10;","\n").replace("&#13;","").replace("&amp;","&");
+        }
         Matcher offsetTag = OFFSET.matcher(source);
         long offset = 0;
         if (offsetTag.find()) {
@@ -87,6 +112,8 @@ public final class Lyrics {
         for (String raw : source.split("\n")) {
             String line = raw.trim();
             if (line.isEmpty() || META.matcher(line).find() || OFFSET.matcher(line).find()) continue;
+            Row nativeLine=WordTiming.nativeRow(line,offset);
+            if(nativeLine!=null){synced.add(nativeLine);continue;}
             Matcher stamp = STAMP.matcher(line);
             if (!stamp.find()) {
                 if (synced.isEmpty()) plain.add(new Row(-1, line));
@@ -100,7 +127,7 @@ public final class Lyrics {
                     String fraction = stamp.group(3);
                     int millis = fraction == null ? 0 : Integer.parseInt((fraction + "00").substring(0, 3));
                     long time = Math.addExact(Math.multiplyExact(minutes, 60000L), seconds * 1000 + millis);
-                    synced.add(new Row(Math.max(0, Math.addExact(time, offset)), value));
+                    synced.add(WordTiming.lrc(Math.max(0,Math.addExact(time,offset)),value,offset));
                 } catch (NumberFormatException | ArithmeticException invalidStamp) {
                     // Skip this timestamp only. Other timestamps on the same line remain usable.
                 }
@@ -112,11 +139,25 @@ public final class Lyrics {
         return new Lyrics(timed ? synced : plain, timed, source.contains("relaxer-bilingual"));
     }
 
+    static Lyrics timedRows(List<Row> rows,boolean translated){
+        Collections.sort(rows);
+        return new Lyrics(rows,!rows.isEmpty(),translated);
+    }
+
+    Lyrics translationLines(){
+        List<Row> result=new ArrayList<>();
+        for(int i=0;i<lines.size();i++){
+            String text=lines.get(i);int cut=text.indexOf('\n');
+            if(cut>=0)result.add(new Row(times.get(i),text.substring(cut+1)));
+        }
+        return timedRows(result,false);
+    }
+
     /** Attach a provider translation only to the closest original line, allowing rounding drift. */
     public Lyrics translated(Lyrics translation) {
         if(!timed || translation==null || !translation.timed)return this;
         List<Row> result=new ArrayList<>(lines.size());
-        for(int i=0;i<lines.size();i++)result.add(new Row(times.get(i),lines.get(i)));
+        for(int i=0;i<lines.size();i++)result.add(new Row(times.get(i),lines.get(i),timings.get(i)));
         boolean added=false;
         for(int i=0;i<translation.lines.size();i++){
             String value=translation.lines.get(i).trim();
@@ -127,7 +168,7 @@ public final class Lyrics {
             Row original=result.get(index);
             if(Math.abs(original.time-time)>300 || original.text.trim().isEmpty()
                     || original.text.contains("\n") || original.text.trim().equals(value))continue;
-            result.set(index,new Row(original.time,original.text+"\n"+value));
+            result.set(index,new Row(original.time,original.text+"\n"+value,original.timing));
             added=true;
         }
         return added?new Lyrics(result,true,true):this;

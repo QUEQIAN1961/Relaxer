@@ -18,8 +18,6 @@ final class Qishui {
     private static final String SHARE="https://www.qishui.com/share/";
     private static final String SEARCH="https://api.qishui.com/luna/pc/search/";
     private static final Pattern ID=Pattern.compile("[1-9][0-9]{14,18}");
-    private static final Pattern KRC=Pattern.compile("(?m)^\\[(\\d{1,9}),\\d+\\](.*)$");
-    private static final Pattern WORD=Pattern.compile("<\\d+,\\d+(?:,\\d+)?>");
     private static final Object INDEX=new Object();
     private static final Map<String,Song> recent=bounded(600);
     private static final Map<Long,CloudMusic.Playlist> lists=bounded(120);
@@ -518,15 +516,7 @@ final class Qishui {
     private static Lyrics parseLyrics(JSONObject lyric){
         String original=text(lyric,"content");
         if(original.isEmpty())return Lyrics.parse(null);
-        Matcher line=KRC.matcher(original);
-        StringBuilder timed=new StringBuilder();
-        while(line.find()){
-            int ms=Integer.parseInt(line.group(1));
-            String words=WORD.matcher(line.group(2)).replaceAll("").trim();
-            if(!words.isEmpty())timed.append(String.format(Locale.ROOT,"[%02d:%02d.%03d]",ms/60000,ms/1000%60,ms%1000))
-                    .append(words).append('\n');
-        }
-        Lyrics result=Lyrics.parse((timed.length()>0?timed.toString():original).getBytes(StandardCharsets.UTF_8));
+        Lyrics result=Lyrics.parse(original.getBytes(StandardCharsets.UTF_8));
         String cn=text(lyric.optJSONObject("translations"),"cn");
         return cn.isEmpty()?result:result.translated(Lyrics.parse(cn.getBytes(StandardCharsets.UTF_8)));
     }

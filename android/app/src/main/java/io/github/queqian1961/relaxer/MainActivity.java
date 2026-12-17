@@ -363,7 +363,7 @@ public final class MainActivity extends Activity {
         if(discover!=null)discover.resumePinned();
     }
     @Override protected void onPause(){
-        lightingResumed=false;refreshAmbientLight();
+        lightingResumed=false;refreshAmbientLight();lines.pauseClock();
         if(discover!=null)discover.suspendPinned();
         super.onPause();
     }
@@ -754,7 +754,7 @@ public final class MainActivity extends Activity {
         badgeText(label,provider,area,playlist,false,text);
     }
     void playlistCredit(TextView label,CloudMusic.Playlist p,int area){
-        String count=p.count<0?tablet()?p.platform.title:"":p.count+(p.platform==MusicPlatform.BILIBILI?" 个视频":" 首歌曲");
+        String count=p.count<0?"":p.count+(p.platform==MusicPlatform.BILIBILI?" 个视频":" 首歌曲");
         providerCredit(label,p.platform,area,true,count);
     }
     void catalogCredit(TextView label,CatalogItem item,int area){
@@ -1170,7 +1170,9 @@ public final class MainActivity extends Activity {
         return ripple;
     }
     TextView label(String s, int size, Tone color, boolean bold) {
-        TextView t = new TextView(this);
+        return styleLabel(new TextView(this),s,size,color,bold);
+    }
+    TextView styleLabel(TextView t,String s,int size,Tone color,boolean bold){
         t.setText(s);
         t.setTextSize(size);
         palette.text(t,color);
@@ -2190,10 +2192,14 @@ public final class MainActivity extends Activity {
         option(panel,R.drawable.wave,"WAV · PCM",()->service.convert(t,true));
         presentSheet();
     }
+    void lyricStyleChanged(){lines.bind(displayedLyrics);updateTime();}
     int lyricMode(){return preferences.getInt("lyricMode",0);}
     int lyricDelay(){return preferences.getInt("delay."+currentId,0)-(service==null?0:service.lyricOffset());}
     private void lyricSettings(Track t){
         LinearLayout panel=sheetContent("歌词 · "+t.title);
+        String status=lines.timingLabel();
+        TextView timing=label(status,13,MUTED,false);
+        pad(timing,21,0);add(panel,timing,FILL,34,0);
         String[] modes={"全部","原文","中文译文"};
         LinearLayout bar=row();add(panel,bar,FILL,48,0);margin(bar,16,0,16,8);
         for(int i=0;i<modes.length;i++){
@@ -2563,7 +2569,7 @@ public final class MainActivity extends Activity {
         }
         lines=new LyricView(this,()->toggleStage());
         lyricPane.addView(lines,new FrameLayout.LayoutParams(FILL,FILL));
-        TextView link=lyricLink=label("关联LRC或文本歌词",16,INK,true);
+        TextView link=lyricLink=label("关联歌词文件",16,INK,true);
         link.setGravity(Gravity.CENTER);
         buttonBg(link,SOFT,25);
         link.setOnClickListener(v -> {
@@ -2726,7 +2732,7 @@ public final class MainActivity extends Activity {
         sub.setText(artistLine);
         detailMenu.setImageResource(R.drawable.more);
         detailMenu.setContentDescription("歌曲操作");
-        lyricLink.setText(t.isBili()?"查看视频分P":t.cloudId>0 ? "在"+t.platform.title+"查看歌词" : "关联LRC或文本歌词");
+        lyricLink.setText(t.isBili()?"查看视频分P":t.cloudId>0 ? "在"+t.platform.title+"查看歌词" : "关联歌词文件");
         boolean active=service.active();
         for(ImageButton button:new ImageButton[]{transport,miniPlay}){
             button.setImageResource(active?R.drawable.pause:R.drawable.play);
@@ -2811,7 +2817,7 @@ public final class MainActivity extends Activity {
         elapsed.setText(time(ms));
         total.setText(time(duration));
         if(!lyricsVisible() || displayedLyrics==null || !displayedLyrics.timed) return;
-        lines.position(ms);
+        lines.sync(ms,service.lyricRunning() && lightingResumed);
     }
     private static final int KUGOU_LIST=19,QISHUI_LIST=20;
     void importQishuiList(){pick(QISHUI_LIST);}

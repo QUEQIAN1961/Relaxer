@@ -342,6 +342,7 @@ final class SettingsView extends LinearLayout {
                 for(int n=0;n<row.getChildCount();n++)selected((TextView)row.getChildAt(n),multi?(next&(1<<n))!=0:next==n);
                 if(page==CLOUD)a.refreshMarks();
                 if(key.equals("animationMode"))a.refreshAmbientLight();
+                if(key.equals("wordMode"))a.lyricStyleChanged();
             });
             a.add(row,button,0,43,1);
             if(i>0)a.margin(button,6,0,0,0);
@@ -367,6 +368,12 @@ final class SettingsView extends LinearLayout {
             a.option(panel,R.drawable.reset,"恢复系统字体",a::resetFont);
             a.presentSheet();
         });
+        heading("歌词高亮");
+        LinearLayout lyrics=panel();
+        choices(lyrics,"wordMode",0,false,"自动逐字","仅原生逐字","逐行");
+        note(content,"自动优先使用原生时间轴，缺失时按字词估时。时间不足时整行高亮。译文按行同步。");
+        toggle(lyrics,R.drawable.lyrics,ACCENT,"AMLL 社区逐字歌词","communityLyrics",false,()->{});
+        note(content,"开启后，网易云、QQ音乐缺少逐字歌词时，用歌曲编号向 GitHub 查询 AMLL 歌词库。下次加载歌曲时生效。");
         heading("动画效果");
         LinearLayout animation=panel();
         choices(animation,"animationMode",a.animations(),false,"全量动画","少量动画","关闭动画");
