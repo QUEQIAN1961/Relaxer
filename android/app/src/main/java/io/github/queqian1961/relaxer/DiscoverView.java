@@ -378,7 +378,7 @@ final class DiscoverView extends LinearLayout {
                 break;
             case MotionEvent.ACTION_MOVE:
                 if(!eligible)break;
-                if(!pulling && (pullRemaining>0 || dx>a.dp(10) || dy< -a.dp(6) || list.canScrollVertically(-1))){eligible=false;break;}
+                if(!pulling && (pullRemaining>0 || (dx>a.dp(10) && dx>Math.abs(dy)) || dy< -a.dp(6) || list.canScrollVertically(-1))){eligible=false;break;}
                 if(!pulling && dy>a.dp(12) && dy>dx*1.5f){
                     MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
                     super.dispatchTouchEvent(cancel);cancel.recycle();
@@ -429,14 +429,15 @@ final class DiscoverView extends LinearLayout {
         final MusicPlatform provider=a.platform();
         pullRemaining=feed==0?2:3;
         pull.setAlpha(1);pull.setText("正在刷新推荐…");pull.setVisibility(VISIBLE);
-        reload(true,true);
+        RecommendationBatch batch=new RecommendationBatch(feed==0?songs:pages.get("feed:0"),cards,provider);
+        reload(true,true,batch);
         list.setTranslationY(a.dp(43));
         loadPlaylists(true,generation);
         if(feed!=0){
             Map<String,Integer> affinity=recentAffinity();
             recommendRefresh=requests.submit(()->{
                 List<Track> result=null;
-                try{result=recommend(provider,affinity,true);}
+                try{result=recommend(provider,affinity,true,batch);}
                 catch(Exception ignored){/* preserve the last list */}
                 List<Track> fresh=result;
                 main.post(()->{
@@ -448,6 +449,7 @@ final class DiscoverView extends LinearLayout {
         }
     }
     private void failure(Exception error){
+        setChartLoading(false);
         failed=true;
         if(bili() && (!query.isEmpty() || detail!=null) && error instanceof java.io.IOException
                 && Bilibili.needsVerification((java.io.IOException)error)){
@@ -896,16 +898,17 @@ final class DiscoverView extends LinearLayout {
         if(active && direction!=0)a.enter(list,direction,0);
     }
     private void reload(boolean refresh){reload(refresh,false);}
-    private void reload(boolean refresh,boolean sameHeader){
+    private void reload(boolean refresh,boolean sameHeader){reload(refresh,sameHeader,null);}
+    private void reload(boolean refresh,boolean sameHeader,RecommendationBatch batch){
         suspendPinned();shownPinned=null;pinChecked=false;
-        if(!sameHeader||!refresh)cancelPull();
-        final long pullToken=refresh&&sameHeader?pullGeneration:-1;
+        if(batch==null)cancelPull();
+        final long pullToken=batch!=null?pullGeneration:-1;
         a.dismissKeyboard();
         cancelSelection();
         remember();
         pageKey=key();
         if(active)playlistBackdrop(null);
-        if(refresh){pages.remove(pageKey);anchors.remove(pageKey);}
+        if(refresh){if(batch==null)pages.remove(pageKey);anchors.remove(pageKey);}
         if(feedRequest!=null)feedRequest.cancel(true);
         int direction=slide;slide=0;
         int generation=++revision;
@@ -952,7 +955,7 @@ final class DiscoverView extends LinearLayout {
             loadPinned(new PinnedCache.Scope(source(),collection),direction);
             return;
         }
-        List<Track> cached=detail==null && !accountList?pages.get(pageKey):null;
+        List<Track> cached=!refresh && detail==null && !accountList?pages.get(pageKey):null;
         if(cached!=null){displayResults(cached,direction,sameHeader);return;}
         // Do not collapse a partially scrolled list to one header while waiting for the network.
         setChartLoading(sameHeader);
@@ -967,10 +970,7 @@ final class DiscoverView extends LinearLayout {
         final long id=collection;
         final int chart=Math.max(0,feed-1);
         boolean personal=landing && feed==0;
-        Map<String,Integer> affinity=new HashMap<>();
-        if(personal && player!=null)for(Track recent:player.history()){
-            if(!recent.artist.isEmpty())affinity.merge(recent.artist,1+recent.playCount,Integer::sum);
-        }
+        Map<String,Integer> affinity=personal?recentAffinity():Collections.emptyMap();
         MusicPlatform platform=source();
         MusicShare share=MusicShare.parse(text);
         if(platform==MusicPlatform.QISHUI && share!=null && share.shortLink){
@@ -994,7 +994,7 @@ final class DiscoverView extends LinearLayout {
                 CatalogItem.Detail info=entity==null?null:entity.load(platform);
                 MusicAccount owner=accountList?MusicAccount.current(platform):null;
                 List<Track> result=accountList?Qishui.accountTracks(owner,id):info!=null?info.songs:id==DAILY?CloudMusic.daily(a,platform):
-                        personal?recommend(platform,affinity,refresh):
+                        personal?recommend(platform,affinity,refresh,batch):
                         landing && platform==MusicPlatform.BILIBILI && chart==0?Bilibili.homeVideos():
                         CloudMusic.songs(platform,chart,id,text);
                 main.post(()->{
@@ -1002,7 +1002,10 @@ final class DiscoverView extends LinearLayout {
                     if(info!=null)description.setText(info.description);
                     else if(accountList){if(owner!=MusicAccount.current(platform))return;}
                     else if(!result.isEmpty() && result.size()<=500)pages.put(pageKey,result);
-                    if(pullToken>=0&&result.isEmpty()&&!songs.isEmpty())setChartLoading(false);
+                    if(pullToken>=0&&result.isEmpty()&&!songs.isEmpty()){
+                        setChartLoading(false);
+                        a.notice("没有获取到新内容，保留已有内容");
+                    }
                     else displayResults(result,direction,sameHeader);
                     pullDone(pullToken);
                 });
@@ -1028,7 +1031,12 @@ final class DiscoverView extends LinearLayout {
                 List<CloudMusic.Playlist> result=CloudMusic.featured(platform,refresh);
                 main.post(()->{
                     if(closed || generation!=featuredRevision)return;
-                    if(!refresh||!result.isEmpty())showFeatured(result);
+                    if(refresh && platform!=MusicPlatform.BILIBILI && result.size()>1 && cards.getChildCount()>0
+                            && result.get(0).id==((CloudMusic.Playlist)cards.getChildAt(0).getTag()).id){
+                        List<CloudMusic.Playlist> rotated=new ArrayList<>(result);
+                        Collections.rotate(rotated,-Math.min(3,result.size()/2));
+                        showFeatured(rotated);
+                    }else if(!refresh||!result.isEmpty())showFeatured(result);
                     pullDone(pullToken);
                 });
             } catch(Exception ignored){main.post(()->{if(generation==featuredRevision)pullDone(pullToken);});}
@@ -1360,8 +1368,23 @@ final class DiscoverView extends LinearLayout {
         if(homeLists!=null)homeLists.cancel(true);
         pages.remove(listKey(a.platform(),DAILY));
     }
-    private List<Track> recommend(MusicPlatform platform,Map<String,Integer> affinity,boolean refresh)throws Exception{
-        if(MusicAccount.saved(platform) && platform!=MusicPlatform.BILIBILI){
+    // Snapshot the visible batch on the UI thread before refreshing the cards in parallel.
+    private static final class RecommendationBatch {
+        final Set<Long> previous=new LinkedHashSet<>();
+        final long playlist;
+        RecommendationBatch(List<Track> tracks,android.view.ViewGroup cards,MusicPlatform platform){
+            if(tracks!=null)for(Track t:tracks)previous.add(t.id);
+            int count=cards.getChildCount();
+            // Bilibili cards are the user's folders, not recommendation sources.
+            playlist=count==0 || platform==MusicPlatform.BILIBILI?0:
+                    ((CloudMusic.Playlist)cards.getChildAt(ThreadLocalRandom.current().nextInt(count)).getTag()).id;
+        }
+    }
+    private List<Track> recommend(MusicPlatform platform,Map<String,Integer> affinity,boolean refresh,
+                                  RecommendationBatch batch)throws Exception{
+        boolean dailyAvailable=MusicAccount.saved(platform) && platform!=MusicPlatform.BILIBILI;
+        // Keep the original daily order on first visit. Pulls sample a recommendation playlist instead.
+        if(batch==null && dailyAvailable){
             try{
                 List<Track> daily=CloudMusic.daily(a,platform);
                 if(!daily.isEmpty())return daily;
@@ -1369,16 +1392,29 @@ final class DiscoverView extends LinearLayout {
         }
         List<Track> pool=new ArrayList<>();
         try{
-            List<CloudMusic.Playlist> picks=CloudMusic.featured(platform,refresh);
-            if(!picks.isEmpty()){
-                CloudMusic.Playlist pick=picks.get(new Random().nextInt(picks.size()));
-                pool.addAll(CloudMusic.songs(platform,0,pick.id,""));
+            long id=batch==null?0:batch.playlist;
+            if(batch==null){
+                List<CloudMusic.Playlist> picks=CloudMusic.featured(platform,refresh);
+                if(!picks.isEmpty())id=picks.get(ThreadLocalRandom.current().nextInt(picks.size())).id;
             }
+            if(id>0)pool.addAll(CloudMusic.songs(platform,0,id,""));
         }catch(Exception unavailable){if(Thread.currentThread().isInterrupted())throw unavailable;}
+        if(batch!=null && dailyAvailable && pool.stream().allMatch(t->batch.previous.contains(t.id))){
+            try{pool.addAll(CloudMusic.daily(a,platform));}
+            catch(Exception unavailable){if(Thread.currentThread().isInterrupted())throw unavailable;}
+        }
         if(pool.isEmpty())pool.addAll(platform==MusicPlatform.BILIBILI?
                 Bilibili.homeVideos():CloudMusic.songs(platform,1,0,""));
+        return rankRecommendations(pool,affinity,batch==null?Collections.emptySet():batch.previous);
+    }
+    static List<Track> rankRecommendations(List<Track> pool,Map<String,Integer> affinity,Set<Long> previous){
+        Set<Long> seen=new HashSet<>();
+        pool.removeIf(t->!seen.add(t.id));
         Collections.shuffle(pool);
-        pool.sort(Comparator.comparingInt((Track t)->affinity.getOrDefault(t.artist,0)).reversed());
+        pool.sort(Comparator.comparing((Track t)->previous.contains(t.id))
+                .thenComparing(Comparator.comparingInt((Track t)->affinity.getOrDefault(t.artist,0)).reversed()));
+        if(pool.size()>1 && !previous.isEmpty() && pool.get(0).id==previous.iterator().next())
+            Collections.swap(pool,0,1);
         return new ArrayList<>(pool.subList(0,Math.min(pool.size(),40)));
     }
     void requestHome(boolean needDaily,boolean needSongs,boolean needLists,DailyHome home){

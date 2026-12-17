@@ -544,6 +544,18 @@ public final class PlaybackProbe extends Instrumentation {
         Object list=item.newInstance(guest,id,"独立缓存验收","");
         Object song=track.newInstance(guest,81800119L,"固定缓存哨兵","演示","",1000L,"","81800119","",0);
         Object scope=scopeConstructor.newInstance(guest,id),cache=field(catalog,"pinnedCache");
+        Object fresh=track.newInstance(guest,81800120L,"新曲","新人","",1000L,"","81800120","",0);
+        Method rank=method(catalog.getClass(),"rankRecommendations",List.class,Map.class,Set.class);
+        Set<Long> previous=new LinkedHashSet<>();
+        previous.add((Long)field(song,"id"));
+        List<?> next=(List<?>)rank.invoke(null,new ArrayList<>(Arrays.asList(song,fresh,song)),
+                Collections.singletonMap("演示",100),previous);
+        require(next.size()==2 && next.get(0)==fresh,"unseen tracks before previous daily favorites, deduplicated");
+        previous.add((Long)field(fresh,"id"));
+        next=(List<?>)rank.invoke(null,new ArrayList<>(Arrays.asList(song,fresh)),
+                Collections.singletonMap("演示",100),previous);
+        require(next.get(0)==fresh,"avoid repeating first track on identical response");
+        result.putBoolean("recommendationBatch",true);
         Object playlists=field(activity,"playlists");
         List<Object> bookmarks=(List<Object>)field(playlists,"bookmarks");
         android.widget.TextView pull=(android.widget.TextView)field(catalog,"pull");
@@ -564,6 +576,9 @@ public final class PlaybackProbe extends Instrumentation {
             ui(()->{
                 Future<?> current=(Future<?>)field(catalog,"feedRequest");
                 if(current!=null)current.cancel(true);
+                method(catalog.getClass(),"setChartLoading",boolean.class).invoke(catalog,true);
+                method(catalog.getClass(),"failure",Exception.class).invoke(catalog,new IOException("offline"));
+                require(!(boolean)field(catalog,"changingChart"),"failure releases pull gesture");
                 // Drive the real parent touch dispatcher, not the internal refresh method.
                 int expected=(int)field(catalog,"featuredRevision");
                 long now=SystemClock.uptimeMillis();
@@ -571,7 +586,7 @@ public final class PlaybackProbe extends Instrumentation {
                 float y=((android.view.View)field(catalog,"header")).getBottom()+20;
                 for(int action:new int[]{0,2,1}){
                     android.view.MotionEvent event=android.view.MotionEvent.obtain(now,now+(action==0?0:180),
-                       action,x,action==0?y:y+browser.getHeight()*.28f,0);
+                       action,action==0?x:x+browser.getWidth()*.06f,action==0?y:y+browser.getHeight()*.28f,0);
                     browser.dispatchTouchEvent(event);event.recycle();
                 }
                 require((int)field(catalog,"featuredRevision")==expected+1&&
