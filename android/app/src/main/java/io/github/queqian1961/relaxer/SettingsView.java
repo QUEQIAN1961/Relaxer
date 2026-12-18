@@ -377,25 +377,41 @@ final class SettingsView extends LinearLayout {
     }
     void reload(){int y=offset();show(page,0);restoreScroll(page,y);}
     private void choices(LinearLayout box,String key,int fallback,boolean multi,String... labels){
+        choiceRow(box,key,fallback,multi,0,labels);
+    }
+    private void choiceRow(LinearLayout box,String key,int fallback,boolean multi,int offset,String... labels){
         LinearLayout row=a.row();a.add(box,row,FILL,48,0);a.margin(row,10,4,10,6);
         int value=prefs.getInt(key,fallback);
         for(int i=0;i<labels.length;i++){
-            int option=i;
-            TextView button=chip(labels[i],multi?(value&(1<<i))!=0:value==i);
+            int option=offset+i;
+            TextView button=chip(labels[i],multi?(value&(1<<option))!=0:value==i);
             button.setTextSize(getResources().getConfiguration().screenWidthDp<370?12:14);
             button.setOnClickListener(v->{
                 int next=multi?prefs.getInt(key,fallback)^(1<<option):option;
                 prefs.edit().putInt(key,next).apply();
-                for(int n=0;n<row.getChildCount();n++)selected((TextView)row.getChildAt(n),multi?(next&(1<<n))!=0:next==n);
+                for(int n=0;n<row.getChildCount();n++)selected((TextView)row.getChildAt(n),multi?(next&(1<<(offset+n)))!=0:next==n);
                 if(page==CLOUD)a.refreshMarks();
                 if(key.equals("animationMode"))a.refreshAmbientLight();
                 if(key.equals("wordMode"))a.lyricStyleChanged();
-                if(key.equals("miniOrientations"))a.updateChrome();
+                if(key.startsWith("miniSeek") || key.startsWith("hideDock"))a.updateChrome();
                 if(key.equals("phoneFullscreen"))a.refreshStatusBar();
             });
             a.add(row,button,0,43,1);
             if(i>0)a.margin(button,6,0,0,0);
         }
+    }
+    private void barSettings(String orientation,String suffix){
+        heading(orientation+" · 可多选");
+        LinearLayout box=panel();
+        barLabel(box,"迷你播放器进度条");
+        choices(box,"miniSeek"+suffix,a.timelineDefault(),true,"Dock栏收起时","Dock栏显示时");
+        barLabel(box,"隐藏Dock栏");
+        choices(box,"hideDock"+suffix,8,true,"首页歌单","发现页歌单","个人页歌单");
+        choiceRow(box,"hideDock"+suffix,8,true,3,"本地个人","云端个人");
+    }
+    private void barLabel(LinearLayout box,String text){
+        TextView label=a.label(text,15,INK,true);
+        a.add(box,label,FILL,30,0);a.margin(label,16,6,12,0);
     }
     private void style(){
         appearanceSelector();
@@ -420,8 +436,8 @@ final class SettingsView extends LinearLayout {
             a.option(panel,R.drawable.reset,"恢复系统字体",a::resetFont);
             a.presentSheet();
         });
-        heading("迷你播放器 · 可多选");
-        choices(panel(),"miniOrientations",3,true,"竖屏","横屏");
+        barSettings("竖屏","Port");
+        barSettings("横屏","Land");
         heading("歌词高亮");
         LinearLayout lyrics=panel();
         choices(lyrics,"wordMode",0,false,"自动逐字","仅原生逐字","逐行");

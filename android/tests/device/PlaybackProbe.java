@@ -1678,10 +1678,54 @@ public final class PlaybackProbe extends Instrumentation {
         });
         Thread.sleep(180);
     }
+    // Exercise source-page routing without relying on live account or playlist responses.
+    private void checkDockRoutes(SharedPreferences prefs,String key)throws Exception{
+        Object discover=field(activity,"discover"),lists=field(activity,"playlists");
+        Method hidden=method(activity.getClass(),"hidePageDock");
+        Object[] owners={activity,activity,discover,discover,discover,discover,discover,lists,lists};
+        String[] keys={"page","collectionOrigin","collection","profile","fromProfile","searching","returnQuery","selected","fromHome"};
+        Object[] old=new Object[keys.length];
+        for(int i=0;i<keys.length;i++)old[i]=field(owners[i],keys[i]);
+        try{
+            for(int bit:new int[]{1,2,4,8,16}){
+                prefs.edit().putInt(key,bit).apply();
+                setField(activity,"page",1);
+                setField(discover,"profile",false);
+                setField(discover,"fromProfile",false);
+                setField(discover,"searching",false);
+                setField(discover,"returnQuery","");
+                for(int origin:new int[]{0,1,3,6}){
+                    setField(activity,"collectionOrigin",origin);
+                    setField(discover,"collection",origin==0?-1L:42L);
+                    require((boolean)hidden.invoke(activity)==(bit==(origin==0?1:origin==1?2:4)),"cloud playlist origin "+origin);
+                }
+                setField(activity,"collectionOrigin",3);
+                setField(discover,"fromProfile",true);
+                require((boolean)hidden.invoke(activity)==(bit==4),"cloud profile playlist");
+                setField(discover,"fromProfile",false);
+                setField(discover,"collection",0L);
+                setField(discover,"profile",true);
+                require((boolean)hidden.invoke(activity)==(bit==16),"cloud profile");
+                setField(activity,"page",3);
+                setField(lists,"selected",42L);
+                for(boolean home:new boolean[]{true,false}){
+                    setField(lists,"fromHome",home);
+                    require((boolean)hidden.invoke(activity)==(bit==(home?1:4)),"local playlist");
+                }
+                setField(activity,"page",6);
+                require((boolean)hidden.invoke(activity)==(bit==8),"local profile");
+            }
+        }finally{
+            for(int i=0;i<keys.length;i++)setField(owners[i],keys[i],old[i]);
+        }
+    }
     private void miniSwipe(Bundle result)throws Exception{
         bindAndLaunch();
         SharedPreferences prefs=context.getSharedPreferences("sound",0);
-        int mask=prefs.getInt("miniOrientations",-1);
+        boolean wide=activity.getResources().getConfiguration().orientation==2;
+        String suffix=wide?"Land":"Port",other=wide?"Port":"Land";
+        String seekKey="miniSeek"+suffix,dockKey="hideDock"+suffix;
+        Map<String,?> savedChoices=prefs.getAll();
         boolean saved=prefs.contains("miniSwipe"),old=prefs.getBoolean("miniSwipe",true);
         long id=8_999_900_052L;
         Class<?> track=loader.loadClass(context.getPackageName()+".Track");
@@ -1689,7 +1733,7 @@ public final class PlaybackProbe extends Instrumentation {
         Object second=fixture(track,id+1,"Second",32000);
         Object third=fixture(track,id+2,"Third",32000);
         try{
-            prefs.edit().remove("miniSwipe").remove("miniOrientations").commit();
+            prefs.edit().remove("miniSwipe").remove(seekKey).remove(dockKey).commit();
             ui(()->{
                 Object tracks=field(service,"tracks");
                 put(tracks,id,first);put(tracks,id+1,second);put(tracks,id+2,third);
@@ -1702,7 +1746,17 @@ public final class PlaybackProbe extends Instrumentation {
             android.view.View prev=named(bar,"上一首"),queue=named(bar,"播放队列");
             android.view.View play=(android.view.View)field(activity,"miniPlay"),title=(android.view.View)field(activity,"title");
             require(prev!=null && prev.isShown() && title.getWidth()>0 && named(bar,"下一首").isShown(),"mini controls");
-            snapshot51("mini53");
+            android.widget.TextView artist=(android.widget.TextView)field(activity,"artist");
+            ui(()->{
+                String longName="这是超长的中文测试歌曲和歌手名字用来验证文字末端渐隐效果不滚动不省略";
+                for(android.widget.TextView line:new android.widget.TextView[]{(android.widget.TextView)title,artist}){
+                    require(line.getEllipsize()==null && line.isHorizontalFadingEdgeEnabled(),"stationary text");
+                    line.setText(longName+longName);
+                }
+                return null;
+            });
+            Thread.sleep(240);
+            snapshot51("mini54");
             android.view.View group=(android.view.View)title.getParent();
             require(group==((android.view.View)field(activity,"artist")).getParent(),"shared metadata");
             CountDownLatch moving=new CountDownLatch(1);
@@ -1723,9 +1777,13 @@ public final class PlaybackProbe extends Instrumentation {
             miniInput(play,-76,false);
             await(()->currentId()==id+1 && (Boolean)field(service,"playing"),"play swipe next");
             miniInput(prev,0,false);
-            await(()->currentId()==id,"previous tap");
+            await(()->currentId()==id && (Boolean)field(service,"playing"),"previous tap starts audio");
             miniInput(play,-78,true);
-            require(currentId()==id && (Boolean)field(service,"playing"),"cancelled gesture");
+            ui(()->{
+                require(currentId()==id,"cancel changed track to "+currentId());
+                require((Boolean)field(service,"playing"),"cancel paused playback");
+                return null;
+            });
             prefs.edit().putBoolean("miniSwipe",false).commit();
             miniInput(title,-68,false);
             miniInput(play,-80,false);
@@ -1738,23 +1796,65 @@ public final class PlaybackProbe extends Instrumentation {
             }
             ui(()->{method(activity.getClass(),"drawerSettings",int.class).invoke(activity,4);return null;});
             Thread.sleep(500);
-            android.view.View header=named((android.view.View)field(activity,"settings"),"迷你播放器 · 可多选");
+            android.view.View header=named((android.view.View)field(activity,"settings"),(wide?"横屏":"竖屏")+" · 可多选");
             android.view.ViewGroup list=(android.view.ViewGroup)header.getParent();
             android.view.View card=list.getChildAt(list.indexOfChild(header)+1);
-            boolean wide=activity.getResources().getConfiguration().orientation==2;
-            int selected=3;
+            ui(()->{card.requestRectangleOnScreen(new android.graphics.Rect(0,0,card.getWidth(),card.getHeight()),true);return null;});
+            Thread.sleep(300);
+            snapshot51("choices54");
+            int selected=(int)method(activity.getClass(),"timelineDefault").invoke(activity);
             for(int bit:new int[]{1,2,1,2}){
-                ui(()->{named(card,bit==1?"竖屏":"横屏").performClick();return null;});
+                ui(()->{named(card,bit==1?"Dock栏收起时":"Dock栏显示时").performClick();return null;});
                 selected^=bit;
-                Thread.sleep(420);
-                require(prefs.getInt("miniOrientations",3)==selected && bar.isShown()==((selected&(wide?2:1))!=0),
-                        "visibility mask "+selected);
+                Thread.sleep(390);
+                require(prefs.getInt(seekKey,-1)==selected && bar.isShown() && seek.isShown()==((selected&1)!=0),
+                        "hidden dock timeline "+selected);
                 require(currentId()==id && (Boolean)field(service,"playing"),"visibility leaves playback active");
             }
+            String[] pages={"首页歌单","发现页歌单","个人页歌单","本地个人","云端个人"};
+            int mask=8;
+            for(int i:new int[]{0,1,2,3,4,3}){
+                ui(()->{named(card,pages[i]).performClick();return null;});
+                mask^=1<<i;
+                require(prefs.getInt(dockKey,-1)==mask,"independent dock bit "+i);
+            }
+            for(String key:new String[]{"miniSeek"+other,"hideDock"+other})
+                require(Objects.equals(savedChoices.get(key),prefs.getAll().get(key)),"other orientation unchanged");
+            ui(()->{method(activity.getClass(),"closeSettings").invoke(activity);return null;});
+            Thread.sleep(450);
+            android.view.View dock=(android.view.View)field(activity,"dock");
+            for(int flags:new int[]{0,1,2,3}){
+                ui(()->{
+                    prefs.edit().putInt(seekKey,flags).apply();
+                    method(activity.getClass(),"updateChrome").invoke(activity);return null;
+                });
+                Thread.sleep(390);
+                require(bar.isShown() && dock.isShown() && seek.isShown()==((flags&2)!=0),"visible dock timeline "+flags);
+            }
+            snapshot51("both54");
+            scrubMini(wide);
+            for(int flags:new int[]{31,0}){
+                ui(()->{
+                    prefs.edit().putInt(dockKey,flags).apply();
+                    method(activity.getClass(),"updateChrome").invoke(activity);
+                    method(activity.getClass(),"openStats").invoke(activity);
+                    return null;
+                });
+                Thread.sleep(420);
+                require(bar.isShown() && dock.isShown()==(flags==0),"local profile dock "+flags);
+                ui(()->{activity.onBackPressed();return null;});
+                Thread.sleep(420);
+                require(dock.isShown(),"dock returns");
+            }
+            ui(()->{checkDockRoutes(prefs,dockKey);return null;});
+            result.putBoolean("fiveDockRoutes",true);
             result.putBoolean("orientationChoices",true);
             result.putBoolean("miniSwipe",true);
         }finally{
-            if(mask<0)prefs.edit().remove("miniOrientations").commit();else prefs.edit().putInt("miniOrientations",mask).commit();
+            SharedPreferences.Editor restore=prefs.edit();
+            for(String key:new String[]{seekKey,dockKey})
+                if(savedChoices.containsKey(key))restore.putInt(key,(Integer)savedChoices.get(key));else restore.remove(key);
+            restore.commit();
             if(saved)prefs.edit().putBoolean("miniSwipe",old).commit();else prefs.edit().remove("miniSwipe").commit();
         }
     }

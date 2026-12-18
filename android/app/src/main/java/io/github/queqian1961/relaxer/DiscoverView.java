@@ -771,6 +771,7 @@ final class DiscoverView extends LinearLayout {
     }
     View content(){return list;}
     View heading(){return caption;}
+    boolean atPlaylist(){return !searching && (collection>0 || collection==DAILY);}
     boolean atProfile(){return profile && !searching;}
     boolean atRoot(){return !searching && atFeed();}
     boolean inProfile(){return profile || fromProfile || searchFromProfile;}
@@ -907,7 +908,7 @@ final class DiscoverView extends LinearLayout {
         cancelSelection();
         remember();
         pageKey=key();
-        if(active)playlistBackdrop(null);
+        if(active){playlistBackdrop(null);a.updateChrome();}
         if(refresh){if(batch==null)pages.remove(pageKey);anchors.remove(pageKey);}
         if(feedRequest!=null)feedRequest.cancel(true);
         int direction=slide;slide=0;

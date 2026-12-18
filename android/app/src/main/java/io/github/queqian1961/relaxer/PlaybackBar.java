@@ -14,7 +14,8 @@ final class PlaybackBar extends LinearLayout {
     private SettingsView settings;
     private boolean initialized,wantNav,wantPlayer;
     private float navFraction,playerFraction,fromNav,fromPlayer;
-    private int playerOffset;
+    private int playerOffset,options;
+    private float seekFraction,fromSeek,targetSeek;
 
     PlaybackBar(MainActivity owner){
         super(owner);
@@ -26,21 +27,26 @@ final class PlaybackBar extends LinearLayout {
             float t=(float)anim.getAnimatedValue();
             navFraction=fromNav+((wantNav?1:0)-fromNav)*t;
             playerFraction=fromPlayer+((wantPlayer?1:0)-fromPlayer)*t;
+            seekFraction=fromSeek+(targetSeek-fromSeek)*t;
             render(t>=1);
         });
     }
     void bind(View dock,View mini,SettingsView panel){nav=dock;player=mini;settings=panel;}
     void stop(){motion.cancel();}
     void show(boolean navigation,boolean playing,boolean animate){
-        if(initialized && navigation==wantNav && playing==wantPlayer){
+        int next=a.timelineOptions();
+        if(initialized && navigation==wantNav && playing==wantPlayer && options==next){
             if(!motion.isRunning() || animate)return;
         }
         motion.cancel();
-        wantNav=navigation;wantPlayer=playing;
+        wantNav=navigation;wantPlayer=playing;options=next;
+        targetSeek=(options&(navigation?2:1))!=0?1:0;
         if(!initialized || !animate){
+            seekFraction=targetSeek;
             initialized=true;navFraction=wantNav?1:0;playerFraction=wantPlayer?1:0;
             render(true);return;
         }
+        fromSeek=seekFraction;
         fromNav=navFraction;fromPlayer=playerFraction;
         motion.setDuration(a.fullMotion()?230:115);
         render(false);motion.start();
@@ -52,7 +58,7 @@ final class PlaybackBar extends LinearLayout {
         player.setVisibility(showPlayer?VISIBLE:GONE);
         setVisibility(showPlayer || (!sideRail && showNav)?VISIBLE:GONE);
         nav.setAlpha(navFraction);player.setAlpha(playerFraction);
-        if(!sideRail)a.miniTimeline(1-navFraction);
+        a.miniTimeline(seekFraction,options);
         if(sideRail){
             int width=a.dp(a.railWidth());
             int edge=Math.round(navFraction*width);

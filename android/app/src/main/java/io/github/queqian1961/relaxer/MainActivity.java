@@ -130,14 +130,14 @@ public final class MainActivity extends Activity {
         }
     }
     private int coverTone;
-    private ProgressBar miniProgress;
     private TabletNav tabletNav;
     private int railDirection;
     private TextView miniElapsed,miniTotal;
     private SeekBar miniSeek;
     private boolean miniDragging;
-    private LinearLayout phoneTimeline;
+    private LinearLayout miniStrip,miniTrack;
     private boolean inlineTimeline;
+    private int timelineIndex;
     private EditText search;
     private SeekBar seek;
     private FrameLayout lyricPane;
@@ -628,7 +628,7 @@ public final class MainActivity extends Activity {
         settings.restore(panel,0);
         settings.setVisibility(View.VISIBLE);
         updateChrome();
-        if(sideRail())settings.enterLandscape(page==STATS);
+        if(sideRail())settings.enterLandscape(hidePageDock());
         else enter(settings,tablet()?0:36,tablet()?30:0);
     }
     private void closeSettings(){
@@ -1126,6 +1126,23 @@ public final class MainActivity extends Activity {
         }
         if(root!=null)root.requestApplyInsets();
     }
+    int timelineDefault(){return tablet()?3:1;}
+    private int layoutChoice(String key,int fallback){
+        return preferences.getInt(key+(landscape()?"Land":"Port"),fallback);
+    }
+    private boolean hidePageDock(){
+        int section=0;
+        if(page==STATS)section=8;
+        else if(page==PLAYLISTS && playlists.selected!=Playlist.NONE)section=playlists.fromHome?1:4;
+        else if(page==DISCOVER){
+            if(discover.atProfile())section=16;
+            else if(discover.atPlaylist()){
+                int area=discover.collectionArea();
+                section=area==AREA_HOME?1:area==AREA_DISCOVER && collectionOrigin!=STATS?2:4;
+            }
+        }
+        return (layoutChoice("hideDock",8)&section)!=0;
+    }
     void updateChrome() {
         browseBackground.playlistBand(root.getPaddingTop()+dp(topHeight()+90),settingsActive());
         visible(controls,!(showingParts && keyboard));
@@ -1133,7 +1150,8 @@ public final class MainActivity extends Activity {
         // A single full-window crop extends behind the transparent status bar.
         // Settings may be the return destination even while the player owns the window.
         boolean settled=expanded && !playerTransition;
-        int sidebar=settingsActive()?settings.sidebarWidth():page==STATS?0:railWidth();
+        boolean hideDock=hidePageDock();
+        int sidebar=settingsActive()?settings.sidebarWidth():hideDock?0:railWidth();
         browseBackground.sidebar(sidebar==0?0:root.getPaddingLeft()+dp(sidebar),root.getPaddingTop());
         if(settled)details.setBackground(null);
         root.setBackground(settled?playerBackground:browseBackground);
@@ -1141,15 +1159,14 @@ public final class MainActivity extends Activity {
         visible(browser,!settled);
         visible(details,expanded || playerTransition);
         if(!expanded || service==null || service.current()==null)picture.clear();
-        boolean navigation=(!settingsActive() || settings.leavingLandscape()) && page!=STATS;
+        boolean navigation=(!settingsActive() || settings.leavingLandscape()) && !hideDock;
         if(sideRail()){
             FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)library.getLayoutParams();
-            int left=page==STATS?0:dp(railWidth());
+            int left=hideDock?0:dp(railWidth());
             if(lp.leftMargin!=left){lp.leftMargin=left;library.setLayoutParams(lp);}
         }
-        boolean showMini=(preferences.getInt("miniOrientations",3)&(landscape()?2:1))!=0;
         bottomBar.show(navigation && (sideRail() || !compact),
-                showMini && !compact && service!=null && service.current()!=null,
+                !compact && service!=null && service.current()!=null,
                 motion() && root.isLaidOut() && !expanded && !playerTransition);
         // The root paints both the status-bar pixels and the active page. Hide only
         // the underlying content while settings are open; no second colored surface.
@@ -1326,7 +1343,7 @@ public final class MainActivity extends Activity {
     private void buildDock() {
         dock = new LinearLayout(this){
             @Override public boolean onInterceptTouchEvent(MotionEvent event){
-                return settingsActive() || page==STATS || super.onInterceptTouchEvent(event);
+                return settingsActive() || hidePageDock() || super.onInterceptTouchEvent(event);
             }
         };
         dock.setGravity(Gravity.CENTER_VERTICAL);
@@ -1363,6 +1380,20 @@ public final class MainActivity extends Activity {
         d.setColors(new int[]{MusicArtwork.blend(palette.color(PANEL),coverTone,.1f),
                 palette.color(SOFT),palette.color(SELECTED)});
     }
+    private TextView miniLabel(int size,Tone tone,boolean bold){
+        TextView label=styleLabel(new TextView(this){
+            @Override protected float getLeftFadingEdgeStrength(){return 0;}
+            @Override protected float getRightFadingEdgeStrength(){
+                Layout text=getLayout();
+                int width=getWidth()-getCompoundPaddingLeft()-getCompoundPaddingRight();
+                return text!=null && text.getLineWidth(0)>width?1f:0f;
+            }
+        },"",size,tone,bold);
+        label.setEllipsize(null);
+        label.setHorizontalFadingEdgeEnabled(true);
+        label.setFadingEdgeLength(Math.round(label.getTextSize()));
+        return label;
+    }
     private void buildMini() {
         mini = new LinearLayout(this){
             private final android.graphics.Rect bounds=new android.graphics.Rect();
@@ -1386,7 +1417,7 @@ public final class MainActivity extends Activity {
                 if(action==MotionEvent.ACTION_DOWN){
                     startX=e.getRawX();startY=e.getRawY();startTrack=currentId;
                     horizontal=consumed=false;
-                    timeline=hit(miniSeek,e)||hit(miniProgress,e);
+                    timeline=hit(miniSeek,e);
                 }else if(action==MotionEvent.ACTION_POINTER_DOWN || action==MotionEvent.ACTION_CANCEL){
                     horizontal=miniDragging=false;
                     if(!consumed)cancelChild(e);
@@ -1422,7 +1453,7 @@ public final class MainActivity extends Activity {
         add(bottomBar, mini, besideDock ? 0 : FILL, WRAP, besideDock ? (narrowLandscape() ? 1.6f : 1.25f) : 0);
         if(tablet())margin(mini,16+gutter(),8,16+gutter(),sideRail()?10:2);
         else margin(mini, 12, landscape()?3:5, landscape() ? 0 : 12, landscape()?3:6);
-        LinearLayout strip = row();
+        LinearLayout strip = miniStrip = row();
         strip.setPadding(dp(9), 0, dp(5), 0);
         add(mini, strip, FILL, tablet()?68:landscape()?48:shortScreen() ? 52 : 60, 0);
         LinearLayout open = row();
@@ -1433,11 +1464,8 @@ public final class MainActivity extends Activity {
         add(open, thumb, 44, 44, 0);
         LinearLayout meta = column();
         pad(meta, tablet()?11:7, 0);
-        title = label("",15,INK,true);
-        title.setEllipsize(TextUtils.TruncateAt.MARQUEE);
-        title.setMarqueeRepeatLimit(-1);
-        title.setSelected(true);
-        artist = label("",12,MUTED,false);
+        title=miniLabel(15,INK,true);
+        artist=miniLabel(12,MUTED,false);
         add(meta,title,FILL,23,0);
         add(meta,artist,FILL,19,0);
         add(open,meta,0,WRAP,1);
@@ -1454,52 +1482,45 @@ public final class MainActivity extends Activity {
         pad(miniPlay,9,9);
         add(strip,miniPlay,48,48,0);
         add(strip,forward,slot,48,0);
-        if(!tablet() || contentWidth()>=660){
-            LinearLayout timeline=strip;
-            if(!tablet()){
-                inlineTimeline=besideDock && screenWidth()>=620;
-                timeline=phoneTimeline=row();
-                if(inlineTimeline)add(strip,timeline,0,48,1);
-                else add(mini,timeline,FILL,38,0);
-                phoneTimeline.setVisibility(View.GONE);
+        timelineIndex=strip.getChildCount();
+        miniTrack=row();
+        miniTrack.setVisibility(View.GONE);
+        miniElapsed=label("",tablet()?13:12,MUTED,false);miniTotal=label("",tablet()?13:12,MUTED,false);
+        miniElapsed.setGravity(Gravity.CENTER);miniTotal.setGravity(Gravity.CENTER);
+        miniSeek=new SeekBar(this);miniSeek.setContentDescription("迷你播放器进度");
+        palette.progress(miniSeek);pad(miniSeek,8,0);
+        miniSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            private long track;
+            public void onStartTrackingTouch(SeekBar s){track=currentId;miniDragging=true;}
+            public void onProgressChanged(SeekBar s,int value,boolean user){if(user)miniElapsed.setText(time(value));}
+            public void onStopTrackingTouch(SeekBar s){
+                if(miniDragging && service!=null && currentId==track)service.seek(s.getProgress());
+                miniDragging=false;
             }
-            miniElapsed=label("",tablet()?13:12,MUTED,false);miniTotal=label("",tablet()?13:12,MUTED,false);
-            miniElapsed.setGravity(Gravity.CENTER);miniTotal.setGravity(Gravity.CENTER);
-            miniSeek=new SeekBar(this);miniSeek.setContentDescription("迷你播放器进度");
-            palette.progress(miniSeek);pad(miniSeek,8,0);
-            miniSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-                private long track;
-                public void onStartTrackingTouch(SeekBar s){track=currentId;miniDragging=true;}
-                public void onProgressChanged(SeekBar s,int value,boolean user){if(user)miniElapsed.setText(time(value));}
-                public void onStopTrackingTouch(SeekBar s){
-                    if(miniDragging && service!=null && currentId==track)service.seek(s.getProgress());
-                    miniDragging=false;
-                }
-            });
-            int height=tablet()?48:FILL;
-            add(timeline,miniElapsed,58,height,0);
-            add(timeline,miniSeek,0,height,1.1f);
-            add(timeline,miniTotal,58,height,0);
-        }
+        });
+        add(miniTrack,miniElapsed,58,FILL,0);
+        add(miniTrack,miniSeek,0,FILL,1);
+        add(miniTrack,miniTotal,58,FILL,0);
         if(sideRail()&&contentWidth()>=800)add(strip,icon(R.drawable.equalizer,"均衡器",v->{if(settingsActive())settings.restore(SettingsView.EQ,0);else drawerSettings(SettingsView.EQ);}),48,48,0);
         add(strip,queueButton,slot,48,0);
-        miniProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        palette.progress(miniProgress);
-        miniProgress.setPadding(0,0,0,0);
-        if(phoneTimeline!=null || miniSeek==null)add(mini,miniProgress,FILL,3,0);
     }
-    // Spend the space released by the dock on a scrubbable timeline.
-    void miniTimeline(float amount){
-        if(phoneTimeline==null)return;
-        visible(phoneTimeline,amount>0);
-        visible(miniProgress,amount<1);
-        phoneTimeline.setAlpha(amount);
-        miniProgress.setAlpha(1-amount);
-        LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)phoneTimeline.getLayoutParams();
+    int timelineOptions(){return layoutChoice("miniSeek",timelineDefault());}
+    void miniTimeline(float amount,int options){
+        // A phone sharing a row with the dock needs a separate line for the scrubber.
+        boolean inline=tablet()?contentWidth()>=660:landscape() && screenWidth()>=620 && (options&2)==0;
+        if(miniTrack.getParent()==null || inlineTimeline!=inline){
+            if(miniTrack.getParent()!=null)((ViewGroup)miniTrack.getParent()).removeView(miniTrack);
+            inlineTimeline=inline;
+            if(inline){
+                miniStrip.addView(miniTrack,timelineIndex,new LinearLayout.LayoutParams(0,dp(48),1));
+            }else add(mini,miniTrack,FILL,38,0);
+        }
+        visible(miniTrack,amount>0);
+        miniTrack.setAlpha(amount);
+        LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)miniTrack.getLayoutParams();
         if(inlineTimeline)lp.weight=amount*1.15f;
         else lp.height=Math.round(dp(38)*amount);
-        miniProgress.getLayoutParams().height=Math.round(dp(3)*(1-amount));
-        phoneTimeline.requestLayout();
+        miniTrack.requestLayout();
     }
     private void toggle() { discover.cancelSelection(); if (service != null) service.toggle(); }
     private void previous() { discover.cancelSelection(); if(service!=null)service.previous(); }
@@ -2981,8 +3002,6 @@ public final class MainActivity extends Activity {
         if(homeShowing())home.tick();
         if(service==null || service.current()==null || dragging) return;
         int ms=service.position(),duration=service.duration();
-        miniProgress.setMax(Math.max(1,duration));
-        miniProgress.setProgress(ms);
         if(miniSeek!=null&&!miniDragging){
             miniSeek.setMax(Math.max(1,duration));miniSeek.setProgress(ms);miniSeek.setEnabled(duration>0);
             miniElapsed.setText(time(ms));miniTotal.setText(time(duration));
