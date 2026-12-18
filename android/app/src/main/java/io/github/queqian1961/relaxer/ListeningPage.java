@@ -31,7 +31,7 @@ final class ListeningPage extends FrameLayout {
         if(state!=null){
             type=state.getInt("listen.type");scope=state.getInt("listen.scope");order=state.getInt("listen.order");
         }
-        list=new ListView(a);list.setDivider(null);list.setVerticalScrollBarEnabled(false);
+        list=new PressFeedback.Rows(a);list.setDivider(null);list.setVerticalScrollBarEnabled(false);
         list.setSelector(android.R.color.transparent);a.watchCovers(list);
         addView(list,new LayoutParams(FILL,FILL));
         LinearLayout head=a.column();a.pad(head,16,0);
@@ -39,14 +39,14 @@ final class ListeningPage extends FrameLayout {
         a.add(head,card,FILL,WRAP,0);a.margin(card,0,6,0,14);
         LinearLayout info=a.row();a.pad(info,16,0);a.add(card,info,FILL,98,0);
         avatar=a.image(32);a.add(info,avatar,64,64,0);
-        avatar.setContentDescription("编辑头像");avatar.setOnClickListener(v->a.editProfile());
+        a.touchFeedback(avatar,32);avatar.setContentDescription("编辑头像");avatar.setOnClickListener(v->a.editProfile());
         LinearLayout words=a.column();a.add(info,words,0,WRAP,1);a.margin(words,14,0,6,0);
         name=a.label("",21,INK,true);signature=a.label("",14,MUTED,false);
         signature.setSingleLine(false);signature.setMaxLines(2);
         a.add(words,name,FILL,32,0);a.add(words,signature,FILL,WRAP,0);
         TextView edit=a.label("编辑",14,ACCENT,true);edit.setGravity(Gravity.CENTER);
         a.add(info,edit,54,40,0);a.buttonBg(edit,SELECTED,18);edit.setOnClickListener(v->a.editProfile());
-        words.setOnClickListener(v->a.editProfile());
+        a.touchFeedback(words,12);words.setOnClickListener(v->a.editProfile());
         identity();
         LinearLayout grid=a.row();a.add(card,grid,FILL,72,0);
         String[] labels={"有效播放","听过歌曲","听过歌单"};

@@ -136,6 +136,65 @@ public final class PlaybackProbe extends Instrumentation {
         });
         result.putBoolean("pinchCropAndReset",true);
     }
+    private void pressAndCancel(android.view.View row,String label){
+        int[] at=new int[2];row.getLocationOnScreen(at);
+        float x=at[0]+row.getWidth()/2f,y=at[1]+row.getHeight()/2f;
+        long t=SystemClock.uptimeMillis();
+        for(int action:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_CANCEL}){
+            MotionEvent e=MotionEvent.obtain(t,t,action,x,y,0);
+            try{activity.dispatchTouchEvent(e);}finally{e.recycle();}
+            require(row.isPressed()==(action==MotionEvent.ACTION_DOWN),label+" immediate pressed/cancel state "+action);
+        }
+    }
+    private void settingsFeedback(Bundle result)throws Exception{
+        Class<?> m=activity.getClass();
+        android.view.View settings=(android.view.View)field(activity,"settings");
+        SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        boolean had=prefs.contains("phoneFullscreen");
+        int initial=prefs.getInt("phoneFullscreen",0);
+        boolean tablet=ui(()->(boolean)method(m,"tablet").invoke(activity));
+        ui(()->{method(m,"drawerSettings",int.class).invoke(activity,0);return null;});
+        Thread.sleep(400);
+        ui(()->{
+            android.view.View entry=findText(settings,"界面与交互");
+            if(!(Boolean)field(settings,"split"))entry=(android.view.View)entry.getParent();
+            else entry=((android.view.View[])field(settings,"sections"))[4];
+            pressAndCancel(entry,"settings");
+            if(!(Boolean)field(settings,"split"))entry.performClick();
+            return null;
+        });
+        Thread.sleep(350);
+        ui(()->{
+            require(findText(settings,"全屏")==null,"no redundant fullscreen chip");
+            require(findText(settings,"背景流光")!=null && findText(settings,"AMLL 社区逐字歌词")!=null,
+                    "controls retained");
+            if(tablet)require(findText(settings,"平板全屏显示")!=null,"tablet switch retained");
+            else{
+                android.view.View portrait=findText(settings,"竖屏"),landscape=findText(settings,"横屏");
+                require(((android.view.ViewGroup)portrait.getParent()).getChildCount()==2,"only two orientations");
+                int mask=initial;
+                try{
+                    for(int bit:new int[]{1,2,1,2}){
+                        (bit==1?portrait:landscape).performClick();mask^=bit;
+                        require(prefs.getInt("phoneFullscreen",-1)==mask &&
+                                portrait.isSelected()==((mask&1)!=0) && landscape.isSelected()==((mask&2)!=0)
+                                && (boolean)method(m,"immersiveMode").invoke(activity)==
+                                ((mask&((boolean)method(m,"landscape").invoke(activity)?2:1))!=0),"fullscreen mask "+mask);
+                    }
+                }finally{
+                    if(had)prefs.edit().putInt("phoneFullscreen",initial).apply();else prefs.edit().remove("phoneFullscreen").apply();
+                    method(m,"refreshStatusBar").invoke(activity);
+                }
+            }
+            if(!(Boolean)field(settings,"split"))activity.onBackPressed();
+            activity.onBackPressed();
+            return null;
+        });
+        await(()->!settings.isShown(),"settings closed");
+        Thread.sleep(300);
+        result.putBoolean("immediateEntryFeedback",true);
+        result.putBoolean(tablet?"tabletFullscreen":"fourFullscreenStates",true);
+    }
     private void ambientFlow(Bundle result)throws Exception{
         bindAndLaunch();
         final Class<?> m=activity.getClass();
@@ -212,6 +271,17 @@ public final class PlaybackProbe extends Instrumentation {
             ui(()->{method(m,"openStats").invoke(activity);return null;});
             await(()->dock.getVisibility()==android.view.View.GONE,"dock finishes leaving");
             result.putBoolean("reversibleDockAndMini",true);
+            ui(()->{
+                android.widget.ListView history=(android.widget.ListView)field(field(activity,"stats"),"list");
+                if(history.getFirstVisiblePosition()==0 && history.getChildCount()>1){
+                    android.view.View row=history.getChildAt(1);
+                    if(row.getBottom()<=history.getHeight()){
+                        pressAndCancel(row,"history");
+                        result.putBoolean("immediateHistoryFeedback",true);
+                    }
+                }
+                return null;
+            });
             require(ui(()->dock.getVisibility()==android.view.View.GONE &&
                     "本地主页".contentEquals(((android.widget.TextView)field(activity,"heading")).getText())),
                     "independent listening page");
@@ -235,6 +305,7 @@ public final class PlaybackProbe extends Instrumentation {
             await(()->dock.getAlpha()==1,"dock finishes entering");
             result.putBoolean("independentStats",true);
             cropGestures(result);
+            settingsFeedback(result);
             ui(()->{
                 method(m,"drawerSettings",int.class).invoke(activity,4);
                 if((boolean)method(m,"sideRail").invoke(activity))

@@ -27,7 +27,7 @@ final class VideoPartsPanel extends BaseAdapter {
     VideoPartsPanel(MainActivity owner, Track video, List<Track> parts){
         a=owner;this.video=video;this.parts=parts;
         rows=parts;
-        list=new ListView(a);
+        list=new PressFeedback.Rows(a);
         list.setDivider(null);list.setSelector(android.R.color.transparent);
         list.setAdapter(this);
         list.setOnItemClickListener((p,v,position,id)->{

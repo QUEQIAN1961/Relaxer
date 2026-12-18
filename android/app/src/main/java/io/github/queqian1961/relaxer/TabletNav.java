@@ -27,7 +27,7 @@ final class TabletNav extends LinearLayout {
         brand.setContentDescription("打开侧栏");
         brand.setOnClickListener(a::showMenu);a.touchFeedback(brand,16);
         a.add(this,brand,-1,a.topHeight(),0);
-        ScrollView scroller=new ScrollView(a);scroller.setVerticalScrollBarEnabled(false);
+        ScrollView scroller=new PressFeedback.Scroll(a);scroller.setVerticalScrollBarEnabled(false);
         a.add(this,scroller,-1,0,1);
         LinearLayout pages=a.column();scroller.addView(pages);
         String[] names={"首页","发现","我的","本地音乐","最近播放","我喜欢","下载记录"};

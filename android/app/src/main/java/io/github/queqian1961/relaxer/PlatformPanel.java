@@ -100,7 +100,7 @@ final class PlatformPanel {
         a.catalog().cancelSelection();
         LinearLayout panel=a.sheetContent("音乐平台");
         LinearLayout rows=a.column();
-        ScrollView scroll=new ScrollView(a);scroll.addView(rows);
+        ScrollView scroll=new PressFeedback.Scroll(a);scroll.addView(rows);
         boolean compact=a.availableDp()<318;
         a.add(panel,scroll,FILL,Math.min(compact?160:MusicPlatform.values().length*80+42,Math.max(96,a.availableDp()-116)),0);
         for(MusicPlatform p:MusicPlatform.values()){
@@ -182,7 +182,7 @@ final class PlatformPanel {
     }
     private void mine(MusicPlatform p){
         LinearLayout panel=a.sheetContent(p.title+" · 我的歌单");
-        ScrollView scroll=new ScrollView(a);LinearLayout items=a.column();scroll.addView(items);
+        ScrollView scroll=new PressFeedback.Scroll(a);LinearLayout items=a.column();scroll.addView(items);
         a.add(panel,scroll,FILL,Math.min(410,Math.max(110,a.availableDp()-132)),0);
         TextView hint=a.label("正在读取歌单…",15,MUTED,false);
         hint.setGravity(Gravity.CENTER);a.add(items,hint,FILL,80,0);

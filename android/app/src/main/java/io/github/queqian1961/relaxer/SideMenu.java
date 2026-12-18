@@ -61,7 +61,7 @@ final class SideMenu extends FrameLayout {
         close=a.icon(R.drawable.close,"关闭侧栏",v->dismiss());
         a.add(header,close,48,48,0);
         a.add(panel,header,FILL,a.landscape()?52:68,0);
-        scroll=new ScrollView(a);
+        scroll=new PressFeedback.Scroll(a);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout body=a.column();
         body.setPadding(a.dp(15),0,a.dp(15),a.dp(20));

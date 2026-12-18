@@ -195,13 +195,13 @@ final class DiscoverView extends LinearLayout {
             a.add(filters,choice,0,42,1);
         }
         a.add(this,filters,FILL,46,0);a.margin(filters,14,0,14,0);filters.setVisibility(GONE);
-        list=new ListView(a);
+        list=new PressFeedback.Rows(a);
         list.setDivider(null);a.listFeedback(list);
         list.setVerticalScrollBarEnabled(false);
         top=a.column();
         LinearLayout infoHost=top;
         if(a.twinPane()){
-            inspector=new ScrollView(a);inspector.setVerticalScrollBarEnabled(false);
+            inspector=new PressFeedback.Scroll(a);inspector.setVerticalScrollBarEnabled(false);
             infoHost=a.column();inspector.addView(infoHost);
             collectionInfo=new PlaylistSummary(a);
         }
@@ -253,7 +253,7 @@ final class DiscoverView extends LinearLayout {
         TextView title=a.label("推荐歌单",a.tablet()?22:19,INK,true);
         a.add(featured,title,FILL,shortPage?28:wide?36:48,0);
         a.margin(title,18,0,0,0);
-        rail=sideBySide?new ScrollView(a):new HorizontalScrollView(a);
+        rail=sideBySide?new PressFeedback.Scroll(a):new PressFeedback.Horizontal(a);
         rail.setHorizontalScrollBarEnabled(false);rail.setVerticalScrollBarEnabled(false);
         cards=sideBySide?a.column():a.row();
         cards.setPadding(a.dp(18),0,a.dp(sideBySide?10:6),a.dp(sideBySide?12:0));

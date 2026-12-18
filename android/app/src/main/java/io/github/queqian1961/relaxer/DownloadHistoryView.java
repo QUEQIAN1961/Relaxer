@@ -26,7 +26,7 @@ final class DownloadHistoryView extends FrameLayout {
             keepId=saved.getLong("downloadTopId",AdapterView.INVALID_ROW_ID);
             keepIndex=saved.getInt("downloadTopIndex");keepOffset=saved.getInt("downloadTopOffset");
         }
-        list=new ListView(a);
+        list=new PressFeedback.Rows(a);
         list.setDivider(null);list.setSelector(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
         list.setClipToPadding(false);
         list.setPadding(0,a.dp(4),0,a.dp(12));

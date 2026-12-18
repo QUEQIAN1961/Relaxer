@@ -16,7 +16,7 @@ import java.util.*;
 import static io.github.queqian1961.relaxer.MainActivity.*;
 
 /** Index, creation and membership editor for local playlists. Song details reuse the library. */
-final class PlaylistView extends ListView {
+final class PlaylistView extends PressFeedback.Rows {
     private static final int FILL=-1, WRAP=-2;
     private final MainActivity a;
     final ProfileCard profileEntry;
@@ -414,7 +414,7 @@ final class PlaylistView extends ListView {
         Track t=songs.get(0);
         if(a.player()==null)return;
         LinearLayout panel=a.sheetContent("添加到歌单");
-        ScrollView scroll=new ScrollView(a);LinearLayout box=a.column();scroll.addView(box);
+        ScrollView scroll=new PressFeedback.Scroll(a);LinearLayout box=a.column();scroll.addView(box);
         a.option(box,R.drawable.add,"新建歌单",()->name(null,songs,source));
         if(songs.size()==1 && t.cloudId==0 && !t.favorite)a.option(box,R.drawable.heart,Playlist.LIKED,()->{
             Track now=a.player().local(t.id);if(now!=null && !now.favorite)a.player().setFavorite(now);
@@ -496,7 +496,7 @@ final class PlaylistView extends ListView {
             Track saved=a.player().local(id);
             if(saved!=null && saved.cloudId>0)all.add(saved);
         }
-        ListView songs=new ListView(a);songs.setDivider(null);
+        ListView songs=new PressFeedback.Rows(a);songs.setDivider(null);
         TextView done=primary("");
         Runnable update=()->done.setText((p==null?"创建歌单":"保存")+"  ·  "+chosen.size()+" 首");
         update.run();

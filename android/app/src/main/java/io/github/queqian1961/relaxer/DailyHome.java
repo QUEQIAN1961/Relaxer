@@ -14,7 +14,7 @@ import java.util.*;
 import static io.github.queqian1961.relaxer.MainActivity.*;
 
 /** A single local date, a bilingual line, and two independently refreshed listening choices. */
-final class DailyHome extends ScrollView {
+final class DailyHome extends PressFeedback.Scroll {
     private static final int FILL=-1,WRAP=-2;
     private final MainActivity a;
     private final TextView date,weekday,zh,en,songAction,listAction,songHint,listHint,source;
@@ -213,7 +213,7 @@ final class DailyHome extends ScrollView {
         LinearLayout collections=a.tablet()?picks:split?left:right;
         LinearLayout heading2=section(collections,"推荐歌单");
         a.add(heading2,new View(a),0,1,1);
-        rail=new HorizontalScrollView(a);rail.setHorizontalScrollBarEnabled(false);
+        rail=new PressFeedback.Horizontal(a);rail.setHorizontalScrollBarEnabled(false);
         cards=a.row();cards.setPadding(a.dp(16),0,a.dp(6),0);
         listAction=change(heading2,()->{
             listBatch++;bindLists();rail.scrollTo(0,0);a.enter(cards,18,0);
@@ -232,7 +232,7 @@ final class DailyHome extends ScrollView {
             TextView more=a.label("查看全部  ›",14,ACCENT,true);
             a.pad(more,8,0);more.setOnClickListener(v->a.showHistory());a.touchFeedback(more,12);
             a.add(title,more,WRAP,46,0);
-            HorizontalScrollView history=new HorizontalScrollView(a);history.setHorizontalScrollBarEnabled(false);
+            HorizontalScrollView history=new PressFeedback.Horizontal(a);history.setHorizontalScrollBarEnabled(false);
             recentCards=a.row();a.pad(recentCards,16,0);history.addView(recentCards);
             a.add(recent,history,FILL,WRAP,0);
         }

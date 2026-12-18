@@ -1007,7 +1007,7 @@ public final class MainActivity extends Activity {
     void timeSheet(){
         if(service==null)return;
         LinearLayout panel=sheetContent("定时关闭");
-        ScrollView scroll=new ScrollView(this);
+        ScrollView scroll=new PressFeedback.Scroll(this);
         LinearLayout items=column();
         scroll.addView(items);
         for(int minutes:new int[]{-1,15,30,45,60,90,0}){
@@ -1536,7 +1536,7 @@ public final class MainActivity extends Activity {
         if(tablet()){
             libraryBody=row();libraryBody.setGravity(Gravity.TOP);
             add(library,libraryBody,FILL,0,1);
-            groupList=new ListView(this);groupList.setDivider(null);listFeedback(groupList);
+            groupList=new PressFeedback.Rows(this);groupList.setDivider(null);listFeedback(groupList);
             groupList.setBackground(rounded(SOFT,20));groupList.setClipToOutline(true);
             groupAdapter=new BaseAdapter(){
                 public int getCount(){return groupNames.size();}
@@ -1568,7 +1568,7 @@ public final class MainActivity extends Activity {
         }
         add(tracks,resultsHeader,FILL,48,0);
 
-        songs = new ListView(this);
+        songs = new PressFeedback.Rows(this);
         songs.setDivider(null);
         songs.setAdapter(adapter);
         songCovers.watch(songs,songActions);
@@ -2101,7 +2101,7 @@ public final class MainActivity extends Activity {
         body.setMaxLines(5);
         body.setLineSpacing(dp(4),1);
         pad(body,22,4);
-        ScrollView scroll=new ScrollView(this);
+        ScrollView scroll=new PressFeedback.Scroll(this);
         scroll.addView(body);
         add(panel,scroll,FILL,Math.min(84,Math.max(38,availableDp()-180)),0);
         LinearLayout actions=row();
@@ -2228,7 +2228,7 @@ public final class MainActivity extends Activity {
     }
     void options(Track t) {
         LinearLayout content=sheetContent(t.title);
-        ScrollView scroll=new ScrollView(this);
+        ScrollView scroll=new PressFeedback.Scroll(this);
         LinearLayout actions=column();scroll.addView(actions);
         Track source=service.origin(t);
         MusicPlatform provider=source==null?null:source.platform;
@@ -2351,7 +2351,7 @@ public final class MainActivity extends Activity {
     }
     private final class QueuePanel extends BaseAdapter {
         final SwipeRow.Group actions=new SwipeRow.Group();
-        final ListView pending=new ListView(MainActivity.this);
+        final ListView pending=new PressFeedback.Rows(MainActivity.this);
         final Set<Long> checked=new HashSet<>();
         final TextView edit=chip("多选",ACCENT), all=chip("全选",INK), remove=chip("移除",DANGER);
         final TextView now=label("",14,ACCENT,false), count=label("",14,MUTED,false);

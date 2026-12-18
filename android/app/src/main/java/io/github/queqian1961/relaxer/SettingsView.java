@@ -91,7 +91,7 @@ final class SettingsView extends LinearLayout {
             LinearLayout title=a.row();a.add(sideList,title,FILL,a.topHeight(),0);
             a.add(title,a.icon(R.drawable.back,"返回",v->a.onBackPressed()),48,48,0);
             a.add(title,a.label("设置",25,INK,true),0,FILL,1);
-            ScrollView menu=new ScrollView(a);a.add(sideList,menu,FILL,0,1);
+            ScrollView menu=new PressFeedback.Scroll(a);a.add(sideList,menu,FILL,0,1);
             LinearLayout entries=a.column();menu.addView(entries);
             for(int id:ORDER){
                 TextView entry=sections[id]=a.label(id==ROOT?"定时关闭":TITLES[id],16,INK,true);
@@ -105,7 +105,7 @@ final class SettingsView extends LinearLayout {
         }else a.add(header,a.icon(R.drawable.back,"返回",v->a.onBackPressed()),48,48,0);
         detailPane=detail;
         a.add(detail,header,FILL,a.topHeight(),0);
-        scroll=new ScrollView(a);
+        scroll=new PressFeedback.Scroll(a);
         scroll.setVerticalScrollBarEnabled(false);
         content=a.column();
         content.setPadding(a.dp(16),0,a.dp(16),a.dp(8));
@@ -336,7 +336,7 @@ final class SettingsView extends LinearLayout {
         int selected=Quality.index(a,key,labels.length,fallback);
         item(parent,icon,ACCENT,name,labels[selected],()->{
             LinearLayout panel=a.sheetContent(name);
-            ScrollView area=new ScrollView(a);LinearLayout choices=a.column();area.addView(choices);
+            ScrollView area=new PressFeedback.Scroll(a);LinearLayout choices=a.column();area.addView(choices);
             for(int i=0;i<labels.length;i++){
                 int n=i;
                 a.option(choices,icon,labels[i]+(n==Quality.index(a,key,labels.length,fallback)?"  ✓":""),()->{
@@ -390,27 +390,10 @@ final class SettingsView extends LinearLayout {
                 if(page==CLOUD)a.refreshMarks();
                 if(key.equals("animationMode"))a.refreshAmbientLight();
                 if(key.equals("wordMode"))a.lyricStyleChanged();
+                if(key.equals("phoneFullscreen"))a.refreshStatusBar();
             });
             a.add(row,button,0,43,1);
             if(i>0)a.margin(button,6,0,0,0);
-        }
-    }
-    private void fullscreenChoices(LinearLayout box){
-        LinearLayout row=a.row();a.add(box,row,FILL,48,0);a.margin(row,10,4,10,6);
-        String[] labels={"竖屏","横屏","全屏"};
-        int state=prefs.getInt("phoneFullscreen",0);
-        for(int i=0;i<3;i++){
-            int bit=i+1;
-            TextView v=chip(labels[i],(state&bit)==bit);
-            a.add(row,v,0,43,1);
-            if(i>0)a.margin(v,6,0,0,0);
-            v.setOnClickListener(view->{
-                int old=prefs.getInt("phoneFullscreen",0);
-                int next=bit==3?(old==3?0:3):old^bit;
-                prefs.edit().putInt("phoneFullscreen",next).apply();
-                for(int j=0;j<3;j++)selected((TextView)row.getChildAt(j),(next&(j+1))==j+1);
-                a.refreshStatusBar();
-            });
         }
     }
     private void style(){
@@ -427,9 +410,7 @@ final class SettingsView extends LinearLayout {
         if(a.tablet())toggle(visual,R.drawable.info,ACCENT,"平板全屏显示","tabletFullscreen",true,a::refreshStatusBar);
         else{
             heading("全屏展示 · 可多选");
-            LinearLayout screen=panel();
-            fullscreenChoices(screen);
-            note(screen,"「全屏」同时切换两个方向。滑动屏幕边缘可临时显示系统栏。");
+            choices(panel(),"phoneFullscreen",0,true,"竖屏","横屏");
         }
         toggle(visual,R.drawable.lyrics,ACCENT,"歌词常亮","awake",false,a::keepLyricsAwake);
         item(visual,R.drawable.edit,ACCENT,"界面字体",prefs.getString("fontName","系统默认"),()->{
@@ -441,9 +422,7 @@ final class SettingsView extends LinearLayout {
         heading("歌词高亮");
         LinearLayout lyrics=panel();
         choices(lyrics,"wordMode",0,false,"自动逐字","仅原生逐字","逐行");
-        note(content,"自动优先使用原生时间轴，缺失时按字词估时。时间不足时整行高亮。译文按行同步。");
         toggle(lyrics,R.drawable.lyrics,ACCENT,"AMLL 社区逐字歌词","communityLyrics",false,()->{});
-        note(content,"开启后，网易云、QQ音乐缺少逐字歌词时，用歌曲编号向 GitHub 查询 AMLL 歌词库。下次加载歌曲时生效。");
         heading("动画效果");
         LinearLayout animation=panel();
         choices(animation,"animationMode",a.animations(),false,"全量动画","少量动画","关闭动画");
@@ -452,7 +431,6 @@ final class SettingsView extends LinearLayout {
         animation.addView(divider,new LinearLayout.LayoutParams(FILL,1));
         a.margin(divider,14,2,14,2);
         toggle(animation,R.drawable.sun,ACCENT,"背景流光","flowingHeader",false,a::refreshAmbientLight);
-        note(content,"光影覆盖顶部约五分之一。关闭时保留静态配色；开启且使用全量动画时才流动。汽水音乐保持原样。");
     }
     private void platformRows(LinearLayout box){
         box.removeAllViews();
@@ -581,7 +559,7 @@ final class SettingsView extends LinearLayout {
         toggle(playback,R.drawable.note,ACCENT,"播放缓存","playbackCache",true,()->{});
         item(playback,R.drawable.settings,ACCENT,"播放缓存上限",size(PlaybackCache.limit(a)),()->{
             LinearLayout body=a.sheetContent("播放缓存上限");
-            ScrollView area=new ScrollView(a);LinearLayout rows=a.column();area.addView(rows);
+            ScrollView area=new PressFeedback.Scroll(a);LinearLayout rows=a.column();area.addView(rows);
             for(int i=0;i<PlaybackCache.SIZES.length;i++){
                 int value=i;
                 long bytes=PlaybackCache.SIZES[i]*1024L*1024;
@@ -600,7 +578,7 @@ final class SettingsView extends LinearLayout {
         note(cache,CoverStore.directory(a).getAbsolutePath());
         item(cache,R.drawable.settings,ACCENT,"缓存占用上限",size(CoverStore.limit(a)),()->{
             LinearLayout body=a.sheetContent("缓存占用上限");
-            ScrollView area=new ScrollView(a);LinearLayout rows=a.column();area.addView(rows);
+            ScrollView area=new PressFeedback.Scroll(a);LinearLayout rows=a.column();area.addView(rows);
             for(int i=0;i<CoverStore.SIZES.length;i++){
                 int value=i;
                 long bytes=CoverStore.SIZES[i]*1024L*1024;
@@ -649,7 +627,7 @@ final class SettingsView extends LinearLayout {
         a.add(content,curve,FILL,110,0);
         heading("预设");
         LinearLayout chips=a.row();
-        HorizontalScrollView presetsScroll=new HorizontalScrollView(a);
+        HorizontalScrollView presetsScroll=new PressFeedback.Horizontal(a);
         presetsScroll.setHorizontalScrollBarEnabled(false);presetsScroll.addView(chips);
         a.add(content,presetsScroll,FILL,48,0);
         for(int i=0;i<ToneCurve.NAMES.length;i++){
