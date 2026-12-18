@@ -23,9 +23,9 @@ final class SearchPanel extends FrameLayout {
     private final ImageView library;
     private final EditText input;
     private final ScrollView scroll;
-    private View origin,toolbar;
+    private View origin,underlay;
     private boolean local,allowLocal,closing;
-    private float travel,vertical,toolbarAlpha;
+    private float travel,vertical,underlayAlpha,originAlpha;
     private ValueAnimator motion;
     private final List<String> history=new ArrayList<>();
     private String key;
@@ -93,25 +93,23 @@ final class SearchPanel extends FrameLayout {
     void show(View from,View icon,boolean offline,boolean both,String draft){
         if(open())return;
         a.catalog().cancelSelection();
-        toolbar=from;origin=icon;local=offline;allowLocal=both;
+        origin=icon;local=offline;allowLocal=both;
         closing=false;batch=0;travel=vertical=0f;
         setVisibility(VISIBLE);
         a.browserAccessible(false);
         input.setText(draft);input.setSelection(input.length());
         refresh();
-        // Keep the laid-out toolbar and animation coordinates, but suspend its drawing
-        // while the search controls replace it. Restore it in the same frame we hide.
-        toolbarAlpha=from.getAlpha();
-        from.setAlpha(0f);
+        // Keep page titles in place under the moving pill. Only replace the two
+        // search icons, or the existing input field when editing a result query.
+        underlay=a.searchHasTitle(from)?a.searchButton(from):from;
+        underlayAlpha=underlay.getAlpha();underlay.setAlpha(0);
+        if(origin!=null){originAlpha=origin.getAlpha();origin.setAlpha(0);}
         logo.setTranslationX(0);logo.setTranslationY(0);
         library.setTranslationX(0);library.setTranslationY(0);
         bar.setTranslationY(0);
         LayoutParams margins=(LayoutParams)card.getLayoutParams();
-        if(a.tablet()){
-            // The card stays inside the browsing column and shares its right anchor.
-            int left=Math.max(a.railWidth()+a.gutter()+8,a.screenWidth()-a.gutter()-736);
-            margins.leftMargin=a.dp(left);
-        }
+        // Use the same content edges for the overlay and the submitted search.
+        margins.leftMargin=a.dp(a.railWidth()+a.gutter()+a.searchInset())-card.getPaddingLeft();
         margins.rightMargin=a.dp(1+a.gutter());
         card.setLayoutParams(margins);
         frame(0f);
@@ -215,8 +213,9 @@ final class SearchPanel extends FrameLayout {
         return true;
     }
     private void hide(){
-        if(toolbar!=null)toolbar.setAlpha(toolbarAlpha);
-        toolbar=origin=null;
+        if(underlay!=null)underlay.setAlpha(underlayAlpha);
+        if(origin!=null)origin.setAlpha(originAlpha);
+        underlay=origin=null;
         bar.setTranslationY(0);pillLeft=0;
         input.clearFocus();setVisibility(GONE);fraction=0;
         a.browserAccessible(true);

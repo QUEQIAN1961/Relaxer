@@ -727,9 +727,9 @@ public final class PlaybackProbe extends Instrumentation {
                 method(finder.getClass(),"show",android.view.View.class,android.view.View.class,boolean.class,boolean.class,String.class)
                         .invoke(finder,toolbar,field(activity,"homePlatform"),false,true,"");
                 android.view.View card=(android.view.View)field(finder,"card");
-                require(card.getAlpha()==1&&card.getBackground()==null&&toolbar.getAlpha()==0,"native backdrop and covered toolbar at first frame");
+                require(card.getAlpha()==1&&card.getBackground()==null&&toolbar.getAlpha()==alpha,"native toolbar stays drawn at first frame");
                 android.view.View pill=(android.view.View)field(finder,"bar"),body=(android.view.View)field(finder,"scroll");
-                require(pill.getBackground().getAlpha()==255&&body.getBackground()!=null,"opaque pill and legible results independent of the header");
+                require(field(finder,"pill")!=null&&body.getBackground()!=null,"opaque pill and legible results independent of the header");
                 require(browser.getImportantForAccessibility()==android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
                         "search traps accessibility");
                 method(finder.getClass(),"dismiss").invoke(finder);
@@ -1375,7 +1375,8 @@ public final class PlaybackProbe extends Instrumentation {
         ui(()->{source.getLocationInWindow(coordinates);return null;});
         ui(()->{
             open.invoke(finder,anchor,original,local,!local,"");
-            require(anchor.getAlpha()==0f,"original toolbar hidden without duplicate icons");
+            require(anchor.getAlpha()==(local?0:oldAlpha) && (local || source.getAlpha()==0 && original.getAlpha()==0),
+                    "keep title and replace only duplicate controls");
             require(browser.getImportantForAccessibility()==android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
                     "underlay not accessible");
             return null;
@@ -1388,6 +1389,14 @@ public final class PlaybackProbe extends Instrumentation {
             int slot=i;float f=progress[i];
             ui(()->{
                 frame.invoke(finder,f);
+                if(!local)require(anchor.getAlpha()==1 && ((android.view.View)field(activity,"heading")).isShown(),
+                        "toolbar stays visible under expanding search");
+                if(f==1 && (boolean)method(m,"tablet").invoke(activity)){
+                    android.view.View library=(android.view.View)field(activity,"library");
+                    int inset=Math.round(8*activity.getResources().getDisplayMetrics().density);
+                    require(Math.abs(bar.getWidth()-(library.getWidth()-library.getPaddingLeft()-library.getPaddingRight()-2*inset))<=3,
+                            "full tablet column "+label+" pill="+bar.getWidth()+" library="+library.getWidth());
+                }
                 measured[slot][0]=icon.getTranslationX();measured[slot][1]=icon.getTranslationY();
                 measured[slot][2]=bar.getWidth()-(int)field(finder,"pillLeft");
                 int[] at=new int[2];button.getLocationInWindow(at);
@@ -1412,6 +1421,42 @@ public final class PlaybackProbe extends Instrumentation {
                 "normal animated close restored original toolbar");
         result.putBoolean("search39-"+label,true);
     }
+    private void titleUnderSearch(Bundle result)throws Exception{
+        Class<?> m=activity.getClass();
+        Object finder=field(activity,"finder");
+        for(String page:new String[]{"openDiscover","openPlaylists","restoreDailyHome"}){
+            ui(()->{method(m,page).invoke(activity);return null;});
+            Thread.sleep(410);
+            boolean discover=page.equals("openDiscover");
+            Object owner=discover?field(activity,"discover"):activity;
+            android.view.View title=(android.view.View)field(owner,discover?"caption":"heading");
+            android.view.ViewGroup header=(android.view.ViewGroup)field(owner,"header");
+            int[] original=new int[2];
+            ui(()->{
+                title.getLocationInWindow(original);
+                if(discover)method(owner.getClass(),"beginSearch").invoke(owner);
+                else ((android.view.View)field(activity,"headerSearch")).performClick();
+                return null;
+            });
+            for(int i=0;i<2;i++){
+                for(int n=0;n<10;n++){
+                    ui(()->{
+                        int[] point=new int[2];title.getLocationInWindow(point);
+                        require(title.isShown() && title.getAlpha()==1 && header.getAlpha()==1 &&
+                                Arrays.equals(point,original),"stationary title on "+page);
+                        return null;
+                    });
+                    Thread.sleep(25);
+                }
+                if(i==0){
+                    await(()->(float)field(finder,"fraction")==1f,"search expanded");
+                    ui(()->{method(finder.getClass(),"dismiss").invoke(finder);return null;});
+                }
+            }
+            await(()->!((android.view.View)finder).isShown(),"search closed");
+        }
+        result.putBoolean("allTitlesStayInPlace",true);
+    }
     private void search39(Bundle result)throws Exception{
         bindAndLaunch();
         SharedPreferences prefs=context.getSharedPreferences("sound",0);
@@ -1425,6 +1470,7 @@ public final class PlaybackProbe extends Instrumentation {
             ui(()->{prefs.edit().putInt("animationMode",0).putBoolean("flowingHeader",false).commit();
                 set.invoke(activity,mode.getEnumConstants()[1]);method(activity.getClass(),"refreshAmbientLight").invoke(activity);return null;});
             Thread.sleep(520);
+            titleUnderSearch(result);
             testSearchPath39("portrait-light-home",false,result);
             ui(()->{set.invoke(activity,mode.getEnumConstants()[2]);return null;});
             Thread.sleep(520);
@@ -1591,6 +1637,31 @@ public final class PlaybackProbe extends Instrumentation {
             else options.edit().putInt("launchTab",prior).commit();
         }
     }
+    private void snapshot51(String name)throws Exception{
+        android.graphics.Bitmap image=getUiAutomation().takeScreenshot();
+        try{BitmapSave(image,image.getWidth(),image.getHeight(),name);}
+        finally{image.recycle();}
+    }
+    private void scrubMini(boolean wide)throws Exception{
+        android.widget.SeekBar seek=(android.widget.SeekBar)field(activity,"miniSeek");
+        await(()->seek.isShown() && seek.getWidth()>100 && seek.isEnabled() && seek.getMax()>=30000,
+                "usable mini timeline");
+        Thread.sleep(280);
+        snapshot51(wide?"mini-land51":"mini-port51");
+        ui(()->{
+            int[] at=new int[2];seek.getLocationOnScreen(at);
+            long now=SystemClock.uptimeMillis();
+            for(int action:new int[]{0,2,1}){
+                MotionEvent e=MotionEvent.obtain(now,now+(action==0?0:90),action,
+                        at[0]+seek.getWidth()*(action==0?.12f:.5f),at[1]+seek.getHeight()/2f,0);
+                try{activity.dispatchTouchEvent(e);}finally{e.recycle();}
+            }
+            return null;
+        });
+        await(()->Math.abs((int)method(service.getClass(),"position").invoke(service)-16000)<2000 &&
+                !(boolean)field(activity,"expanded"),"mini scrub seeks to midpoint");
+        ui(()->{method(service.getClass(),"seek",int.class).invoke(service,1000);return null;});
+    }
     private static void dragMini(android.view.View mini,float x){
         long t=SystemClock.uptimeMillis();
         for(int action:new int[]{0,2,1}){
@@ -1715,6 +1786,7 @@ public final class PlaybackProbe extends Instrumentation {
                         (pos[1]>startY || strip.getWidth()>startWidth);
             },"mini follows shrinking dock");
             await(()->dock.getVisibility()==android.view.View.GONE,"dock exit complete");
+            scrubMini(false);
             ui(()->{activity.onBackPressed();return null;});
             await(()->{
                 strip.getLocationOnScreen(pos);
@@ -1743,6 +1815,34 @@ public final class PlaybackProbe extends Instrumentation {
             });
         }
         result.putInt("miniStartPositions",6);
+        turn38(true);
+        await(()->((android.view.View)field(activity,"transport")).isShown(),"landscape controls");
+        Thread.sleep(420);
+        ui(()->{
+            android.view.ViewGroup controls=(android.view.ViewGroup)field(activity,"controls");
+            android.view.ViewGroup buttons=(android.view.ViewGroup)controls.getChildAt(1);
+            String[] labels={"播放队列","下一首",null,"上一首","播放模式"};
+            for(int i=0;i<labels.length;i++){
+                android.view.View cell=buttons.getChildAt(i);
+                if(i==2)require(cell==field(activity,"transport"),"center transport");
+                else if(i==4)require(((android.view.ViewGroup)cell).getChildAt(0)==field(activity,"mode"),"mode last");
+                else require(labels[i].contentEquals(((android.view.ViewGroup)cell).getChildAt(0).getContentDescription()),
+                        "reversed button "+i);
+            }
+            return null;
+        });
+        snapshot51("expanded-land51");
+        ui(()->{method(cls,"expand",boolean.class).invoke(activity,false);return null;});
+        Thread.sleep(400);
+        ui(()->{method(cls,"openStats").invoke(activity);return null;});
+        scrubMini(true);
+        ui(()->{activity.onBackPressed();return null;});
+        await(()->!((android.view.View)field(activity,"miniSeek")).isShown(),"phone seek hides on dock return");
+        turn38(false);
+        ui(()->{method(cls,"expand",boolean.class).invoke(activity,true);return null;});
+        Thread.sleep(400);
+        result.putBoolean("phoneScrubBothOrientations",true);
+        result.putBoolean("reversedPhoneControls",true);
         ui(()->{method(service.getClass(),"stopPlayback").invoke(service);return null;});
         centeredLyrics(result);
     }

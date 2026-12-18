@@ -52,6 +52,7 @@ final class PlaybackBar extends LinearLayout {
         player.setVisibility(showPlayer?VISIBLE:GONE);
         setVisibility(showPlayer || (!sideRail && showNav)?VISIBLE:GONE);
         nav.setAlpha(navFraction);player.setAlpha(playerFraction);
+        if(!sideRail)a.miniTimeline(1-navFraction);
         if(sideRail){
             int width=a.dp(a.railWidth());
             int edge=Math.round(navFraction*width);

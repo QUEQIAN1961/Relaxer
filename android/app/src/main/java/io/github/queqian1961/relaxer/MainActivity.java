@@ -136,6 +136,8 @@ public final class MainActivity extends Activity {
     private TextView miniElapsed,miniTotal;
     private SeekBar miniSeek;
     private boolean miniDragging;
+    private LinearLayout phoneTimeline;
+    private boolean inlineTimeline;
     private EditText search;
     private SeekBar seek;
     private FrameLayout lyricPane;
@@ -689,6 +691,10 @@ public final class MainActivity extends Activity {
         });
     }
     ImageButton searchReturnButton(){return collectionOrigin==HOME || collectionOrigin==PLAYLISTS?homePlatform:null;}
+    int searchInset(){return tablet()?8:15;}
+    boolean searchHasTitle(View toolbar){
+        return toolbar==header || discover.heading().getParent()==toolbar;
+    }
     View searchButton(View toolbar){
         if(toolbar==header)return headerSearch;
         ViewGroup row=(ViewGroup)toolbar;
@@ -1365,10 +1371,10 @@ public final class MainActivity extends Activity {
                     case MotionEvent.ACTION_DOWN:
                         startX=e.getRawX();startY=e.getRawY();tracking=true;opened=false;break;
                     case MotionEvent.ACTION_POINTER_DOWN:
-                    case MotionEvent.ACTION_CANCEL:tracking=false;break;
+                    case MotionEvent.ACTION_CANCEL:tracking=false;miniDragging=false;break;
                     case MotionEvent.ACTION_MOVE:
                         float dy=startY-e.getRawY(),dx=Math.abs(e.getRawX()-startX);
-                        if(tracking && dy>dp(32) && dy>dx*1.25f){
+                        if(tracking && !miniDragging && dy>dp(32) && dy>dx*1.25f){
                             tracking=false;opened=true;
                             MotionEvent cancel=MotionEvent.obtain(e);
                             cancel.setAction(MotionEvent.ACTION_CANCEL);
@@ -1418,24 +1424,52 @@ public final class MainActivity extends Activity {
         add(strip,miniPlay,48,48,0);
         if (!narrowLandscape())
             add(strip,icon(R.drawable.next,"下一首",v -> next()),48,48,0);
-        if(tablet()&&contentWidth()>=660){
-            miniElapsed=label("",13,MUTED,false);miniTotal=label("",13,MUTED,false);
+        if(!tablet() || contentWidth()>=660){
+            LinearLayout timeline=strip;
+            if(!tablet()){
+                inlineTimeline=besideDock && screenWidth()>=620;
+                timeline=phoneTimeline=row();
+                if(inlineTimeline)add(strip,timeline,0,48,1);
+                else add(mini,timeline,FILL,38,0);
+                phoneTimeline.setVisibility(View.GONE);
+            }
+            miniElapsed=label("",tablet()?13:12,MUTED,false);miniTotal=label("",tablet()?13:12,MUTED,false);
             miniElapsed.setGravity(Gravity.CENTER);miniTotal.setGravity(Gravity.CENTER);
             miniSeek=new SeekBar(this);miniSeek.setContentDescription("迷你播放器进度");
             palette.progress(miniSeek);pad(miniSeek,8,0);
             miniSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-                public void onStartTrackingTouch(SeekBar s){miniDragging=true;}
+                private long track;
+                public void onStartTrackingTouch(SeekBar s){track=currentId;miniDragging=true;}
                 public void onProgressChanged(SeekBar s,int value,boolean user){if(user)miniElapsed.setText(time(value));}
-                public void onStopTrackingTouch(SeekBar s){miniDragging=false;if(service!=null)service.seek(s.getProgress());}
+                public void onStopTrackingTouch(SeekBar s){
+                    if(miniDragging && service!=null && currentId==track)service.seek(s.getProgress());
+                    miniDragging=false;
+                }
             });
-            add(strip,miniElapsed,58,48,0);add(strip,miniSeek,0,48,1.1f);add(strip,miniTotal,58,48,0);
+            int height=tablet()?48:FILL;
+            add(timeline,miniElapsed,58,height,0);
+            add(timeline,miniSeek,0,height,1.1f);
+            add(timeline,miniTotal,58,height,0);
         }
         if(sideRail()&&contentWidth()>=800)add(strip,icon(R.drawable.equalizer,"均衡器",v->{if(settingsActive())settings.restore(SettingsView.EQ,0);else drawerSettings(SettingsView.EQ);}),48,48,0);
         add(strip,icon(R.drawable.queue,"播放队列",v -> upcoming()),48,48,0);
         miniProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         palette.progress(miniProgress);
         miniProgress.setPadding(0,0,0,0);
-        if(miniSeek==null)add(mini,miniProgress,FILL,3,0);
+        if(phoneTimeline!=null || miniSeek==null)add(mini,miniProgress,FILL,3,0);
+    }
+    // Spend the space released by the dock on a scrubbable timeline.
+    void miniTimeline(float amount){
+        if(phoneTimeline==null)return;
+        visible(phoneTimeline,amount>0);
+        visible(miniProgress,amount<1);
+        phoneTimeline.setAlpha(amount);
+        miniProgress.setAlpha(1-amount);
+        LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)phoneTimeline.getLayoutParams();
+        if(inlineTimeline)lp.weight=amount*1.15f;
+        else lp.height=Math.round(dp(38)*amount);
+        miniProgress.getLayoutParams().height=Math.round(dp(3)*(1-amount));
+        phoneTimeline.requestLayout();
     }
     private void toggle() { discover.cancelSelection(); if (service != null) service.toggle(); }
     private void next() { discover.cancelSelection(); if (service != null) service.advance(true); }
@@ -1618,7 +1652,7 @@ public final class MainActivity extends Activity {
         searchBar = row();
         searchBar.setBackground(searchField());
         add(library,searchBar,FILL,48,0);
-        margin(searchBar,tablet()?Math.max(15,contentWidth()-728):15,(topHeight()-48)/2,8,(topHeight()-48)/2);
+        margin(searchBar,searchInset(),(topHeight()-48)/2,8,(topHeight()-48)/2);
         add(searchBar,icon(R.drawable.back,"退出本地搜索",v->closeSearch()),44,48,0);
         ImageView localIcon=glyph(R.drawable.library,ACCENT);
         pad(localIcon,10,11);add(searchBar,localIcon,44,48,0);
@@ -2734,7 +2768,7 @@ public final class MainActivity extends Activity {
             add(controls,timeline,64,FILL,0);
             buttons.setGravity(Gravity.CENTER_HORIZONTAL);
             int size=Math.min(50,Math.max(38,(availableDp()-78)/5));
-            for(ImageButton button:new ImageButton[]{mode,prev,transport,next,queueKey}){
+            for(ImageButton button:new ImageButton[]{queueKey,next,transport,prev,mode}){
                 if(button==transport)add(buttons,button,size,size,0);
                 else{
                     // Keep glyphs at a fixed size even on tall tablets.

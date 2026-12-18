@@ -180,7 +180,7 @@ final class DiscoverView extends LinearLayout {
         a.pad(clear,6,12);a.add(search,clear,32,44,0);
         a.add(search,a.icon(R.drawable.search,"提交在线搜索",v->submit()),48,48,0);
         a.add(this,search,FILL,48,0);
-        a.margin(search,a.tablet()?Math.max(15,a.contentWidth()-728):15,(a.topHeight()-48)/2,8,(a.topHeight()-48)/2);
+        a.margin(search,a.searchInset(),(a.topHeight()-48)/2,8,(a.topHeight()-48)/2);
         showSearch();
 
         filters=a.row();
