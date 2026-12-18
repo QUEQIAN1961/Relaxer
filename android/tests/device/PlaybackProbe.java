@@ -1681,6 +1681,7 @@ public final class PlaybackProbe extends Instrumentation {
     private void miniSwipe(Bundle result)throws Exception{
         bindAndLaunch();
         SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        int mask=prefs.getInt("miniOrientations",-1);
         boolean saved=prefs.contains("miniSwipe"),old=prefs.getBoolean("miniSwipe",true);
         long id=8_999_900_052L;
         Class<?> track=loader.loadClass(context.getPackageName()+".Track");
@@ -1688,7 +1689,7 @@ public final class PlaybackProbe extends Instrumentation {
         Object second=fixture(track,id+1,"Second",32000);
         Object third=fixture(track,id+2,"Third",32000);
         try{
-            prefs.edit().remove("miniSwipe").commit();
+            prefs.edit().remove("miniSwipe").remove("miniOrientations").commit();
             ui(()->{
                 Object tracks=field(service,"tracks");
                 put(tracks,id,first);put(tracks,id+1,second);put(tracks,id+2,third);
@@ -1701,9 +1702,22 @@ public final class PlaybackProbe extends Instrumentation {
             android.view.View prev=named(bar,"上一首"),queue=named(bar,"播放队列");
             android.view.View play=(android.view.View)field(activity,"miniPlay"),title=(android.view.View)field(activity,"title");
             require(prev!=null && prev.isShown() && title.getWidth()>0 && named(bar,"下一首").isShown(),"mini controls");
-            snapshot51("mini52");
+            snapshot51("mini53");
+            android.view.View group=(android.view.View)title.getParent();
+            require(group==((android.view.View)field(activity,"artist")).getParent(),"shared metadata");
+            CountDownLatch moving=new CountDownLatch(1);
+            android.view.ViewTreeObserver.OnPreDrawListener watch=()->{
+                if(group.getTranslationX()!=0 && group.getAlpha()<1)moving.countDown();
+                return true;
+            };
+            ui(()->{group.getViewTreeObserver().addOnPreDrawListener(watch);return null;});
             miniInput(queue,-86,false);
             await(()->currentId()==id+1,"queue swipe next");
+            if(ui(()->(boolean)method(activity.getClass(),"fullMotion").invoke(activity))){
+                require(moving.await(1,TimeUnit.SECONDS),"artist and title move on swipe");
+                result.putBoolean("artistMotion",true);
+            }
+            ui(()->{group.getViewTreeObserver().removeOnPreDrawListener(watch);return null;});
             miniInput(title,86,false);
             await(()->currentId()==id,"title swipe previous");
             miniInput(play,-76,false);
@@ -1722,8 +1736,25 @@ public final class PlaybackProbe extends Instrumentation {
                 scrubMini(true);
                 require(currentId()==id,"scrub kept track");
             }
+            ui(()->{method(activity.getClass(),"drawerSettings",int.class).invoke(activity,4);return null;});
+            Thread.sleep(500);
+            android.view.View header=named((android.view.View)field(activity,"settings"),"迷你播放器 · 可多选");
+            android.view.ViewGroup list=(android.view.ViewGroup)header.getParent();
+            android.view.View card=list.getChildAt(list.indexOfChild(header)+1);
+            boolean wide=activity.getResources().getConfiguration().orientation==2;
+            int selected=3;
+            for(int bit:new int[]{1,2,1,2}){
+                ui(()->{named(card,bit==1?"竖屏":"横屏").performClick();return null;});
+                selected^=bit;
+                Thread.sleep(420);
+                require(prefs.getInt("miniOrientations",3)==selected && bar.isShown()==((selected&(wide?2:1))!=0),
+                        "visibility mask "+selected);
+                require(currentId()==id && (Boolean)field(service,"playing"),"visibility leaves playback active");
+            }
+            result.putBoolean("orientationChoices",true);
             result.putBoolean("miniSwipe",true);
         }finally{
+            if(mask<0)prefs.edit().remove("miniOrientations").commit();else prefs.edit().putInt("miniOrientations",mask).commit();
             if(saved)prefs.edit().putBoolean("miniSwipe",old).commit();else prefs.edit().remove("miniSwipe").commit();
         }
     }

@@ -1126,7 +1126,7 @@ public final class MainActivity extends Activity {
         }
         if(root!=null)root.requestApplyInsets();
     }
-    private void updateChrome() {
+    void updateChrome() {
         browseBackground.playlistBand(root.getPaddingTop()+dp(topHeight()+90),settingsActive());
         visible(controls,!(showingParts && keyboard));
         boolean compact = keyboard && (page == SEARCH || page == DISCOVER || finder.open());
@@ -1147,8 +1147,9 @@ public final class MainActivity extends Activity {
             int left=page==STATS?0:dp(railWidth());
             if(lp.leftMargin!=left){lp.leftMargin=left;library.setLayoutParams(lp);}
         }
+        boolean showMini=(preferences.getInt("miniOrientations",3)&(landscape()?2:1))!=0;
         bottomBar.show(navigation && (sideRail() || !compact),
-                !compact && service!=null && service.current()!=null,
+                showMini && !compact && service!=null && service.current()!=null,
                 motion() && root.isLaidOut() && !expanded && !playerTransition);
         // The root paints both the status-bar pixels and the active page. Hide only
         // the underlying content while settings are open; no second colored surface.
@@ -2919,7 +2920,9 @@ public final class MainActivity extends Activity {
             if(t.id!=currentId && currentId!=-1){
                 int dir=service.trackDirection();
 
-                enter(title,dir*12,0);enter(intro,dir*16,0);
+                // Animate each pair together, including consecutive tracks by the same artist.
+                enter((View)title.getParent(),dir*12,0);
+                enter((View)intro.getParent(),dir*16,0);
             }
             boolean switched=t.id!=currentId;
             currentId=t.id;

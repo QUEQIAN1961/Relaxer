@@ -390,6 +390,7 @@ final class SettingsView extends LinearLayout {
                 if(page==CLOUD)a.refreshMarks();
                 if(key.equals("animationMode"))a.refreshAmbientLight();
                 if(key.equals("wordMode"))a.lyricStyleChanged();
+                if(key.equals("miniOrientations"))a.updateChrome();
                 if(key.equals("phoneFullscreen"))a.refreshStatusBar();
             });
             a.add(row,button,0,43,1);
@@ -419,6 +420,8 @@ final class SettingsView extends LinearLayout {
             a.option(panel,R.drawable.reset,"恢复系统字体",a::resetFont);
             a.presentSheet();
         });
+        heading("迷你播放器 · 可多选");
+        choices(panel(),"miniOrientations",3,true,"竖屏","横屏");
         heading("歌词高亮");
         LinearLayout lyrics=panel();
         choices(lyrics,"wordMode",0,false,"自动逐字","仅原生逐字","逐行");
