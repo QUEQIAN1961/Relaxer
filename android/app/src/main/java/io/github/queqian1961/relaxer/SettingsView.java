@@ -29,21 +29,41 @@ final class SettingsView extends LinearLayout {
     }
     private final LinearLayout detailPane;
     private boolean leaving;
-    // Keep the opaque sidebar and the root lighting fixed while the detail content moves.
+    private LinearLayout sideList;
+    private boolean fromStandalone;
+    void positionSidebar(float railProgress){
+        if(fromStandalone)return;
+        // Match the trailing edge of the outgoing rail, even on a mid-flight reversal.
+        sideList.setTranslationX(a.fullMotion()?Math.round(a.dp(sidebarWidth())*railProgress):0);
+        sideList.setAlpha(1-railProgress);
+    }
+    boolean leavingLandscape(){return leaving;}
+    // The list slides within its clipped column. The sidebar fill and root light stay still.
     void resetLandscape(){
         leaving=false;
+        if(fromStandalone){
+            sideList.animate().cancel();sideList.setAlpha(1);sideList.setTranslationX(0);
+            fromStandalone=false;
+        }
         detailPane.animate().cancel();detailPane.setTranslationY(0);detailPane.setAlpha(1);
     }
-    void enterLandscape(){
+    void enterLandscape(boolean standalone){
         resetLandscape();
+        fromStandalone=standalone;
+        if(standalone)a.enter(sideList,sidebarWidth(),0);
         a.enter(detailPane,0,22);
     }
     void leaveLandscape(Runnable finish){
         if(leaving)return;
         leaving=true;
+        if(fromStandalone){
+            sideList.animate().cancel();
+            sideList.animate().translationX(a.fullMotion()?a.dp(sidebarWidth()):0)
+                    .alpha(0).setDuration(a.fullMotion()?230:115).start();
+        }
         detailPane.animate().cancel();
         detailPane.animate().alpha(0).translationY(a.fullMotion()?a.dp(18):0)
-                .setDuration(a.fullMotion()?125:85).withEndAction(finish).start();
+                .setDuration(a.fullMotion()?230:115).withEndAction(finish).start();
     }
     @Override public boolean onInterceptTouchEvent(MotionEvent event){
         return leaving || super.onInterceptTouchEvent(event);
@@ -67,10 +87,11 @@ final class SettingsView extends LinearLayout {
             setOrientation(HORIZONTAL);
             LinearLayout sidebar=a.column();sidebar.setBackground(a.rounded(BAR,0));
             a.add(this,sidebar,sidebarWidth(),FILL,0);
-            LinearLayout title=a.row();a.add(sidebar,title,FILL,a.topHeight(),0);
+            sideList=a.column();a.add(sidebar,sideList,FILL,FILL,0);
+            LinearLayout title=a.row();a.add(sideList,title,FILL,a.topHeight(),0);
             a.add(title,a.icon(R.drawable.back,"返回",v->a.onBackPressed()),48,48,0);
             a.add(title,a.label("设置",25,INK,true),0,FILL,1);
-            ScrollView menu=new ScrollView(a);a.add(sidebar,menu,FILL,0,1);
+            ScrollView menu=new ScrollView(a);a.add(sideList,menu,FILL,0,1);
             LinearLayout entries=a.column();menu.addView(entries);
             for(int id:ORDER){
                 TextView entry=sections[id]=a.label(id==ROOT?"定时关闭":TITLES[id],16,INK,true);

@@ -66,7 +66,9 @@ public final class MainActivity extends Activity {
     private BaseAdapter groupAdapter;
     private Lyrics displayedLyrics;
     private FrameLayout root;
-    private LinearLayout browser, library, details, bottomBar, mini, dock, categories, resultsHeader, searchBar;
+    private FrameLayout browser;
+    private PlaybackBar bottomBar;
+    private LinearLayout library, details, mini, dock, categories, resultsHeader, searchBar;
     private boolean playerTransition;
     private LinearLayout header, empty, bar, controls;
     private DailyHome home;
@@ -186,14 +188,13 @@ public final class MainActivity extends Activity {
         palette=new Appearance(appearance,getResources().getConfiguration(),platform());
         palette.systemBars(getWindow());
         root = new FrameLayout(this);
-        browser=sideRail()?row():column();
-        LinearLayout workspace=browser;
+        browser=new FrameLayout(this);
+        LinearLayout workspace=column();
+        browser.addView(workspace,new FrameLayout.LayoutParams(FILL,FILL));
         if(sideRail()){
             tabletNav=new TabletNav(this);
             dock=tabletNav;
-            add(browser,dock,railWidth(),FILL,0);
-            workspace=column();
-            add(browser,workspace,0,FILL,1);
+            browser.addView(dock,new FrameLayout.LayoutParams(dp(railWidth()),FILL,Gravity.LEFT));
         }
         root.addView(browser,new FrameLayout.LayoutParams(FILL,FILL));
         browseBackground=new ThemeBackdrop(palette,dp(252));
@@ -224,11 +225,12 @@ public final class MainActivity extends Activity {
         settings.setClickable(true);
         pages.addView(settings,new FrameLayout.LayoutParams(FILL,FILL));
         settings.setVisibility(settingsActive()?View.VISIBLE:View.GONE);
-        bottomBar = landscape()&&!tablet() ? row() : column();
+        bottomBar=new PlaybackBar(this);
         bottomBar.setBackground(rounded(BAR,0));
         add(workspace, bottomBar, FILL, WRAP, 0);
         buildMini();
         if(!sideRail())buildDock();
+        bottomBar.bind(dock,mini,settings);
         buildDetails();
         finder=new SearchPanel(this);
         root.addView(finder,new FrameLayout.LayoutParams(FILL,FILL));
@@ -399,6 +401,7 @@ public final class MainActivity extends Activity {
         super.onStop();
     }
     @Override protected void onDestroy() {
+        bottomBar.stop();
         if(sideRail())settings.resetLandscape();
         browseBackground.playlist(null,false);
         finder.dispose();palette.dispose();
@@ -418,7 +421,10 @@ public final class MainActivity extends Activity {
         else if (returnPlayer) restorePlayer();
         else if (settingsEntry>=0) {
             if(settingsEntry!=SettingsView.ROOT || !settings.back()){
-                if(sideRail() && motion())settings.leaveLandscape(this::closeSettings);
+                if(sideRail() && motion()){
+                    settings.leaveLandscape(this::closeSettings);
+                    updateChrome();
+                }
                 else closeSettings();
             }
         }
@@ -620,7 +626,7 @@ public final class MainActivity extends Activity {
         settings.restore(panel,0);
         settings.setVisibility(View.VISIBLE);
         updateChrome();
-        if(sideRail())settings.enterLandscape();
+        if(sideRail())settings.enterLandscape(page==STATS);
         else enter(settings,tablet()?0:36,tablet()?30:0);
     }
     private void closeSettings(){
@@ -1129,9 +1135,15 @@ public final class MainActivity extends Activity {
         visible(browser,!settled);
         visible(details,expanded || playerTransition);
         if(!expanded || service==null || service.current()==null)picture.clear();
-        boolean navigation=!settingsActive() && page!=STATS;
-        visible(dock,navigation);
-        visible(bottomBar,!compact && ((navigation&&!sideRail()) || service!=null && service.current()!=null));
+        boolean navigation=(!settingsActive() || settings.leavingLandscape()) && page!=STATS;
+        if(sideRail()){
+            FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)library.getLayoutParams();
+            int left=page==STATS?0:dp(railWidth());
+            if(lp.leftMargin!=left){lp.leftMargin=left;library.setLayoutParams(lp);}
+        }
+        bottomBar.show(navigation && (sideRail() || !compact),
+                !compact && service!=null && service.current()!=null,
+                motion() && root.isLaidOut() && !expanded && !playerTransition);
         // The root paints both the status-bar pixels and the active page. Hide only
         // the underlying content while settings are open; no second colored surface.
         library.setVisibility(settingsActive()?View.INVISIBLE:View.VISIBLE);
@@ -1139,7 +1151,6 @@ public final class MainActivity extends Activity {
         else discover.resumePinned();
         library.setImportantForAccessibility(settingsActive()?View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS:
                 View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-        visible(mini, service != null && service.current() != null);
         visible(header, page!=DISCOVER && page!=SEARCH);
         refreshAmbientLight();
     }
@@ -1254,12 +1265,15 @@ public final class MainActivity extends Activity {
     FrameLayout playableCover(ImageView art,Runnable action){
         FrameLayout box=new FrameLayout(this);
         box.addView(art,new FrameLayout.LayoutParams(FILL,FILL));
-        ImageButton button=icon(R.drawable.play,"播放歌单",v->{bounce(v);action.run();});
-        palette.icon(button,WHITE);
-        SmoothShape bg=new SmoothShape();bg.setColor(0x88090b12);bg.setCornerRadius(dp(22));
-        button.setBackground(bg);pad(button,9,9);touchFeedback(button,20);
-        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(dp(40),dp(40),Gravity.END|Gravity.BOTTOM);
-        lp.setMargins(0,0,dp(5),dp(5));box.addView(button,lp);
+        ImageButton button=new ImageButton(this);
+        button.setImageResource(R.drawable.cover_play);
+        button.setContentDescription("播放歌单");
+        button.setOnClickListener(v->{bounce(v);action.run();});
+        button.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        button.setBackground(null);
+        button.setPadding(dp(13),dp(13),dp(7),dp(7));
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(dp(44),dp(44),Gravity.END|Gravity.BOTTOM);
+        lp.setMargins(0,0,dp(1),dp(1));box.addView(button,lp);
         return box;
     }
     ImageView image(int radius) {
@@ -1303,7 +1317,12 @@ public final class MainActivity extends Activity {
         for(TextView label:navText)visible(label,preferences.getBoolean("dockLabels",true));
     }
     private void buildDock() {
-        dock = row();
+        dock = new LinearLayout(this){
+            @Override public boolean onInterceptTouchEvent(MotionEvent event){
+                return settingsActive() || page==STATS || super.onInterceptTouchEvent(event);
+            }
+        };
+        dock.setGravity(Gravity.CENTER_VERTICAL);
         dock.setBackground(rounded(BAR,0));
         pad(dock, 6, 0);
         add(bottomBar, dock, landscape() ? 0 : FILL, dockHeight(), landscape() ? 1 : 0);

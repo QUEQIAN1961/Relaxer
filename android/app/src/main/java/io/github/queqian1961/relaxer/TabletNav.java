@@ -71,6 +71,9 @@ final class TabletNav extends LinearLayout {
         a.add(group,row,-1,49,0);a.margin(row,0,2,0,2);
         return row;
     }
+    @Override public boolean onInterceptTouchEvent(MotionEvent event){
+        return getAlpha()<1 || super.onInterceptTouchEvent(event);
+    }
     int selection(){return selected;}
     void select(int index){
         if(selected==index)return;

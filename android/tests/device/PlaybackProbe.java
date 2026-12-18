@@ -160,18 +160,88 @@ public final class PlaybackProbe extends Instrumentation {
             float first=ui(()->(Float)field(browse,"phase"));
             Thread.sleep(520);
             require(ui(()->Math.abs((Float)field(browse,"phase")-first)>.01f),"continuous phase updates");
+            ui(()->{
+                int[] taps={0};
+                android.view.ViewGroup cover=(android.view.ViewGroup)method(m,"playableCover",
+                        android.widget.ImageView.class,Runnable.class).invoke(activity,
+                        new android.widget.ImageView(activity),(Runnable)()->taps[0]++);
+                android.view.View shortcut=cover.getChildAt(1);
+                require(shortcut.getBackground()==null &&
+                        shortcut.getLayoutParams().width>=40*activity.getResources().getDisplayMetrics().density,
+                        "playlist shortcut without disc keeps tap area");
+                shortcut.performClick();
+                require(taps[0]==1,"single playlist action");
+                return null;
+            });
+            result.putBoolean("playlistShortcut",true);
             final android.view.View dock=(android.view.View)field(activity,"dock");
             int origin=ui(()->(Integer)field(activity,"page"));
+            android.view.View bar=(android.view.View)field(activity,"bottomBar");
+            android.view.View mini=(android.view.View)field(activity,"mini");
+            Method show=method(bar.getClass(),"show",boolean.class,boolean.class,boolean.class);
+            ui(()->{
+                show.invoke(bar,true,false,false);
+                show.invoke(bar,true,true,true);
+                return null;
+            });
+            float[] mid=new float[2];
+            await(()->{
+                float alpha=mini.getAlpha();
+                if(alpha<=0 || alpha>=1)return false;
+                mid[0]=alpha;
+                show.invoke(bar,true,false,true);
+                require(mini.getAlpha()==alpha,"reverse mini without jumping");
+                return true;
+            },"mini enters progressively");
+            await(()->mini.getAlpha()>0 && mini.getAlpha()<mid[0],"mini exits progressively");
+            await(()->mini.getVisibility()==android.view.View.GONE,"mini fully gone");
+            ui(()->{
+                show.invoke(bar,true,currentId()!=0,false);
+                method(m,"openStats").invoke(activity);
+                return null;
+            });
+            await(()->{
+                float alpha=dock.getAlpha();
+                if(alpha<=0 || alpha>=1)return false;
+                mid[1]=alpha;activity.onBackPressed();
+                require(dock.getAlpha()==alpha,"reverse dock without jumping");
+                return true;
+            },"dock exits progressively");
+            await(()->dock.getAlpha()>mid[1] && dock.getAlpha()<1,"dock reenters progressively");
+            await(()->dock.getAlpha()==1,"dock reverse completes");
             ui(()->{method(m,"openStats").invoke(activity);return null;});
+            await(()->dock.getVisibility()==android.view.View.GONE,"dock finishes leaving");
+            result.putBoolean("reversibleDockAndMini",true);
             require(ui(()->dock.getVisibility()==android.view.View.GONE &&
                     "本地主页".contentEquals(((android.widget.TextView)field(activity,"heading")).getText())),
                     "independent listening page");
+            if(ui(()->(Boolean)method(m,"sideRail").invoke(activity))){
+                Object panel=field(activity,"settings");
+                android.view.View list=(android.view.View)field(panel,"sideList");
+                ui(()->{
+                    method(m,"drawerSettings",int.class).invoke(activity,1);
+                    require(list.getTranslationX()>0,"equalizer slide from independent profile");
+                    return null;
+                });
+                await(()->list.getTranslationX()==0,"equalizer settled");
+                ui(()->{activity.onBackPressed();return null;});
+                await(()->!((android.view.View)panel).isShown(),"back from equalizer");
+                require(ui(()->!dock.isShown()),"profile keeps rail hidden");
+                result.putBoolean("independentSettings",true);
+            }
             ui(()->{activity.onBackPressed();return null;});
             require(ui(()->dock.getVisibility()==android.view.View.VISIBLE &&
                     (Integer)field(activity,"page")==origin),"restore listening page origin");
+            await(()->dock.getAlpha()==1,"dock finishes entering");
             result.putBoolean("independentStats",true);
             cropGestures(result);
-            ui(()->{method(m,"drawerSettings",int.class).invoke(activity,4);return null;});
+            ui(()->{
+                method(m,"drawerSettings",int.class).invoke(activity,4);
+                if((boolean)method(m,"sideRail").invoke(activity))
+                    require(((android.view.View)field(field(activity,"settings"),"sideList")).getTranslationX()>0,
+                            "settings list enters from right");
+                return null;
+            });
             require(ui(()->((android.view.View)field(activity,"root")).getBackground()==browse &&
                     ((android.view.View)field(activity,"settings")).getBackground()==null &&
                     ((android.view.View)field(activity,"library")).getVisibility()==android.view.View.INVISIBLE &&
@@ -179,8 +249,18 @@ public final class PlaybackProbe extends Instrumentation {
             if(ui(()->(Boolean)method(m,"sideRail").invoke(activity))){
                 android.view.View settings=(android.view.View)field(activity,"settings");
                 android.view.View library=(android.view.View)field(activity,"library");
-                for(int sample=0;sample<26;sample++){
-                    if(sample==14)ui(()->{activity.onBackPressed();return null;});
+                android.view.View sideList=(android.view.View)field(settings,"sideList");
+                boolean exitingRight=false;
+                for(int sample=0;sample<30;sample++){
+                    if(sample==15){
+                        await(()->sideList.getTranslationX()==0,"settings list settles at left");
+                        ui(()->{activity.onBackPressed();return null;});
+                    }
+                    if(sample>15 && ui(()->sideList.getTranslationX()>0))exitingRight=true;
+                    require(ui(()->settings.getVisibility()!=android.view.View.VISIBLE ||
+                            dock.getVisibility()!=android.view.View.VISIBLE ||
+                            dock.getWidth()+dock.getTranslationX()<=sideList.getTranslationX()+1),
+                            "navigation and settings labels never overlap");
                     require(ui(()->settings.getTranslationY()==0 && settings.getAlpha()==1 &&
                             ((android.view.View)field(activity,"root")).getBackground()==browse &&
                             (settings.getVisibility()==android.view.View.VISIBLE)!=(library.getVisibility()==android.view.View.VISIBLE)),
@@ -189,6 +269,8 @@ public final class PlaybackProbe extends Instrumentation {
                 }
                 await(()->dock.getVisibility()==android.view.View.VISIBLE &&
                         settings.getVisibility()==android.view.View.GONE,"restore tablet rail");
+                require(exitingRight,"settings list exits to right");
+                result.putBoolean("settingsListBothDirections",true);
                 result.putBoolean("stationarySettings",true);
                 ui(()->{method(m,"drawerSettings",int.class).invoke(activity,4);return null;});
             }
@@ -1545,6 +1627,31 @@ public final class PlaybackProbe extends Instrumentation {
         await(()->currentId()==id && (Boolean)field(service,"playing"),"mini player audio");
         android.media.MediaPlayer clock=ui(()->(android.media.MediaPlayer)field(service,"player"));
         Thread.sleep(550);
+        android.view.View strip=(android.view.View)field(activity,"mini");
+        android.view.View dock=(android.view.View)field(activity,"dock");
+        int[] pos=new int[2];
+        ui(()->{strip.getLocationOnScreen(pos);return null;});
+        int startY=pos[1],startWidth=strip.getWidth();
+        for(boolean stats:new boolean[]{true,false}){
+            ui(()->{
+                if(stats)method(cls,"openStats").invoke(activity);
+                else method(cls,"drawerSettings",int.class).invoke(activity,0);
+                return null;
+            });
+            await(()->{
+                strip.getLocationOnScreen(pos);
+                return dock.getAlpha()>0 && dock.getAlpha()<1 && strip.isShown() &&
+                        (pos[1]>startY || strip.getWidth()>startWidth);
+            },"mini follows shrinking dock");
+            await(()->dock.getVisibility()==android.view.View.GONE,"dock exit complete");
+            ui(()->{activity.onBackPressed();return null;});
+            await(()->{
+                strip.getLocationOnScreen(pos);
+                return dock.getAlpha()==1 && pos[1]==startY && strip.getWidth()==startWidth;
+            },"mini returns to its starting position");
+            require(ui(()->clock==field(service,"player") && clock.isPlaying()),"audio uninterrupted");
+        }
+        result.putBoolean("miniFollowsDock",true);
         ui(()->{
             int slot=((List<?>)field(activity,"rows")).indexOf(((Map<?,?>)field(service,"tracks")).get(id));
             require(slot>=0,"fixture is in library");
