@@ -71,6 +71,11 @@ final class SongCovers {
         if(job==null)job=request(t);
         job.targets.add(view);
     }
+    void download(ImageView view,DownloadLedger.Entry entry){
+        bind(view,entry.track);
+        Request job=pending.get(entry.track.id);
+        if(job!=null)job.download=entry;
+    }
     private Track source(Track t){return a.player()==null?t:a.player().coverSource(t);}
     private void fallback(ImageView view,Track t){
         view.setImageDrawable(new MusicArtwork(MusicArtwork.COVER,t.title.hashCode()));
@@ -114,6 +119,7 @@ final class SongCovers {
         final Track item,source;
         final Set<ImageView> targets=new HashSet<>();
         volatile boolean cancelled;
+        volatile DownloadLedger.Entry download;
         Request(Track t){item=t;source=source(t);}
         boolean current(){return !cancelled&&pending.get(item.id)==this;}
         void fetch(){
@@ -123,7 +129,11 @@ final class SongCovers {
                 Bitmap loaded=CoverStore.load(a,source,256);
                 if(loaded==null && !cancelled && item!=source && item.cloudId==0)
                     loaded=CoverStore.load(a,item,256);
-                if(!cancelled && source.cloudId>0 && (loaded==null&&item.lastPlayed>0||blankFrame(source,loaded))){
+                DownloadLedger.Entry record=download;
+                if(!cancelled && loaded==null && record!=null && record.uri!=null
+                        && record.state==DownloadLedger.State.COMPLETE)
+                    loaded=MusicLibrary.cover(a,record.uri,256);
+                if(!cancelled && source.cloudId>0 && (loaded==null&&(item.lastPlayed>0||record!=null)||blankFrame(source,loaded))){
                     String url=CloudMusic.historyArtwork(source);
                     if(!url.isEmpty()&&!url.equals(source.artworkUrl)&&!cancelled){
                         Bitmap replacement=CoverStore.load(a,url,256);

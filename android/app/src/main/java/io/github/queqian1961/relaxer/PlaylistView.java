@@ -401,6 +401,7 @@ final class PlaylistView extends PressFeedback.Rows {
     }
     private void manage(Playlist p){
         LinearLayout panel=a.sheetContent(p.name);
+        if(current!=null && current.id==p.id && !p.ids.isEmpty())a.option(panel,R.drawable.automatic,"多选",a::selectLocalSongs);
         a.option(panel,R.drawable.add,"选择歌曲",()->pickTracks(p,p.name));
         a.option(panel,R.drawable.edit,"重命名",()->name(p,null));
         a.option(panel,R.drawable.trash,"删除歌单",()->a.confirmRemoval("删除这张歌单？","删除《"+p.name+"》后，曲库和手机里的歌曲都会保留。","删除",()->{

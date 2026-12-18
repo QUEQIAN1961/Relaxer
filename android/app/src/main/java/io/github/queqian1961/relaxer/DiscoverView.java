@@ -80,7 +80,7 @@ final class DiscoverView extends LinearLayout {
     private final TextView identityName,description;
     private final ImageView identityArt;
     private final ImageButton copyList;
-    private final TextView selectFeed,selectList;
+    private final ImageButton feedMenu;
     private MusicPlatform accountLoaded;
     private int searchType,accountRevision;
     private final LinearLayout verificationActions;
@@ -144,8 +144,8 @@ final class DiscoverView extends LinearLayout {
         sideBySide=wide&&getResources().getConfiguration().screenWidthDp>=500;
         shortPage=getResources().getConfiguration().screenHeightDp<(wide?360:600);
         a.add(header,caption,0,FILL,1);
-        selectFeed=a.selection.entry("多选",()->startSelection(null));
-        selectFeed.setVisibility(GONE);a.add(header,selectFeed,54,44,0);
+        feedMenu=a.icon(R.drawable.more,"歌曲列表操作",v->a.collectionOptions(songs,selectionTitle()));
+        feedMenu.setVisibility(GONE);a.add(header,feedMenu,44,44,0);
         topPlatform=a.platforms().button();a.add(header,topPlatform,48,48,0);
         a.add(header,a.icon(R.drawable.search,"在线搜索",v->beginSearch()),48,48,0);
         a.add(this,header,FILL,a.topHeight(),0);
@@ -315,10 +315,8 @@ final class DiscoverView extends LinearLayout {
         playList=a.icon(R.drawable.play,"播放歌单中的可用歌曲",v->playFirstAvailable(songs));
         a.palette.icon(playList,ACCENT);
         copyList=a.icon(R.drawable.more,"歌单操作",v->{
-            if(!songs.isEmpty())a.collectionOptions(songs,detail==null?collectionName:detail.title);
+            if(!songs.isEmpty())a.collectionOptions(songs,selectionTitle());
         });
-        selectList=a.selection.entry("多选",()->startSelection(null));
-        a.add(sectionBar,selectList,54,44,0);
         a.add(sectionBar,copyList,46,48,0);
         a.add(sectionBar,saveList,48,48,0);
         a.add(sectionBar,playList,48,48,0);
@@ -876,15 +874,24 @@ final class DiscoverView extends LinearLayout {
             if(row instanceof SongRow)((SongRow)row).setPending(loading);
         }
     }
+    String selectionTitle(){
+        if(detail!=null)return detail.title;
+        if(collection!=0 && !collectionName.isEmpty())return collectionName;
+        if(!query.isEmpty())return query;
+        return caption.getText().toString();
+    }
+    void selectSongs(){startSelection(null);}
     private void startSelection(Track first){
         if(!changingChart && matches.isEmpty())a.selection.start(SongSelection.Scope.CLOUD,songs,listeningList(),first);
     }
     void selectionChanged(){
         boolean normal=!a.selection.active();
         boolean available=normal && !songs.isEmpty() && matches.isEmpty() && !profile;
-        selectFeed.setVisibility(available && atFeed()?VISIBLE:GONE);
-        selectList.setVisibility(available && !atFeed()?VISIBLE:GONE);
-        copyList.setVisibility(normal && (collection!=0 || detail!=null)?VISIBLE:GONE);
+        header.setVisibility(normal && !searching?VISIBLE:GONE);
+        search.setVisibility(normal && searching?VISIBLE:GONE);
+        sectionBar.setVisibility(normal && !atFeed() && !profile?VISIBLE:GONE);
+        feedMenu.setVisibility(available && atFeed()?VISIBLE:GONE);
+        copyList.setVisibility(available && !atFeed()?VISIBLE:GONE);
         saveList.setVisibility(normal && collection>0?VISIBLE:GONE);
         playList.setVisibility(normal && (collection!=0 || detail!=null)?VISIBLE:GONE);
         adapter.notifyDataSetChanged();
@@ -925,7 +932,7 @@ final class DiscoverView extends LinearLayout {
     private void reload(boolean refresh,boolean sameHeader){reload(refresh,sameHeader,null);}
     private void reload(boolean refresh,boolean sameHeader,RecommendationBatch batch){
         if(a.selection.matches(SongSelection.Scope.CLOUD))a.selection.close();
-        selectFeed.setVisibility(GONE);selectList.setVisibility(GONE);
+        feedMenu.setVisibility(GONE);
         suspendPinned();shownPinned=null;pinChecked=false;
         if(batch==null)cancelPull();
         final long pullToken=batch!=null?pullGeneration:-1;

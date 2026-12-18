@@ -201,8 +201,8 @@ final class DailyHome extends PressFeedback.Scroll {
             songRows=a.row();songRows.setGravity(Gravity.TOP);
             for(int n=0;n<lanes.length;n++)a.add(songRows,lanes[n]=a.column(),0,WRAP,1);
         }
-        selectSongs=a.selection.entry("多选",()->startSelection(null));
-        a.add(heading,selectSongs,50,44,0);
+        selectSongs=a.icon(R.drawable.more,"今日随听操作",v->a.songListOptions(mix,"今日随听",()->startSelection(null)));
+        a.add(heading,selectSongs,44,44,0);
         songAction=change(heading,()->{
             if(mix.isEmpty()){retrySongs();return;}
             a.catalog().cancelSelection();songBatch++;bindSongs();a.enter(songRows,28,0);

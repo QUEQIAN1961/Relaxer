@@ -1694,6 +1694,10 @@ public final class PlaybackProbe extends Instrumentation {
     private android.view.View sheetRoot()throws Exception{
         return ((android.app.Dialog)field(activity,"sheet")).getWindow().getDecorView();
     }
+    private void openSelection56(android.view.View menu)throws Exception{
+        ui(()->{require(menu.isShown() && menu.performClick(),"list overflow visible");return null;});
+        tapNamed(sheetRoot(),"多选");
+    }
     @SuppressWarnings("unchecked")
     private void selection55(Bundle result)throws Exception{
         bindAndLaunch();
@@ -1732,32 +1736,39 @@ public final class PlaybackProbe extends Instrumentation {
                 return null;
             });
             Thread.sleep(560);
-            android.view.View select=(android.view.View)field(activity,"selectSongs");
-            tapNamed(select,"多选");
-            tapNamed(bar,"全选");
+            android.view.View select=(android.view.View)field(activity,"importButton");
+            android.view.View top=(android.view.View)field(bar,"top");
+            openSelection56(select);
+            tapNamed(top,"全选");
             Thread.sleep(500);
             require(((Set<?>)field(bar,"checked")).size()==3,"all mixed songs selected");
             require(!((android.view.View)field(activity,"playAll")).isShown(),"normal actions hidden");
             int[] barPos=new int[2],allPos=new int[2];
             ui(()->{
-                bar.getLocationOnScreen(barPos);
-                named(bar,"取消多选").getLocationOnScreen(allPos);
+                top.getLocationOnScreen(barPos);
+                android.widget.TextView label=(android.widget.TextView)field(bar,"title");
+                android.view.View count=(android.view.View)field(bar,"count");
+                require(top.isShown() && label.getText().toString().contains(title) && label.getWidth()>0
+                        && label.getRight()<=count.getLeft(),"title left of controls");
+                named(top,"取消多选").getLocationOnScreen(allPos);
                 if((boolean)method(cls,"sideRail").invoke(activity)){
                     android.view.View dock=(android.view.View)field(activity,"dock");
                     require(allPos[0]>=barPos[0]+dock.getWidth(),"batch controls clear rail");
                 }
                 return null;
             });
+            require(allPos[1]<bar.getHeight()*2 && allPos[0]>barPos[0]+top.getWidth()/2,"selection on top right");
+            result.putBoolean("overflowAndTitle",true);
             snapshot51("batch55");
             tapNamed(bar,"更多");
             tapNamed(sheetRoot(),"反选");
             require(((Set<?>)field(bar,"checked")).isEmpty(),"invert selection");
-            tapNamed(bar,"全选");
+            tapNamed(top,"全选");
             tapNamed(bar,"加入歌单");
             require(named(sheetRoot(),"新建歌单")!=null,"add list chooser");
             ui(()->{method(cls,"dismissSheet").invoke(activity);return null;});
             Thread.sleep(350);
-            tapNamed(select,"多选");tapNamed(bar,"全选");tapNamed(bar,"移除");
+            openSelection56(select);tapNamed(top,"全选");tapNamed(bar,"移除");
             tapNamed(sheetRoot(),"取消");
             require(((Set<?>)field(bar,"checked")).size()==3,"cancel keeps selection");
             tapNamed(bar,"移除");tapNamed(sheetRoot(),"移除");
@@ -1792,19 +1803,15 @@ public final class PlaybackProbe extends Instrumentation {
             });
             Thread.sleep(550);
             Object catalog=field(activity,"discover");
-            tapNamed((android.view.View)field(catalog,"selectList"),"多选");
-            tapNamed(bar,"全选");
+            openSelection56((android.view.View)field(catalog,"copyList"));
+            tapNamed(top,"全选");
             Thread.sleep(380);
             require(((Set<?>)field(bar,"checked")).size()==2 && named(bar,"下载").isEnabled() &&
                     named(bar,"移除")==null,"read-only cloud selection");
             snapshot51("cloud55");
             ui(()->{activity.onBackPressed();return null;});
             require(!bar.isShown(),"back cancels selection");
-            Object ledger=field(service,"downloads");
-            List<?> added=(List<?>)method(ledger.getClass(),"queueBatch",List.class)
-                    .invoke(ledger,Arrays.asList(first,cloud,cloud,second,cloud2));
-            require(added.size()==2,"two distinct online jobs");
-            for(Object e:added)method(ledger.getClass(),"cancel",e.getClass()).invoke(ledger,e);
+            checkDownloadCovers56(first,second,track,result);
             result.putBoolean("deduplicatedDownloadJobs",true);
             result.putBoolean("mixedPlaylistSelection",true);
         }finally{
@@ -1814,17 +1821,90 @@ public final class PlaybackProbe extends Instrumentation {
             db.delete("cloud_tracks","id=?",new String[]{""+onlineId});
         }
     }
+    @SuppressWarnings("unchecked")
+    private void checkDownloadCovers56(Object first,Object second,Class<?> track,Bundle result)throws Exception{
+        Object original=field(service,"downloads");
+        Constructor<?> create=original.getClass().getDeclaredConstructor(Context.class);
+        create.setAccessible(true);
+        SharedPreferences data=context.getSharedPreferences("qa_download_covers",0);
+        data.edit().clear().commit();
+        Context testContext=new ContextWrapper(context){
+            @Override public SharedPreferences getSharedPreferences(String name,int mode){
+                return "download_history".equals(name)?data:super.getSharedPreferences(name,mode);
+            }
+        };
+        Object ledger=create.newInstance(testContext);
+        Class<?> store=loader.loadClass(context.getPackageName()+".CoverStore");
+        File dir=(File)method(store,"directory",Context.class).invoke(null,context);
+        dir.mkdirs();
+        Constructor<?> song=track.getDeclaredConstructor(long.class,String.class,String.class,String.class,long.class,String.class);
+        song.setAccessible(true);
+        List<File> files=new ArrayList<>();
+        List<Object> songs=new ArrayList<>();
+        String url="https://p1.music.126.net/relaxer-qa56-";
+        Map<Long,Object> prior=(Map<Long,Object>)field(service,"savedCloud"),history=new HashMap<>(prior);
+        try{
+            for(int i=0;i<3;i++){
+                String art=url+i+".jpg"+(i==1?"?fixture=temporary":"");
+                Object t=song.newInstance(8899561L+i,new String[]{"春江","落日余晖","山海之间"}[i],"QA","",12000L,art);
+                songs.add(t);
+                if(i==2)history.put((long)field(t,"id"),t);
+                String hash=(String)method(store,"thumbnailKey",String.class).invoke(null,art);
+                File file=new File(dir,hash+".jpg");files.add(file);
+                android.graphics.Bitmap b=android.graphics.Bitmap.createBitmap(64,64,android.graphics.Bitmap.Config.ARGB_8888);
+                b.eraseColor(new int[]{0xff356db5,0xffe17a49,0xff32a080}[i]);
+                try(FileOutputStream stream=new FileOutputStream(file)){
+                    require(b.compress(android.graphics.Bitmap.CompressFormat.JPEG,95,stream),"download thumbnail");
+                }finally{b.recycle();}
+            }
+            List<?> added=(List<?>)method(ledger.getClass(),"queueBatch",List.class)
+                    .invoke(ledger,Arrays.asList(first,songs.get(0),songs.get(0),second,songs.get(1),songs.get(2)));
+            require(added.size()==3,"distinct online jobs");
+            for(Object e:added)method(ledger.getClass(),"cancel",e.getClass()).invoke(ledger,e);
+            String raw=data.getString("items","");
+            org.json.JSONArray rows=new org.json.JSONArray(raw);
+            require(rows.getJSONObject(0).getString("art").equals(url+"0.jpg")
+                    && !raw.contains("fixture=temporary") && rows.getJSONObject(1).getString("thumb").length()==64,"public address only");
+            rows.getJSONObject(2).remove("art");rows.getJSONObject(2).remove("thumb");
+            data.edit().putString("items",rows.toString()).commit();
+            Object restored=create.newInstance(testContext);
+            ui(()->{
+                setField(service,"savedCloud",history);setField(service,"downloads",restored);
+                method(activity.getClass(),"downloadHistory").invoke(activity);return null;
+            });
+            android.widget.ListView list=(android.widget.ListView)field(field(activity,"downloadPage"),"list");
+            await(()->{
+                if(list.getChildCount()<3)return false;
+                for(int i=0;i<3;i++){
+                    android.widget.ImageView image=(android.widget.ImageView)field(list.getChildAt(i),"cover");
+                    if(!(image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)
+                            || !image.getTag().equals(field(songs.get(2-i),"id")))return false;
+                }
+                return true;
+            },"download history has public, hashed and legacy covers after reconstruction");
+            Thread.sleep(380);
+            snapshot51("downloads56");
+            result.putBoolean("downloadCoversRestored",true);
+        }finally{
+            ui(()->{setField(service,"savedCloud",prior);setField(service,"downloads",original);return null;});
+            data.edit().clear().commit();
+            for(File file:files)file.delete();
+        }
+    }
     private void retractSwipe(android.view.View button,long id)throws Exception{
         ui(()->{
             int[] at=new int[2];button.getLocationOnScreen(at);
             long t=SystemClock.uptimeMillis();
-            android.view.View strip=(android.view.View)field(activity,"miniStrip");
+            android.view.View strip=(android.view.View)field(activity,"miniInfo");
+            android.view.View controls=(android.view.View)field(activity,"miniStrip");
             float scale=activity.getResources().getDisplayMetrics().density;
             int[] steps={0,-6,-32,-83,-18,-18};
             for(int i=0;i<steps.length;i++){
                 MotionEvent e=MotionEvent.obtain(t,t+i*22,i==0?0:i==5?1:2,
                         at[0]+button.getWidth()/2f+steps[i]*scale,at[1]+button.getHeight()/2f,0);
                 try{activity.dispatchTouchEvent(e);}finally{e.recycle();}
+                int[] pos=new int[2];button.getLocationOnScreen(pos);
+                require(controls.getTranslationX()==0 && pos[0]==at[0],"stationary controls");
                 if(i==1)require(strip.getTranslationX()==0,"ignore tiny drag");
                 if(i==3)require(strip.getTranslationX()<-50*scale,"swipe follows finger");
                 if(i==4)require(Math.abs(strip.getTranslationX())<12*scale,"swipe follows reversal");
@@ -1832,7 +1912,7 @@ public final class PlaybackProbe extends Instrumentation {
             return null;
         });
         Thread.sleep(380);
-        require(ui(()->currentId()==id && ((android.view.View)field(activity,"miniStrip")).getTranslationX()==0
+        require(ui(()->currentId()==id && ((android.view.View)field(activity,"miniInfo")).getTranslationX()==0
                 && (boolean)field(service,"playing")),"retract keeps original playing");
     }
     private void miniInput(android.view.View start,int distance,boolean cancel)throws Exception{
@@ -1931,22 +2011,31 @@ public final class PlaybackProbe extends Instrumentation {
             snapshot51("mini54");
             android.view.View group=(android.view.View)title.getParent();
             require(group==((android.view.View)field(activity,"artist")).getParent(),"shared metadata");
-            CountDownLatch moving=new CountDownLatch(1);
+            android.view.View info=(android.view.View)field(activity,"miniInfo"),out=(android.view.View)field(activity,"outgoingMini");
+            require(group.getParent()==info,"cover and text move together");
+            CountDownLatch left=new CountDownLatch(1),right=new CountDownLatch(1);
+            float density=activity.getResources().getDisplayMetrics().density;
             android.view.ViewTreeObserver.OnPreDrawListener watch=()->{
-                if(group.getTranslationX()!=0 && group.getAlpha()<1)moving.countDown();
+                if(out.isShown() && out.getAlpha()<1 && info.getAlpha()<1){
+                    if(out.getTranslationX()<-60*density && info.getTranslationX()>0)left.countDown();
+                    if(out.getTranslationX()>60*density && info.getTranslationX()<0)right.countDown();
+                }
                 return true;
             };
             ui(()->{group.getViewTreeObserver().addOnPreDrawListener(watch);return null;});
             retractSwipe(play,id);result.putBoolean("retractSwipe",true);
             miniInput(queue,-86,false);
             await(()->currentId()==id+1,"queue swipe next");
-            if(ui(()->(boolean)method(activity.getClass(),"fullMotion").invoke(activity))){
-                require(moving.await(1,TimeUnit.SECONDS),"artist and title move on swipe");
-                result.putBoolean("artistMotion",true);
-            }
-            ui(()->{group.getViewTreeObserver().removeOnPreDrawListener(watch);return null;});
+            boolean motion=ui(()->(boolean)method(activity.getClass(),"fullMotion").invoke(activity));
+            if(motion)require(left.await(1,TimeUnit.SECONDS),"continue left after release");
+            Thread.sleep(120);
             miniInput(title,86,false);
             await(()->currentId()==id,"title swipe previous");
+            if(motion){
+                require(right.await(1,TimeUnit.SECONDS),"continue right after release");
+                result.putBoolean("bothDirectionsAndFixedButtons",true);
+            }
+            ui(()->{group.getViewTreeObserver().removeOnPreDrawListener(watch);return null;});
             miniInput(play,-76,false);
             await(()->currentId()==id+1 && (Boolean)field(service,"playing"),"play swipe next");
             miniInput(prev,0,false);
@@ -2021,6 +2110,23 @@ public final class PlaybackProbe extends Instrumentation {
             }
             ui(()->{checkDockRoutes(prefs,dockKey);return null;});
             result.putBoolean("fiveDockRoutes",true);
+            ui(()->{
+                Object song=savedFixture(track,8899569L);
+                method(service.getClass(),"enqueueSongs",List.class,boolean.class).invoke(service,Collections.singletonList(song),false);
+                method(activity.getClass(),"openQueue").invoke(activity);
+                return null;
+            });
+            Thread.sleep(550);
+            Object panel=field(activity,"queuePanel");
+            android.widget.TextView local=(android.widget.TextView)field(panel,"local");
+            android.view.View edit=(android.view.View)field(panel,"edit");
+            require(local.isShown() && edit.isShown() && local.getParent()==edit.getParent()
+                    && local.getRight()<=edit.getLeft() && local.getTop()==edit.getTop()
+                    && local.getLayout().getEllipsisCount(0)==0,"local shortcut on queue header");
+            snapshot51("queue56");
+            tapNamed(local,"上次本地");
+            await(()->!(boolean)method(service.getClass(),"canReturnLocal").invoke(service) && currentId()==id,"back to local queue");
+            result.putBoolean("localQueueShortcut",true);
             result.putBoolean("orientationChoices",true);
             result.putBoolean("miniSwipe",true);
         }finally{

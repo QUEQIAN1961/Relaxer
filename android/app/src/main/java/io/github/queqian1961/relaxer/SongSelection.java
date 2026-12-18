@@ -9,7 +9,9 @@ import static io.github.queqian1961.relaxer.Tone.*;
 final class SongSelection extends LinearLayout {
     enum Scope { HOME, CLOUD, LIBRARY, PLAYLIST, FAVORITES, HISTORY }
     private final MainActivity a;
-    private final TextView count,all;
+    final LinearLayout top;
+    private final TextView title,count,all;
+    private String caption;
     private final LinearLayout actions;
     private final Set<Long> checked=new HashSet<>();
     private final LinkedHashMap<Long,Track> items=new LinkedHashMap<>();
@@ -20,22 +22,25 @@ final class SongSelection extends LinearLayout {
     SongSelection(MainActivity owner){
         super(owner);a=owner;
         setVisibility(GONE);
-        boolean wide=a.screenWidth()>=660;
-        setOrientation(wide?HORIZONTAL:VERTICAL);
         setGravity(Gravity.CENTER_VERTICAL);
         setBackground(a.rounded(BAR,0));
-        LinearLayout top=a.row();
-        a.add(this,top,wide?260:-1,44,0);
-        a.add(top,a.icon(R.drawable.close,"取消多选",v->close()),46,44,0);
-        count=a.label("",15,INK,true);
-        a.add(top,count,0,44,1);
+        top=a.row();top.setVisibility(GONE);
+        title=a.label("",a.tablet()?23:18,INK,true);
+        a.add(top,title,0,-1,1);
+        count=a.label("",14,ACCENT,true);
+        a.add(top,count,-2,44,0);a.margin(count,6,0,4,0);
         all=entry("全选",()->{
             if(checked.size()==items.size())checked.clear();else checked.addAll(items.keySet());
             refresh();
         });
-        a.add(top,all,88,42,0);
+        a.add(top,all,70,42,0);
+        LinearLayout exit=a.row();a.buttonBg(exit,CLEAR,14);
+        a.add(exit,a.glyph(R.drawable.close,INK),18,18,0);
+        a.add(exit,a.label("退出",14,INK,true),-2,42,0);
+        exit.setContentDescription("取消多选");exit.setOnClickListener(v->close());
+        exit.setGravity(Gravity.CENTER);a.add(top,exit,58,44,0);
         actions=a.row();a.pad(actions,6,0);
-        a.add(this,actions,wide?0:-1,wide?62:58,wide?1:0);
+        a.add(this,actions,-1,a.tablet()?62:56,0);
     }
     TextView entry(String label,Runnable run){
         TextView button=a.label(label,14,ACCENT,true);
@@ -58,7 +63,10 @@ final class SongSelection extends LinearLayout {
         if(target!=Scope.CLOUD && target!=Scope.HOME)
             action(R.drawable.trash,target==Scope.FAVORITES?"取消喜欢":"移除",DANGER,this::remove);
         action(R.drawable.more,"更多",INK,this::more);
+        caption=a.selectionTitle();
         setPadding(a.dp(a.visibleRailWidth()),0,0,0);
+        top.setPadding(a.dp(a.visibleRailWidth()+a.gutter()+16),0,a.dp(a.gutter()+8),0);
+        top.setVisibility(VISIBLE);a.enter(top,0,-8);
         setVisibility(VISIBLE);
         refresh();a.updateChrome();a.enter(this,0,16);
     }
@@ -89,7 +97,8 @@ final class SongSelection extends LinearLayout {
         return true;
     }
     private void refresh(){
-        count.setText("已选 "+checked.size()+" / "+items.size());
+        title.setText(caption+" · "+items.size()+" 首");
+        count.setText("已选 "+checked.size());
         all.setText(checked.size()==items.size()?"取消全选":"全选");
         downloadAction.setVisibility(items.values().stream().anyMatch(SongSelection::canDownload)?VISIBLE:GONE);
         boolean download=false;
@@ -118,6 +127,7 @@ final class SongSelection extends LinearLayout {
     boolean close(){
         if(!active())return false;
         scope=null;origin=null;items.clear();checked.clear();
+        top.animate().cancel();top.setVisibility(GONE);
         animate().cancel();setVisibility(GONE);
         a.selectionChanged();a.updateChrome();
         return true;

@@ -96,16 +96,18 @@ final class DownloadHistoryView extends FrameLayout {
     private final class RecordRow extends LinearLayout {
         private final TextView title=a.label("",16,INK,true), status=a.label("",13,MUTED,false);
         private final TextView artist=a.label("",14,MUTED,false);
+        private final ImageView cover=a.image(9);
         private final DownloadGlyph glyph=new DownloadGlyph(a);
         private final TextView action=a.label("",14,ACCENT,true);
         private DownloadLedger.Entry shown;
+        private DownloadLedger.State shownState;
         RecordRow(){
             super(a);setGravity(Gravity.CENTER_VERTICAL);setPadding(a.dp(18),a.dp(8),a.dp(16),a.dp(8));
             setMinimumHeight(a.dp(69));
             ImageView icon=new ImageView(a);
             icon.setImageDrawable(glyph);a.palette.bind(icon,View::invalidate);
             icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            a.add(this,icon,28,28,0);
+            a.add(this,cover,46,46,0);
             LinearLayout copy=a.column();a.add(this,copy,0,WRAP,1);a.margin(copy,12,0,12,0);
             a.add(copy,title,FILL,25,0);
             status.setSingleLine(false);status.setMaxLines(2);
@@ -113,11 +115,17 @@ final class DownloadHistoryView extends FrameLayout {
                 a.add(copy,artist,FILL,23,0);
                 a.add(this,status,0,WRAP,1);a.margin(status,8,0,18,0);
             }else a.add(copy,status,FILL,WRAP,0);
+            a.add(this,icon,24,24,0);a.margin(icon,0,0,8,0);
             action.setGravity(Gravity.CENTER);
             a.buttonBg(action,SELECTED,18);a.add(this,action,62,44,0);
             action.setOnClickListener(v->act(shown));
         }
         void bind(DownloadLedger.Entry entry){
+            if(shown!=entry || shownState!=entry.state){
+                a.sizeThumbnail(cover,entry.track,46);
+                a.downloadCover(cover,entry);
+                shownState=entry.state;
+            }
             shown=entry;
             glyph.entry(entry);
             a.landscapeSongTitle(title,entry.track);

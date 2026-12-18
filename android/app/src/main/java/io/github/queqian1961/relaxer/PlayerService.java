@@ -461,7 +461,7 @@ public final class PlayerService extends Service {
     }
     Track origin(Track t){return t.cloudId==0 && t.sourceId>0?savedCloud.get(t.sourceId):t;}
     void rememberArtwork(Track t,String url){
-        background(()->db.repairArtwork(t,url));
+        background(()->{db.repairArtwork(t,url);downloads.repairArtwork(t.id,url);});
     }
     Track coverSource(Track item){
         Track source=origin(item);
@@ -470,7 +470,7 @@ public final class PlayerService extends Service {
             Track available=online.get(source.id);
             if(available!=null&&!available.artworkUrl.isEmpty())return available;
             Track saved=savedCloud.get(source.id);
-            if(saved!=null&&!saved.artworkUrl.isEmpty())return saved;
+            if(saved!=null&&(!saved.artworkUrl.isEmpty() || !saved.cachedThumbnail.isEmpty()))return saved;
         }
         return source;
     }

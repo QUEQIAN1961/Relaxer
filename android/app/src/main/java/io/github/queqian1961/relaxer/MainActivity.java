@@ -43,7 +43,7 @@ public final class MainActivity extends Activity {
     private DiscoverView discover;
     private SearchPanel finder;
     SongSelection selection;
-    private TextView selectSongs;
+    private ImageButton listMenu;
     private SettingsView settings;
     private SideMenu menu;
     private PlatformPanel platforms;
@@ -137,7 +137,9 @@ public final class MainActivity extends Activity {
     private TextView miniElapsed,miniTotal;
     private SeekBar miniSeek;
     private boolean miniDragging;
-    private LinearLayout miniStrip,miniTrack;
+    private LinearLayout miniStrip,miniTrack,miniInfo;
+    private ImageView outgoingMini;
+    private boolean switchingMini;
     private boolean inlineTimeline;
     private int timelineIndex;
     private EditText search;
@@ -213,6 +215,7 @@ public final class MainActivity extends Activity {
             downloadOrigin=state.getInt("downloadOrigin",PLAYLISTS);
         }
         selection=new SongSelection(this);
+        workspace.addView(selection.top,0,new LinearLayout.LayoutParams(FILL,dp(topHeight())));
         add(workspace,selection,FILL,WRAP,0);
         buildLibrary();
         home=new DailyHome(this,state);
@@ -1191,7 +1194,7 @@ public final class MainActivity extends Activity {
         else discover.resumePinned();
         library.setImportantForAccessibility(settingsActive()?View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS:
                 View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-        visible(header, page!=DISCOVER && page!=SEARCH);
+        visible(header,!selection.active() && page!=DISCOVER && page!=SEARCH);
         refreshAmbientLight();
     }
     private static void visible(View v, boolean show) { v.setVisibility(show ? View.VISIBLE : View.GONE); }
@@ -1347,6 +1350,7 @@ public final class MainActivity extends Activity {
         CoverStore.clear(getApplicationContext(),art);
         if(discover!=null)discover.clearCoverCache();
     }
+    void downloadCover(ImageView view,DownloadLedger.Entry entry){songCovers.download(view,entry);}
     void thumbnail(ImageView v,Track t){songCovers.bind(v,t);}
     void watchCovers(ListView list){songCovers.watch(list,null);}
 
@@ -1411,6 +1415,39 @@ public final class MainActivity extends Activity {
         label.setFadingEdgeLength(Math.round(label.getTextSize()));
         return label;
     }
+    private void resetMiniMotion(){
+        miniInfo.animate().cancel();
+        miniInfo.setTranslationX(0);miniInfo.setAlpha(1);
+        outgoingMini.animate().cancel();
+        outgoingMini.setImageDrawable(null);outgoingMini.setVisibility(View.GONE);
+    }
+    private boolean commitMiniSwipe(boolean forward){
+        if(service==null || service.current()==null)return false;
+        long before=service.current().id;
+        float offset=miniInfo.getTranslationX();
+        int direction=forward?-1:1;
+        // Freeze only the cropped metadata. Queue, transport and timeline never move.
+        Bitmap old=null;
+        if(fullMotion() && miniInfo.getWidth()>0 && miniInfo.getHeight()>0){
+            old=Bitmap.createBitmap(miniInfo.getWidth(),miniInfo.getHeight(),Bitmap.Config.ARGB_8888);
+            miniInfo.draw(new Canvas(old));
+        }
+        switchingMini=true;
+        try{
+            if(forward)next();else previous();
+            if(service.current()==null || service.current().id==before)return false;
+            if(currentId!=service.current().id)render();
+        }finally{switchingMini=false;}
+        resetMiniMotion();
+        if(old!=null){
+            outgoingMini.setImageBitmap(old);outgoingMini.setVisibility(View.VISIBLE);
+            outgoingMini.setAlpha(1);outgoingMini.setTranslationX(offset);
+            outgoingMini.animate().translationX(offset+direction*dp(68)).alpha(0).setDuration(155)
+                    .withEndAction(()->{outgoingMini.setVisibility(View.GONE);outgoingMini.setImageDrawable(null);}).start();
+        }
+        enter(miniInfo,-direction*86,0);
+        return true;
+    }
     private void buildMini() {
         mini = new LinearLayout(this){
             private final android.graphics.Rect bounds=new android.graphics.Rect();
@@ -1418,11 +1455,11 @@ public final class MainActivity extends Activity {
             private long startTrack;
             private boolean timeline,horizontal,consumed;
             private void settle(){
-                miniStrip.animate().cancel();
-                if(fullMotion() && miniStrip.getTranslationX()!=0)
-                    miniStrip.animate().translationX(0).setDuration(180)
+                miniInfo.animate().cancel();
+                if(fullMotion() && miniInfo.getTranslationX()!=0)
+                    miniInfo.animate().translationX(0).setDuration(180)
                             .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
-                else miniStrip.setTranslationX(0);
+                else miniInfo.setTranslationX(0);
             }
             private boolean hit(View bar,MotionEvent e){
                 if(bar==null || !bar.isShown() || bar.getParent()==null)return false;
@@ -1440,7 +1477,7 @@ public final class MainActivity extends Activity {
                 int action=e.getActionMasked();
                 if(action==MotionEvent.ACTION_DOWN){
                     startX=e.getRawX();startY=e.getRawY();startTrack=currentId;
-                    miniStrip.animate().cancel();miniStrip.setTranslationX(0);
+                    resetMiniMotion();
                     horizontal=consumed=false;
                     timeline=hit(miniSeek,e);
                 }else if(action==MotionEvent.ACTION_POINTER_DOWN || action==MotionEvent.ACTION_CANCEL){
@@ -1460,13 +1497,11 @@ public final class MainActivity extends Activity {
                     if(horizontal){
                         if(action==MotionEvent.ACTION_MOVE){
                             float distance=Math.max(0,Math.abs(dx)-dp(12));
-                            float limit=Math.max(dp(76),getWidth()*.28f);
-                            miniStrip.setTranslationX(Math.copySign(Math.min(distance,limit),dx));
+                            float limit=Math.min(miniInfo.getWidth()*.82f,dp(130));
+                            miniInfo.setTranslationX(Math.copySign(Math.min(distance,limit),dx));
                         }else{
-                            settle();
-                            if(Math.abs(dx)>=dp(52) && Math.abs(dx)>Math.abs(dy)*1.3f && startTrack==currentId){
-                                if(dx<0)next();else previous();
-                            }
+                            boolean crossed=Math.abs(dx)>=dp(52) && Math.abs(dx)>Math.abs(dy)*1.3f;
+                            if(!crossed || startTrack!=currentId || !commitMiniSwipe(dx<0))settle();
                         }
                     }
                 }
@@ -1488,7 +1523,7 @@ public final class MainActivity extends Activity {
         LinearLayout strip = miniStrip = row();
         strip.setPadding(dp(9), 0, dp(5), 0);
         add(mini, strip, FILL, tablet()?68:landscape()?48:shortScreen() ? 52 : 60, 0);
-        LinearLayout open = row();
+        LinearLayout open = miniInfo = row();
         open.setOnClickListener(v -> expand(true));
         open.setFocusable(true);
         buttonBg(open, CLEAR, 10);
@@ -1501,7 +1536,14 @@ public final class MainActivity extends Activity {
         add(meta,title,FILL,23,0);
         add(meta,artist,FILL,19,0);
         add(open,meta,0,WRAP,1);
-        add(strip,open,0,FILL,1);
+        FrameLayout window=new FrameLayout(this);
+        window.addView(open,new FrameLayout.LayoutParams(FILL,FILL));
+        outgoingMini=new ImageView(this);
+        outgoingMini.setScaleType(ImageView.ScaleType.FIT_XY);
+        outgoingMini.setVisibility(View.GONE);
+        outgoingMini.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        window.addView(outgoingMini,new FrameLayout.LayoutParams(FILL,FILL));
+        add(strip,window,0,FILL,1);
         open.setContentDescription("展开播放器");
         int slot=tablet()?48:screenWidth()<360 || narrowLandscape()?40:44;
         ImageButton back=icon(R.drawable.previous,"上一首",v->previous());
@@ -1649,8 +1691,8 @@ public final class MainActivity extends Activity {
             selectSong(0,0);
             if (service != null) service.message(alphabetical ? "按歌名排序" : "按导入顺序排列");
         });
-        selectSongs=selection.entry("多选",()->startSelection(null));
-        add(resultsHeader,selectSongs,56,44,0);
+        listMenu=icon(R.drawable.more,"歌曲列表操作",v->songListOptions(rows,selectionTitle(),()->startSelection(null)));
+        add(resultsHeader,listMenu,46,44,0);
         add(resultsHeader,sort,48,48,0);
         LinearLayout tracks=library;
         if(tablet()){
@@ -1803,7 +1845,7 @@ public final class MainActivity extends Activity {
         visible(importButton,!selection.active() && selectedList!=null && !liked);
         importButton.setImageResource(selectedList==null?R.drawable.add:R.drawable.more);
         importButton.setContentDescription(index?"新建歌单":selectedList!=null?"管理歌单":"导入音乐");
-        visible(searchBar,page == SEARCH);
+        visible(searchBar,page==SEARCH && !selection.active());
         visible(clearSearch,search.length()>0);
         visible(categories,browsing && (group==null||splitGroups()));
         if(libraryBody!=null){
@@ -1884,9 +1926,9 @@ public final class MainActivity extends Activity {
         }
         if(selection.active())selection.reconcile(selectionScope(),rows);
         boolean none=rows.isEmpty();
-        visible(resultsHeader,!landing && !none && !(keyboard && landscape()));
+        visible(resultsHeader,!selection.active() && !landing && !none && !(keyboard && landscape()));
         visible(sort,!selection.active() && !showGroups() && !history && !listPage);
-        visible(selectSongs,!selection.active() && !showGroups());
+        visible(listMenu,!showGroups() && (selectedList==null || liked));
         palette.icon(sort,alphabetical ? ACCENT : MUTED);
         visible(playAll,!selection.active() && !showGroups());
         counter.setText(showGroups() ? groupNames.size()+(category == ARTISTS ? " 位歌手" : " 张专辑") :
@@ -1931,12 +1973,33 @@ public final class MainActivity extends Activity {
         }
         visible(importButton,normal && page==PLAYLISTS && playlists.current!=null && playlists.current.id>0);
         visible(sort,normal && !showGroups() && !history && page!=PLAYLISTS);
-        visible(selectSongs,normal && !showGroups());
+        visible(searchBar,normal && page==SEARCH);
+        if(page!=DISCOVER && !homeShowing()){
+            visible(resultsHeader,normal && !rows.isEmpty() && !(keyboard && landscape()));
+        }
         visible(playAll,normal && !showGroups());
         adapter.notifyDataSetChanged();
         if(page==DISCOVER)discover.selectionChanged();
         else if(homeShowing())home.selectionChanged();
     }
+    String selectionTitle(){
+        if(page==DISCOVER)return discover.selectionTitle();
+        if(homeShowing())return "今日随听";
+        if(page==PLAYLISTS && playlists.current!=null)return playlists.current.name;
+        if(page==SEARCH)return search.getText().toString();
+        return heading.getText().toString();
+    }
+    void songListOptions(List<Track> source,String label,Runnable select){
+        if(source.isEmpty())return;
+        List<Track> snapshot=new ArrayList<>(source);
+        LinearLayout panel=sheetContent(label);
+        option(panel,R.drawable.automatic,"多选",select);
+        option(panel,R.drawable.add_next,"下一首播放",()->service.enqueueSongs(snapshot,true));
+        option(panel,R.drawable.queue,"加入队尾",()->service.enqueueSongs(snapshot,false));
+        option(panel,R.drawable.playlists,"加入歌单",()->addToList(snapshot,""));
+        presentSheet();
+    }
+    void selectLocalSongs(){startSelection(null);}
     private void startSelection(Track initial){
         if(homeShowing()){home.startSelection(initial);return;}
         selection.start(selectionScope(),rows,ListenList.local(page==PLAYLISTS?playlists.current:null),initial);
@@ -2152,7 +2215,7 @@ public final class MainActivity extends Activity {
         LinearLayout caption = row();
         caption.setPadding(dp(22),dp(6),dp(10),0);
         add(caption,label(title,19,INK,true),0,52,1);
-        if(action!=null)add(caption,action,68,38,0);
+        if(action!=null)add(caption,action,WRAP,42,0);
         add(caption,icon(R.drawable.close,"关闭",v -> sheet.dismiss()),48,48,0);
         add(content,caption,FILL,WRAP,0);
         // The sheet header drags independently of the scrolling song list.
@@ -2289,6 +2352,7 @@ public final class MainActivity extends Activity {
         if(songs.isEmpty())return;
         ListenList origin=discover.listeningList();
         LinearLayout panel=sheetContent(name);
+        option(panel,R.drawable.automatic,"多选",discover::selectSongs);
         option(panel,R.drawable.play,"播放全部",()->discover.playFirstAvailable(songs));
         option(panel,R.drawable.shuffle,"随机播放",()->{
             Collections.shuffle(songs);service.playCatalog(songs,songs.get(0),true,origin);
@@ -2506,7 +2570,8 @@ public final class MainActivity extends Activity {
         final TextView edit=chip("多选",ACCENT), all=chip("全选",INK), remove=chip("移除",DANGER);
         final TextView now=label("",14,ACCENT,false), count=label("",14,MUTED,false);
         final TextView end=label("暂无待播歌曲",15,MUTED,false);
-        final LinearLayout tools=row(), local=column();
+        final LinearLayout tools=row();
+        final TextView local=chip("上次本地",INK);
         final Dialog dialog;
         List<Track> list=Collections.emptyList();
         PlayerService owner;
@@ -2516,7 +2581,12 @@ public final class MainActivity extends Activity {
         boolean editing;
 
         QueuePanel() {
-            LinearLayout content=sheetContent("播放队列",edit);
+            LinearLayout headerActions=row();
+            int space=Math.max(0,screenWidth()-190);
+            add(headerActions,local,Math.min(82,Math.max(62,space-62)),38,0);
+            add(headerActions,edit,Math.min(68,Math.max(48,space/2-6)),38,0);
+            margin(local,0,0,6,0);
+            LinearLayout content=sheetContent("播放队列",headerActions);
             dialog=sheet;
             pad(now,22,0);
             add(content,now,FILL,48,0);
@@ -2527,8 +2597,7 @@ public final class MainActivity extends Activity {
             add(tools,remove,64,38,0);
             add(tools,more,44,44,0);
             add(content,tools,FILL,48,0);
-            option(local,R.drawable.history,"回到上次的本地播放",()->service.returnLocal());
-            add(content,local,FILL,WRAP,0);
+            local.setOnClickListener(v->{dialog.dismiss();if(service!=null)service.returnLocal();});
             end.setGravity(Gravity.CENTER);
             add(content,end,FILL,62,0);
             pending.setDivider(null);
@@ -2582,12 +2651,10 @@ public final class MainActivity extends Activity {
             for(Track song:list)valid.add(song.id);
             checked.retainAll(valid);
             now.setText("当前歌曲   ·   "+current.title);
-            boolean canReturn=service.canReturnLocal();
-            visible(local,canReturn);
             visible(edit,!list.isEmpty());
             visible(end,list.isEmpty());
             visible(pending,!list.isEmpty());
-            int room=Math.max(58,availableDp()*3/4-138-(canReturn?54:0));
+            int room=Math.max(58,availableDp()*3/4-138);
             pending.getLayoutParams().height=dp(Math.min(list.size()*58,room));
             pending.requestLayout();
             if(list.isEmpty())editing=false;
@@ -2616,6 +2683,7 @@ public final class MainActivity extends Activity {
         }
         void updateSelection() {
             visible(now,!editing);
+            visible(local,!editing && service!=null && service.canReturnLocal());
             visible(tools,editing);
             edit.setText(editing?"取消":"多选");
             all.setText(checked.size()==list.size()?"取消全选":"全选");
@@ -3020,7 +3088,13 @@ public final class MainActivity extends Activity {
                 int dir=service.trackDirection();
 
                 // Animate each pair together, including consecutive tracks by the same artist.
-                enter((View)title.getParent(),dir*12,0);
+                if(switchingMini){
+                    View meta=(View)title.getParent();
+                    meta.animate().cancel();meta.setAlpha(1);meta.setTranslationX(0);
+                }else{
+                    resetMiniMotion();
+                    enter((View)title.getParent(),dir*12,0);
+                }
                 enter((View)intro.getParent(),dir*16,0);
             }
             boolean switched=t.id!=currentId;
@@ -3030,12 +3104,16 @@ public final class MainActivity extends Activity {
             else if(switched && (landscape()||tablet()))selectPlayerTab(showLyrics);
             currentArt=service.cover();
             pendingArt=currentArt==null && !service.coverReady();
+            if(switchingMini && pendingArt){
+                thumb.setImageDrawable(null);
+                thumbnail(thumb,t);
+            }
             if(!pendingArt || cover.getDrawable()==null){
                 for(ImageView view:new ImageView[]{thumb,cover}){
                     Drawable previous=view.getDrawable();
                     if(previous instanceof TransitionDrawable)previous=((TransitionDrawable)previous).getDrawable(1);
                     artwork(view,t,currentArt);
-                    if(previous!=null && fullMotion() && view.isShown()){
+                    if(previous!=null && !(switchingMini && view==thumb) && fullMotion() && view.isShown()){
                         Drawable next=view.getDrawable();
                         TransitionDrawable fade=new TransitionDrawable(new Drawable[]{previous,next});
                         fade.setCrossFadeEnabled(true);

@@ -16,6 +16,7 @@ final class DownloadLedger {
         volatile String detail;
         volatile Uri uri;
         volatile boolean committing;
+        private String art,thumb;
         static final class Progress {
             final long received,total;
             final boolean verifying;
@@ -30,6 +31,11 @@ final class DownloadLedger {
         Thread runner;
         Entry(Track track,State state,String detail,Uri uri){
             this.track=track;this.state=state;this.detail=detail;this.uri=uri;
+            artwork(track.artworkUrl);
+        }
+        private void artwork(String url){
+            art=PinnedCache.publicArtwork(url,track.platform);
+            thumb=!art.isEmpty()?"":url.isEmpty()?track.cachedThumbnail:CoverStore.thumbnailKey(url);
         }
         String title(){
             switch(state){
@@ -54,7 +60,8 @@ final class DownloadLedger {
                     JSONObject o=rows.getJSONObject(n);
                     MusicPlatform p=MusicPlatform.valueOf(o.getString("source"));
                     Track t=new Track(p,o.getLong("song"),o.getString("title"),o.getString("artist"),o.getString("album"),
-                            o.getLong("duration"),"",o.getString("mid"),o.optString("part"),o.optInt("kind"));
+                            o.getLong("duration"),PinnedCache.publicArtwork(o.optString("art"),p),o.getString("mid"),o.optString("part"),o.optInt("kind"));
+                    t.cachedThumbnail=o.optString("thumb");
                     t.video=o.optBoolean("video");
                     State state=State.valueOf(o.getString("state"));
                     String detail=o.optString("detail");
@@ -71,6 +78,11 @@ final class DownloadLedger {
     synchronized List<Entry> all(){
         List<Entry> result=new ArrayList<>(entries.values());
         Collections.reverse(result);return result;
+    }
+    synchronized void repairArtwork(long id,String url){
+        Entry e=entries.get(id);
+        if(e==null || url.isEmpty())return;
+        e.artwork(url);save();
     }
     synchronized Entry find(long id){return entries.get(id);}
     synchronized List<Entry> queueBatch(List<Track> tracks){
@@ -223,6 +235,7 @@ final class DownloadLedger {
                 rows.put(new JSONObject().put("source",t.platform.name()).put("song",t.cloudId)
                         .put("title",t.title).put("artist",t.artist).put("album",t.album).put("duration",t.duration)
                         .put("mid",t.mid).put("part",t.mediaMid).put("kind",t.songType).put("video",t.video)
+                        .put("art",e.art).put("thumb",e.thumb)
                         .put("state",e.state.name()).put("detail",e.detail)
                         .put("uri",e.uri==null?JSONObject.NULL:e.uri.toString()));
             }
