@@ -3,6 +3,7 @@ package io.github.queqian1961.relaxer.qaprobe;
 import android.app.Instrumentation;
 import android.content.*;
 import android.net.Uri;
+import android.view.MotionEvent;
 import android.os.*;
 import java.io.*;
 import java.lang.reflect.*;
@@ -94,6 +95,47 @@ public final class PlaybackProbe extends Instrumentation {
         await(() -> (Boolean) field(service,"ready"), "service ready");
     }
 
+    // Exercise the real crop view without touching the user's saved images.
+    private void cropGestures(Bundle result)throws Exception{
+        ui(()->{
+            Class<?> crop=loader.loadClass(context.getPackageName()+".ProfileCrop");
+            Class<?> selection=loader.loadClass(crop.getName()+"$Selection");
+            Constructor<?> select=selection.getDeclaredConstructor(android.graphics.Bitmap.class,boolean.class);
+            Constructor<?> view=crop.getDeclaredConstructor(activity.getClass(),selection,android.widget.SeekBar.class);
+            select.setAccessible(true);view.setAccessible(true);
+            android.graphics.Bitmap fixture=android.graphics.Bitmap.createBitmap(640,480,android.graphics.Bitmap.Config.ARGB_8888);
+            fixture.eraseColor(android.graphics.Color.CYAN);
+            for(boolean avatar:new boolean[]{true,false}){
+                Object region=select.newInstance(fixture,avatar);
+                android.widget.SeekBar bar=new android.widget.SeekBar(activity);
+                android.view.View area=(android.view.View)view.newInstance(activity,region,bar);
+                new android.widget.FrameLayout(activity).addView(area);
+                area.layout(0,0,800,600);
+                long now=SystemClock.uptimeMillis();
+                int[] ids={0,1};
+                MotionEvent.PointerCoords[] points={new MotionEvent.PointerCoords(),new MotionEvent.PointerCoords()};
+                int[] actions={MotionEvent.ACTION_DOWN,MotionEvent.ACTION_POINTER_DOWN | 256,
+                        MotionEvent.ACTION_MOVE,MotionEvent.ACTION_MOVE,MotionEvent.ACTION_MOVE,
+                        MotionEvent.ACTION_POINTER_UP | 256,MotionEvent.ACTION_UP};
+                for(int i=0;i<actions.length;i++){
+                    float radius=60+Math.min(3,Math.max(0,i-1))*35;
+                    points[0].x=400-radius;points[1].x=400+radius;
+                    points[0].y=points[1].y=300;
+                    MotionEvent e=MotionEvent.obtain(now,now+i*20,actions[i],i==0||i==6?1:2,ids,points,0,1,1,0,0,android.view.InputDevice.SOURCE_TOUCHSCREEN,0);
+                    try{area.dispatchTouchEvent(e);}finally{e.recycle();}
+                }
+                require(bar.getProgress()==175 && Math.abs((Float)field(region,"zoom")-2.75f)<.01f,
+                        "pinch drives crop and slider avatar="+avatar+" progress="+bar.getProgress()+" zoom="+field(region,"zoom"));
+                android.graphics.Bitmap out=(android.graphics.Bitmap)method(crop,"result").invoke(area);
+                require(out.getWidth()==(avatar?384:1056)&&out.getHeight()==(avatar?384:320)
+                        && out.getPixel(0,0)==android.graphics.Color.CYAN,"crop result bounds");
+                method(crop,"reset").invoke(area);
+                require(bar.getProgress()==0 && (Float)field(region,"zoom")==1,"reset crop");
+            }
+            return null;
+        });
+        result.putBoolean("pinchCropAndReset",true);
+    }
     private void ambientFlow(Bundle result)throws Exception{
         bindAndLaunch();
         final Class<?> m=activity.getClass();
@@ -118,11 +160,38 @@ public final class PlaybackProbe extends Instrumentation {
             float first=ui(()->(Float)field(browse,"phase"));
             Thread.sleep(520);
             require(ui(()->Math.abs((Float)field(browse,"phase")-first)>.01f),"continuous phase updates");
+            final android.view.View dock=(android.view.View)field(activity,"dock");
+            int origin=ui(()->(Integer)field(activity,"page"));
+            ui(()->{method(m,"openStats").invoke(activity);return null;});
+            require(ui(()->dock.getVisibility()==android.view.View.GONE &&
+                    "本地主页".contentEquals(((android.widget.TextView)field(activity,"heading")).getText())),
+                    "independent listening page");
+            ui(()->{activity.onBackPressed();return null;});
+            require(ui(()->dock.getVisibility()==android.view.View.VISIBLE &&
+                    (Integer)field(activity,"page")==origin),"restore listening page origin");
+            result.putBoolean("independentStats",true);
+            cropGestures(result);
             ui(()->{method(m,"drawerSettings",int.class).invoke(activity,4);return null;});
             require(ui(()->((android.view.View)field(activity,"root")).getBackground()==browse &&
                     ((android.view.View)field(activity,"settings")).getBackground()==null &&
                     ((android.view.View)field(activity,"library")).getVisibility()==android.view.View.INVISIBLE &&
                     (Boolean)field(browse,"scheduled")),"one root surface beneath status and settings");
+            if(ui(()->(Boolean)method(m,"sideRail").invoke(activity))){
+                android.view.View settings=(android.view.View)field(activity,"settings");
+                android.view.View library=(android.view.View)field(activity,"library");
+                for(int sample=0;sample<26;sample++){
+                    if(sample==14)ui(()->{activity.onBackPressed();return null;});
+                    require(ui(()->settings.getTranslationY()==0 && settings.getAlpha()==1 &&
+                            ((android.view.View)field(activity,"root")).getBackground()==browse &&
+                            (settings.getVisibility()==android.view.View.VISIBLE)!=(library.getVisibility()==android.view.View.VISIBLE)),
+                            "stationary settings surface and one visible page");
+                    Thread.sleep(18);
+                }
+                await(()->dock.getVisibility()==android.view.View.VISIBLE &&
+                        settings.getVisibility()==android.view.View.GONE,"restore tablet rail");
+                result.putBoolean("stationarySettings",true);
+                ui(()->{method(m,"drawerSettings",int.class).invoke(activity,4);return null;});
+            }
             float fullHeight=ui(()->(Float)field(browse,"lightHeight"));
             ui(()->{prefs.edit().putBoolean("flowingHeader",false).commit();refresh.invoke(activity);return null;});
             require(ui(()->!(Boolean)field(browse,"scheduled")&&(Float)field(browse,"lightHeight")==fullHeight),
@@ -2942,6 +3011,10 @@ public final class PlaybackProbe extends Instrumentation {
                 sections[4].performClick();
                 require(scroll.getTranslationY()<0,"settings reverse");
                 activity.onBackPressed();
+                return null;
+            });
+            await(()->links[4].isShown(),"rail ready after settings exit");
+            ui(()->{
                 prefs.edit().putInt("animationMode",2).commit();
                 links[4].performClick();links[5].performClick();
                 require(body.getTranslationX()==0 && body.getTranslationY()==0 && body.getAlpha()==1,"motion off");

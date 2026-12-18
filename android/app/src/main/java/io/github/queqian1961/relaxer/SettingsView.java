@@ -22,7 +22,32 @@ final class SettingsView extends LinearLayout {
     private final ScrollView scroll;
     private int page, homeY;
     private static final int[] ORDER={STYLE,CLOUD,PLAY,STORAGE,EQ,MIDI,ABOUT,ROOT};
-    int sidebarWidth(){return split?Math.min(248,Math.max(166,a.screenWidth()/5)):0;}
+    int sidebarWidth(){
+        if(!split)return 0;
+        if(a.sideRail()&&a.fullRail())return a.railWidth();
+        return Math.min(248,Math.max(166,a.screenWidth()/5));
+    }
+    private final LinearLayout detailPane;
+    private boolean leaving;
+    // Keep the opaque sidebar and the root lighting fixed while the detail content moves.
+    void resetLandscape(){
+        leaving=false;
+        detailPane.animate().cancel();detailPane.setTranslationY(0);detailPane.setAlpha(1);
+    }
+    void enterLandscape(){
+        resetLandscape();
+        a.enter(detailPane,0,22);
+    }
+    void leaveLandscape(Runnable finish){
+        if(leaving)return;
+        leaving=true;
+        detailPane.animate().cancel();
+        detailPane.animate().alpha(0).translationY(a.fullMotion()?a.dp(18):0)
+                .setDuration(a.fullMotion()?125:85).withEndAction(finish).start();
+    }
+    @Override public boolean onInterceptTouchEvent(MotionEvent event){
+        return leaving || super.onInterceptTouchEvent(event);
+    }
     private final boolean split;
     private final TextView[] sections=new TextView[TITLES.length];
     private TextView timer, eqSummary, engine, bankSummary, cacheSummary, playbackSummary;
@@ -57,6 +82,7 @@ final class SettingsView extends LinearLayout {
             a.pad(detail,Math.max(6,(a.screenWidth()-1100)/2),0);
             a.add(header,new View(a),14,1,0);
         }else a.add(header,a.icon(R.drawable.back,"返回",v->a.onBackPressed()),48,48,0);
+        detailPane=detail;
         a.add(detail,header,FILL,a.topHeight(),0);
         scroll=new ScrollView(a);
         scroll.setVerticalScrollBarEnabled(false);

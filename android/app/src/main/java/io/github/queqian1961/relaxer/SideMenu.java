@@ -24,7 +24,7 @@ final class SideMenu extends FrameLayout {
     private final ScrollView scroll;
     private final ImageButton close;
     private final TextView count, timer, queue, platform, username, signature;
-    private final ImageView avatar;
+    private final ImageView avatar,sky;
     private final int slop;
     private float fraction, downX, downY, origin;
     private boolean possible, dragging, opened;
@@ -69,15 +69,13 @@ final class SideMenu extends FrameLayout {
         a.add(panel,scroll,FILL,0,1);
         FrameLayout card=new FrameLayout(a);
         card.setBackground(a.rounded(SOFT,20));card.setClipToOutline(true);
-        ImageView sky=new ImageView(a);
-        sky.setScaleType(ImageView.ScaleType.FIT_XY);
-        sky.setImageDrawable(MusicArtwork.panorama(a.palette,4));
+        sky=new ImageView(a);
         card.addView(sky,new LayoutParams(FILL,FILL));
         LinearLayout info=a.row();
         info.setGravity(Gravity.CENTER_VERTICAL);
         info.setPadding(a.dp(16),0,a.dp(8),0);
         info.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0x880c1723,0x430c1723,0x000c1723}));
+                new int[]{0xa00c1723,0x760c1723,0x280c1723}));
         avatar=a.image(26);a.add(info,avatar,52,52,0);
         LinearLayout words=a.column();a.add(info,words,0,WRAP,1);a.margin(words,12,0,0,0);
         username=a.label("",19,WHITE,true);a.add(words,username,FILL,28,0);
@@ -145,6 +143,10 @@ final class SideMenu extends FrameLayout {
     }
     void identity(){
         ListeningPage.identity(a,avatar,username,signature);
+        android.graphics.Bitmap background=ProfileEditor.read(a,ProfileEditor.CARD);
+        sky.setScaleType(background==null?ImageView.ScaleType.FIT_XY:ImageView.ScaleType.CENTER_CROP);
+        if(background!=null)sky.setImageBitmap(background);
+        else sky.setImageDrawable(MusicArtwork.panorama(a.palette,4));
     }
     void refresh(){
         PlayerService p=a.player();

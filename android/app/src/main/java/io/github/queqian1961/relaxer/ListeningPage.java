@@ -1,14 +1,9 @@
 package io.github.queqian1961.relaxer;
 
-import android.app.Dialog;
 import android.graphics.*;
-import android.net.Uri;
 import android.os.Bundle;
-import android.text.InputFilter;
-import android.util.AtomicFile;
 import android.view.*;
 import android.widget.*;
-import java.io.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import static io.github.queqian1961.relaxer.Tone.*;
@@ -44,14 +39,14 @@ final class ListeningPage extends FrameLayout {
         a.add(head,card,FILL,WRAP,0);a.margin(card,0,6,0,14);
         LinearLayout info=a.row();a.pad(info,16,0);a.add(card,info,FILL,98,0);
         avatar=a.image(32);a.add(info,avatar,64,64,0);
-        avatar.setContentDescription("更换头像");avatar.setOnClickListener(v->a.chooseAvatar());
+        avatar.setContentDescription("编辑头像");avatar.setOnClickListener(v->a.editProfile());
         LinearLayout words=a.column();a.add(info,words,0,WRAP,1);a.margin(words,14,0,6,0);
         name=a.label("",21,INK,true);signature=a.label("",14,MUTED,false);
         signature.setSingleLine(false);signature.setMaxLines(2);
         a.add(words,name,FILL,32,0);a.add(words,signature,FILL,WRAP,0);
         TextView edit=a.label("编辑",14,ACCENT,true);edit.setGravity(Gravity.CENTER);
-        a.add(info,edit,54,40,0);a.buttonBg(edit,SELECTED,18);edit.setOnClickListener(v->edit());
-        words.setOnClickListener(v->edit());
+        a.add(info,edit,54,40,0);a.buttonBg(edit,SELECTED,18);edit.setOnClickListener(v->a.editProfile());
+        words.setOnClickListener(v->a.editProfile());
         identity();
         LinearLayout grid=a.row();a.add(card,grid,FILL,72,0);
         String[] labels={"有效播放","听过歌曲","听过歌单"};
@@ -195,7 +190,7 @@ final class ListeningPage extends FrameLayout {
         name.setText(a.sound().getString("localName","音乐旅人"));
         String bio=a.sound().getString("localBio","");
         signature.setText(bio.isEmpty()?"写一句个性签名":bio);
-        Bitmap image=BitmapFactory.decodeFile(new File(a.getFilesDir(),"profile.jpg").getPath());
+        Bitmap image=ProfileEditor.read(a,ProfileEditor.AVATAR);
         if(image!=null){
             avatar.setPadding(0,0,0,0);avatar.setImageBitmap(image);
         }else{
@@ -203,44 +198,5 @@ final class ListeningPage extends FrameLayout {
             a.pad(avatar,12,12);
             avatar.setBackground(a.rounded(PRIMARY,36));
         }
-    }
-    static boolean importAvatar(MainActivity a,Uri uri){
-        try{
-            BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;
-            try(InputStream in=a.getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}
-            if(o.outWidth<1||o.outHeight<1)return false;
-            o.inJustDecodeBounds=false;o.inSampleSize=1;
-            while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1024)o.inSampleSize*=2;
-            Bitmap img;
-            try(InputStream in=a.getContentResolver().openInputStream(uri)){img=BitmapFactory.decodeStream(in,null,o);}
-            if(img==null)return false;
-            Bitmap square=android.media.ThumbnailUtils.extractThumbnail(img,256,256);
-            AtomicFile dest=new AtomicFile(new File(a.getFilesDir(),"profile.jpg"));
-            FileOutputStream out=dest.startWrite();
-            if(!square.compress(Bitmap.CompressFormat.JPEG,92,out)){dest.failWrite(out);return false;}
-            dest.finishWrite(out);return true;
-        }catch(IOException|RuntimeException e){return false;}
-    }
-    private EditText input(LinearLayout panel,String label,String value,int length){
-        EditText v=new EditText(a);a.styleInput(v);v.setSingleLine();v.setHint(label);
-        v.setContentDescription(label);v.setText(value);v.setTextSize(16);
-        v.setFilters(new InputFilter[]{new InputFilter.LengthFilter(length)});
-        a.palette.text(v,INK);v.setHintTextColor(a.palette.color(MUTED));v.setBackground(a.rounded(SOFT,16));
-        a.pad(v,14,0);a.add(panel,v,FILL,52,0);a.margin(v,20,6,20,6);
-        return v;
-    }
-    private void edit(){
-        LinearLayout panel=a.sheetContent("编辑个人资料");
-        EditText username=input(panel,"用户名",name.getText().toString(),24);
-        EditText bio=input(panel,"个性签名",a.sound().getString("localBio",""),80);
-        TextView save=a.label("保存",16,ON_PRIMARY,true);save.setGravity(Gravity.CENTER);
-        a.buttonBg(save,PRIMARY,22);a.add(panel,save,FILL,48,0);a.margin(save,20,12,20,10);
-        Dialog dialog=a.presentSheet();
-        save.setOnClickListener(v->{
-            String user=username.getText().toString().trim();
-            if(user.isEmpty()){username.setError("请输入用户名");return;}
-            a.sound().edit().putString("localName",user).putString("localBio",bio.getText().toString().trim()).apply();
-            dialog.dismiss();a.profileChanged();
-        });
     }
 }

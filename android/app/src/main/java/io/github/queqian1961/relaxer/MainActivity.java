@@ -20,7 +20,8 @@ import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final int MUSIC = 10, LRC = 11, BANK = 12, MIDI = 13, FOLDER = 14, FONT=15, MUSIC_TREE=16, DOWNLOAD_TREE=17, FILL = -1, WRAP = -2;
-    private static final int HOME = 0, DISCOVER = 1, LIBRARY = 2, PLAYLISTS = 3, DOWNLOADS = 4, SEARCH = 5, STATS=6, AVATAR=21;
+    private static final int HOME = 0, DISCOVER = 1, LIBRARY = 2, PLAYLISTS = 3, DOWNLOADS = 4, SEARCH = 5, STATS=6;
+    private static final int AVATAR=21,PROFILE_CARD=22;
     private static final int TRACKS = 0, ALBUMS = 1, ARTISTS = 2;
     private static final String[] CATEGORIES = {"歌曲", "专辑", "歌手"};
     private static final int[] MODES = {R.drawable.seq, R.drawable.repeat, R.drawable.one, R.drawable.shuffle};
@@ -73,6 +74,7 @@ public final class MainActivity extends Activity {
     private int collectionOrigin=DISCOVER,historyOrigin=HOME,downloadOrigin=PLAYLISTS;
     private DownloadHistoryView downloadPage;
     private ListeningPage stats;
+    private ProfileEditor profileEditor;
     private int statsOrigin;
     private boolean fromStats;
     private ImageButton headerSearch;
@@ -283,7 +285,9 @@ public final class MainActivity extends Activity {
             }
         }
         if(state==null)receiveShare(getIntent());
-        else if(state.getBoolean("qishuiOptions")){
+        else if(getLastNonConfigurationInstance() instanceof ProfileEditor.Draft){
+            profileEditor=new ProfileEditor(this,(ProfileEditor.Draft)getLastNonConfigurationInstance(),art);
+        }else if(state.getBoolean("qishuiOptions")){
             root.post(()->{if(!isFinishing() && !isDestroyed())platforms.qishuiOptions();});
         }else if(getLastNonConfigurationInstance() instanceof PlatformPanel.MusicScan){
             PlatformPanel.MusicScan previous=(PlatformPanel.MusicScan)getLastNonConfigurationInstance();
@@ -291,6 +295,7 @@ public final class MainActivity extends Activity {
         }
     }
     @Override public Object onRetainNonConfigurationInstance(){
+        if(profileEditor!=null)return profileEditor.retain();
         return platforms.activeScan();
     }
     @Override protected void onNewIntent(Intent intent){
@@ -394,6 +399,7 @@ public final class MainActivity extends Activity {
         super.onStop();
     }
     @Override protected void onDestroy() {
+        if(sideRail())settings.resetLandscape();
         browseBackground.playlist(null,false);
         finder.dispose();palette.dispose();
         menu.dispose();picture.close();
@@ -411,7 +417,10 @@ public final class MainActivity extends Activity {
         else if (expanded) expand(false);
         else if (returnPlayer) restorePlayer();
         else if (settingsEntry>=0) {
-            if(settingsEntry!=SettingsView.ROOT || !settings.back())closeSettings();
+            if(settingsEntry!=SettingsView.ROOT || !settings.back()){
+                if(sideRail() && motion())settings.leaveLandscape(this::closeSettings);
+                else closeSettings();
+            }
         }
         else if (page==SEARCH) closeSearch();
         else if (page == DISCOVER && discover.back()) return;
@@ -490,7 +499,7 @@ public final class MainActivity extends Activity {
         return icon(R.drawable.menu,"打开侧栏",v->menu.open(v));
     }
     boolean canOpenMenu(float y){
-        return !finder.open() && !expanded && !playerTransition && !settingsActive() && !keyboard && page!=SEARCH && page!=DOWNLOADS
+        return !finder.open() && !expanded && !playerTransition && !settingsActive() && !keyboard && page!=SEARCH && page!=DOWNLOADS && page!=STATS
                 && !history && group==null && (page!=DISCOVER || discover.atRoot())
                 && (page!=PLAYLISTS || playlists.selected==Playlist.NONE)
                 && y>=root.getPaddingTop() && y<root.getPaddingTop()+library.getHeight();
@@ -558,8 +567,19 @@ public final class MainActivity extends Activity {
         if(page==STATS)return;
         statsOrigin=page;page=STATS;history=false;group=null;displayPage();enterPage(34);
     }
-    void chooseAvatar(){
-        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"),AVATAR);
+    void editProfile(){
+        profileEditor=new ProfileEditor(this,new ProfileEditor.Draft(this),art);
+    }
+    void editorClosed(ProfileEditor editor){
+        if(profileEditor==editor){
+            profileEditor=null;
+            if(sheet!=null&&!sheet.isShowing())sheet=null;
+        }
+    }
+    void pickProfileImage(int slot){
+        Intent choose=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
+        try{startActivityForResult(choose,slot==ProfileEditor.AVATAR?AVATAR:PROFILE_CARD);}
+        catch(ActivityNotFoundException missing){notice("设备未提供图片选择器");}
     }
     void profileChanged(){stats.identity();menu.identity();}
     void downloadHistory(){
@@ -600,11 +620,19 @@ public final class MainActivity extends Activity {
         settings.restore(panel,0);
         settings.setVisibility(View.VISIBLE);
         updateChrome();
-        enter(settings,tablet()?0:36,tablet()?30:0);
+        if(sideRail())settings.enterLandscape();
+        else enter(settings,tablet()?0:36,tablet()?30:0);
     }
     private void closeSettings(){
         returnPlayer=false;
         settingsEntry=-1;
+        if(sideRail()){
+            settings.setVisibility(View.GONE);
+            settings.resetLandscape();
+            updateChrome();
+            enterPage(0,-14);
+            return;
+        }
         updateChrome();
         settings.animate().cancel();
         if(!motion()){settings.setVisibility(View.GONE);return;}
@@ -617,6 +645,7 @@ public final class MainActivity extends Activity {
         songActions.close();
         savedSettings=settings.page();savedSettingsY=settings.offset();
         returnPlayer=true;
+        if(sideRail())settings.resetLandscape();
         settings.animate().cancel();
         settings.setTranslationX(0);settings.setTranslationY(0);settings.setAlpha(1);settings.setVisibility(View.VISIBLE);
         settings.restore(panel,0);
@@ -1092,7 +1121,7 @@ public final class MainActivity extends Activity {
         // A single full-window crop extends behind the transparent status bar.
         // Settings may be the return destination even while the player owns the window.
         boolean settled=expanded && !playerTransition;
-        int sidebar=settingsActive()?settings.sidebarWidth():railWidth();
+        int sidebar=settingsActive()?settings.sidebarWidth():page==STATS?0:railWidth();
         browseBackground.sidebar(sidebar==0?0:root.getPaddingLeft()+dp(sidebar),root.getPaddingTop());
         if(settled)details.setBackground(null);
         root.setBackground(settled?playerBackground:browseBackground);
@@ -1100,8 +1129,9 @@ public final class MainActivity extends Activity {
         visible(browser,!settled);
         visible(details,expanded || playerTransition);
         if(!expanded || service==null || service.current()==null)picture.clear();
-        visible(dock,!settingsActive());
-        visible(bottomBar,!compact && ((!settingsActive()&&!sideRail()) || service!=null && service.current()!=null));
+        boolean navigation=!settingsActive() && page!=STATS;
+        visible(dock,navigation);
+        visible(bottomBar,!compact && ((navigation&&!sideRail()) || service!=null && service.current()!=null));
         // The root paints both the status-bar pixels and the active page. Hide only
         // the underlying content while settings are open; no second colored surface.
         library.setVisibility(settingsActive()?View.INVISIBLE:View.VISIBLE);
@@ -1644,12 +1674,12 @@ public final class MainActivity extends Activity {
         visible(heading,tablet() || !landscape() || !browsing || group != null);
         if(tablet())header.setPadding(dp(goBack.getVisibility()==View.VISIBLE||!sideRail()?2:18),0,dp(8),0);
         updateChrome();
-        heading.setText(page==STATS?"个人主页":landing ? "首页" : history ? "最近播放" : downloading?"下载记录":group != null&&!splitGroups() ? group :
+        heading.setText(page==STATS?"本地主页":landing ? "首页" : history ? "最近播放" : downloading?"下载记录":group != null&&!splitGroups() ? group :
                 selectedList!=null ? playlistSummary==null||liked?selectedList.name:"我的歌单" : page==SEARCH?"搜索":listPage?"我的":browsing?"本地音乐":DESTINATIONS[page]);
         int origin=downloading?downloadOrigin:history || browsing?PLAYLISTS:page==SEARCH?searchOrigin:page;
         if(origin==LIBRARY)origin=PLAYLISTS;
         if(page==DISCOVER && collectionOrigin!=DISCOVER)origin=collectionOrigin;
-        if(origin==STATS)origin=PLAYLISTS;
+        if(origin==STATS)origin=-1;
         if(tabletNav!=null){
             int active=history?4:browsing?3:liked?5:downloading?6:origin==PLAYLISTS?2:origin;
             tabletNav.select(active);
@@ -2030,7 +2060,8 @@ public final class MainActivity extends Activity {
             });
         }
         dialog.show();
-        window.setLayout(Math.min(root.getWidth(),dp(540)),FILL);
+        int width=root.getWidth()>0?root.getWidth():getResources().getDisplayMetrics().widthPixels;
+        window.setLayout(Math.min(width,dp(540)),FILL);
         return dialog;
     }
     Dialog presentSheet() {
@@ -2910,15 +2941,12 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (result != RESULT_OK || data == null) return;
-        if(request==AVATAR){
+        if(request==AVATAR||request==PROFILE_CARD){
             Uri uri=data.getData();
-            if(uri!=null && "content".equals(uri.getScheme()))art.execute(()->{
-                boolean ok=ListeningPage.importAvatar(this,uri);
-                handler.post(()->{
-                    if(isDestroyed())return;
-                    if(ok)profileChanged();else notice("这张图片无法读取，请换一张");
-                });
-            });
+            if(uri!=null && "content".equals(uri.getScheme())){
+                if(profileEditor==null)editProfile();
+                profileEditor.selected(uri,request==AVATAR?ProfileEditor.AVATAR:ProfileEditor.CARD);
+            }
             return;
         }
         if(request==QISHUI_LIST){
