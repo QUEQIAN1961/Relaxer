@@ -314,8 +314,8 @@ final class LyricView extends FrameLayout {
             translationEdge.position(getTop()+translation.getTop(),viewport);
         }
         void bind(String line,int index){
-            first=lyrics.timed && index==0;
-            last=lyrics.timed && index==lyrics.lines.size()-1;
+            first=(lyrics.timed || lyrics.lines.size()==1) && index==0;
+            last=(lyrics.timed || lyrics.lines.size()==1) && index==lyrics.lines.size()-1;
             requestLayout();
             int split=line.indexOf('\n');
             original.setText(split<0?line:line.substring(0,split));

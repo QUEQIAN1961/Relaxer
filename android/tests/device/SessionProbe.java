@@ -638,6 +638,34 @@ public final class SessionProbe extends Instrumentation {
                     }finally{db.close();}
                     break;
                 }
+                case "listenLists":{
+                    try(MusicLibrary db=new MusicLibrary(getTargetContext())){
+                        Track local=new Track(17L,android.net.Uri.EMPTY,"同名","歌手","",10000,false,70L,false);
+                        Track cloud=new Track(QQ,19L,"同名","歌手","",10000,"","m","",0,false,95L);
+                        Track other=new Track(18L,android.net.Uri.EMPTY,"同名","歌手","",10000,false,80L,false);
+                        local.sourceId=cloud.id;cloud.sourceId=local.id;
+                        local.playCount=3;cloud.playCount=5;other.playCount=1;
+                        java.util.Map<Long,Track> index=new java.util.HashMap<>();
+                        for(Track t:new Track[]{cloud,local,other})index.put(t.id,t);
+                        java.util.List<ListenSong> merged=ListenSong.merge(index.values(),index::get);
+                        check(merged.size()==2 && merged.get(0).count==8 && merged.get(0).last==95);
+                        check(merged.get(0).track(1)==local && merged.get(0).track(2)==cloud && merged.get(1).count==1);
+                        ListenList first=new ListenList("QQ",18,"网络","");
+                        ListenList second=new ListenList("",18,"本地","");
+                        db.listStarted(first);db.listStarted(second);
+                        db.increment(NETEASE.trackId(33),true,first);
+                        db.increment(1,false,first);db.increment(1,false,second);
+                        java.util.List<ListenList> lists=db.listHistory();
+                        check(lists.size()==2);
+                        for(ListenList ref:lists)check(ref.plays==(ref.source.isEmpty()?1:2) && ref.last>0);
+                        java.util.Map<Long,ListenList> refs=new java.util.HashMap<>();
+                        refs.put(4L,first);refs.put(7L,second);refs.put(8L,first);
+                        String stored=ListenList.save(refs,java.util.Arrays.asList(4L,7L,8L));
+                        refs.clear();ListenList.restore(refs,stored);
+                        check(refs.size()==3 && refs.get(4L)==refs.get(8L) && refs.get(7L).source.isEmpty());
+                    }
+                    break;
+                }
                 case "downloadLedger":{
                     android.content.Context c=getTargetContext();
                     DownloadLedger ledger=new DownloadLedger(c);
@@ -661,6 +689,15 @@ public final class SessionProbe extends Instrumentation {
                         try(FileOutputStream out=new FileOutputStream(f)){out.write(42);}
                         check(DownloadLedger.exists(c,android.net.Uri.fromFile(f)));
                         restored.finish(e,android.net.Uri.fromFile(f),null);
+                        restored.missing(e);restored.verify(c);
+                        check(e.state==DownloadLedger.State.COMPLETE);
+                        restored.missing(e);e.uri=null;
+                        Track local=new Track(41L,android.net.Uri.fromFile(f),"下载样例","演示歌手","",90000L,false,0,false);
+                        check(!restored.restoreExisting(c,song,local));
+                        local.sourceId=song.id;
+                        check(restored.restoreExisting(c,song,local));
+                        e=restored.find(song.id);
+                        check(e.state==DownloadLedger.State.COMPLETE);
                         check(new DownloadLedger(c).find(song.id).state==DownloadLedger.State.COMPLETE);
                     }finally{f.delete();}
                     check(!DownloadLedger.exists(c,e.uri));
@@ -697,6 +734,18 @@ public final class SessionProbe extends Instrumentation {
                         MusicFiles.Published ready=MusicFiles.publish(c,local,true,db,gates::incrementAndGet);
                         published=ready.uri;
                         check(ready.imported&&gates.get()==2&&DownloadLedger.exists(c,published)&&db.all().size()==initial+1);
+                        Track remote=new Track(741115L,local.title,local.artist,"",1000L,"");
+                        db.register(remote,published,1000);
+                        long original=db.savedCloud().get(remote.id).sourceId;
+                        android.net.Uri stale=android.net.Uri.parse("content://media/external/audio/media/987654321000");
+                        db.getWritableDatabase().execSQL("UPDATE tracks SET uri=? WHERE id=?",new Object[]{stale.toString(),original});
+                        DownloadLedger records=new DownloadLedger(c);
+                        DownloadLedger.Entry entry=records.queue(remote);
+                        records.finish(entry,stale,null);records.verify(c);
+                        check(entry.state==DownloadLedger.State.FAILED);
+                        check(records.repairMissing(c,db,db.all()));
+                        check(entry.state==DownloadLedger.State.COMPLETE&&published.equals(entry.uri));
+                        check(db.all().stream().anyMatch(row->row.id==original&&row.uri.equals(ready.uri)));
                     }finally{
                         if(published!=null)c.getContentResolver().delete(published,null,null);
                         db.close();f.delete();

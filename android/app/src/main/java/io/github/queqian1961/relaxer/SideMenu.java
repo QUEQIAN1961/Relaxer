@@ -23,7 +23,8 @@ final class SideMenu extends FrameLayout {
     private final LinearLayout panel;
     private final ScrollView scroll;
     private final ImageButton close;
-    private final TextView count, timer, queue, platform;
+    private final TextView count, timer, queue, platform, username, signature;
+    private final ImageView avatar;
     private final int slop;
     private float fraction, downX, downY, origin;
     private boolean possible, dragging, opened;
@@ -72,17 +73,21 @@ final class SideMenu extends FrameLayout {
         sky.setScaleType(ImageView.ScaleType.FIT_XY);
         sky.setImageDrawable(MusicArtwork.panorama(a.palette,4));
         card.addView(sky,new LayoutParams(FILL,FILL));
-        LinearLayout info=a.column();
+        LinearLayout info=a.row();
         info.setGravity(Gravity.CENTER_VERTICAL);
         info.setPadding(a.dp(16),0,a.dp(8),0);
         info.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{0x880c1723,0x430c1723,0x000c1723}));
-        a.add(info,a.label("我的音乐",19,WHITE,true),FILL,32,0);
-        count=a.label("本地曲库",13,WHITE,false);
-        a.add(info,count,FILL,24,0);
+        avatar=a.image(26);a.add(info,avatar,52,52,0);
+        LinearLayout words=a.column();a.add(info,words,0,WRAP,1);a.margin(words,12,0,0,0);
+        username=a.label("",19,WHITE,true);a.add(words,username,FILL,28,0);
+        signature=a.label("",13,WHITE,false);a.add(words,signature,FILL,22,0);
+        count=a.label("",12,WHITE,false);a.add(words,count,FILL,22,0);
+        a.add(info,icon(R.drawable.forward,WHITE),20,20,0);
+        identity();
         card.addView(info,new LayoutParams(FILL,FILL));
         a.touchFeedback(card,20);
-        card.setOnClickListener(v->run(a::openLibrary));
+        card.setOnClickListener(v->run(a::openStats));
         a.add(body,card,FILL,100,0);
         LinearLayout audio=group(body);
         platform=row(audio,R.drawable.discover,"音乐平台",a.platforms()::show);
@@ -138,14 +143,17 @@ final class SideMenu extends FrameLayout {
         settle(false);
         action.run();
     }
+    void identity(){
+        ListeningPage.identity(a,avatar,username,signature);
+    }
     void refresh(){
         PlayerService p=a.player();
         if(p==null || !p.ready())return;
         if(version!=p.libraryVersion){
             version=p.libraryVersion;
-            int liked=0;
-            for(Track t:p.library())if(t.favorite)liked++;
-            count.setText(p.library().size()+" 首本地歌曲   ·   "+liked+" 首喜欢");
+            long total=0;
+            for(Track t:p.history())total+=t.playCount;
+            count.setText("播放统计  ·  "+total+" 次");
         }
         platform.setText(a.platform().title);
 

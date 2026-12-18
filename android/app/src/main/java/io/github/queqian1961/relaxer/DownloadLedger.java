@@ -89,11 +89,81 @@ final class DownloadLedger {
         entries.put(t.id,e);save();return e;
     }
     /** Backfill only registered download provenance, not arbitrary imported files. */
-    synchronized boolean restoreExisting(Context c,Track source,Track local){
-        if(source==null||source.cloudId<=0||local==null||local.sourceId!=source.id
-                ||entries.size()>=200||entries.containsKey(source.id)||!exists(c,local.uri))return false;
-        entries.put(source.id,new Entry(source,State.COMPLETE,"已有本地文件",local.uri));
-        save();return true;
+    boolean restoreExisting(Context c,Track source,Track local){
+        if(source==null||source.cloudId<=0||local==null||local.sourceId!=source.id)return false;
+        Entry old=find(source.id);
+        if(old!=null && old.state!=State.FAILED && old.state!=State.CANCELED)return false;
+        if(!exists(c,local.uri))return false;
+        synchronized(this){
+            if(find(source.id)!=old || old==null && entries.size()>=200)return false;
+            entries.put(source.id,new Entry(source,State.COMPLETE,"已有本地文件",local.uri));
+            save();return true;
+        }
+    }
+    // MediaStore may assign a new row ID after a rescan. Only repair a unique,
+    // readable file in our own publication directory with the original duration.
+    static Uri locate(Context c,Track t,boolean video){
+        if(android.os.Build.VERSION.SDK_INT<29 || t.duration<=0)return null;
+        Uri base=video?android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI:
+                android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+        String folder=video?"Movies/Relaxer/":"Music/Relaxer/";
+        String stem=MusicFiles.downloadName(t);
+        Uri match=null;
+        try(android.database.Cursor rows=c.getContentResolver().query(base,
+                new String[]{"_id","_display_name","duration","_size"},
+                "owner_package_name=? AND relative_path=? AND is_pending=0",
+                new String[]{c.getPackageName(),folder},null)){
+            while(rows!=null&&rows.moveToNext()){
+                String name=rows.getString(1);
+                if(name==null || name.lastIndexOf('.')!=stem.length() || !name.startsWith(stem)
+                        || rows.getLong(3)<=0 || Math.abs(rows.getLong(2)-t.duration)>Math.max(4000,t.duration/20))continue;
+                Uri candidate=ContentUris.withAppendedId(base,rows.getLong(0));
+                if(!exists(c,candidate))continue;
+                if(match!=null)return null;
+                match=candidate;
+            }
+        }catch(RuntimeException unavailable){return null;}
+        return match;
+    }
+    boolean repairMissing(Context c,MusicLibrary db,List<Track> locals){
+        Map<Long,Track> bySource=new HashMap<>();
+        for(Track t:locals)if(t.sourceId>0)bySource.put(t.sourceId,t);
+        boolean changed=false;
+        for(Entry e:all()){
+            if(e.state!=State.FAILED || !"文件已移除或目录已不可访问".equals(e.detail))continue;
+            Track local=bySource.get(e.track.id);
+            Uri old=local!=null?local.uri:e.uri;
+            if(old!=null&&!"media".equals(old.getAuthority()))continue;
+            boolean video=local!=null?local.video:old!=null&&old.getPath().contains("/video/");
+            Uri file=locate(c,e.track,video);
+            if(file==null)continue;
+            if(local!=null&&!local.uri.equals(file)){
+                if(!db.relinkDownload(local,file))continue;
+                changed=true;
+            }
+            synchronized(this){
+                if(find(e.track.id)!=e || e.state!=State.FAILED)continue;
+                e.uri=file;e.detail="已重新关联本地文件";e.state=State.COMPLETE;save();
+            }
+        }
+        return changed;
+    }
+    void verify(Context c){
+        boolean dirty=false;
+        for(Entry e:all()){
+            Uri candidate=e.uri;
+            if(candidate==null || e.state!=State.COMPLETE && e.state!=State.FAILED)continue;
+            boolean readable=exists(c,candidate);
+            synchronized(this){
+                if(find(e.track.id)!=e || e.uri!=candidate)continue;
+                if(readable && e.state==State.FAILED){
+                    e.state=State.COMPLETE;e.detail="已有本地文件";dirty=true;
+                }else if(!readable && e.state==State.COMPLETE){
+                    e.state=State.FAILED;e.detail="文件已移除或目录已不可访问";dirty=true;
+                }
+            }
+        }
+        if(dirty)synchronized(this){save();}
     }
     synchronized boolean start(Entry e){
         if(e.state!=State.QUEUED)return false;
@@ -119,14 +189,14 @@ final class DownloadLedger {
     }
     synchronized void missing(Entry e){
         if(e.state==State.COMPLETE){
-            e.state=State.FAILED;e.uri=null;e.detail="文件已移除或目录已不可访问";save();
+            e.state=State.FAILED;e.detail="文件已移除或目录已不可访问";save();
         }
     }
     static boolean exists(Context c,Uri uri){
         if(uri==null||!("content".equals(uri.getScheme())||"file".equals(uri.getScheme())))return false;
         try(AssetFileDescriptor fd=c.getContentResolver().openAssetFileDescriptor(uri,"r")){
             return fd!=null&&fd.getLength()!=0;
-        }catch(IOException|SecurityException unavailable){return false;}
+        }catch(IOException|SecurityException|IllegalArgumentException unavailable){return false;}
     }
     private void save(){
         try{

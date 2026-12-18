@@ -120,6 +120,11 @@ final class MusicFiles {
     static boolean save(Context c,Track item,boolean wav,MusicLibrary db)throws Exception{
         return publish(c,item,wav,db,()->{}).imported;
     }
+    static String downloadName(Track item){
+        String name=(item.artist+" - "+item.title).replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_").trim();
+        if(name.length()>60)name=name.substring(0,60);
+        return name;
+    }
     static Published publish(Context c,Track item,boolean wav,MusicLibrary db,Publish finish)throws Exception{
         return publish(c,item,wav,db,finish,null);
     }
@@ -153,9 +158,7 @@ final class MusicFiles {
             }
             if(info.ext.isEmpty() || item.duration>0 && Math.abs(item.duration-info.ms)>Math.max(4000,item.duration/20))
                 throw new CloudMusic.StreamError("时长或格式不符，未保存文件");
-            String name=(item.artist+" - "+item.title).replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_").trim();
-            if(name.length()>60)name=name.substring(0,60);
-            name+="."+info.ext;
+            String name=downloadName(item)+"."+info.ext;
             String mime=video?"video/mp4":info.ext.equals("mp3")?"audio/mpeg":info.ext.equals("m4a")?"audio/mp4":"audio/"+info.ext;
             ContentResolver resolver=c.getContentResolver();
             Uri uri;

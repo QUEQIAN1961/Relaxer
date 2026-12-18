@@ -250,7 +250,7 @@ final class DiscoverView extends LinearLayout {
         }
         a.add(infoHost,identity,FILL,WRAP,0);identity.setVisibility(GONE);
         featured=a.column();
-        TextView title=a.label("推荐歌单",19,INK,true);
+        TextView title=a.label("推荐歌单",a.tablet()?22:19,INK,true);
         a.add(featured,title,FILL,shortPage?28:wide?36:48,0);
         a.margin(title,18,0,0,0);
         rail=sideBySide?new ScrollView(a):new HorizontalScrollView(a);
@@ -922,8 +922,8 @@ final class DiscoverView extends LinearLayout {
             top.setMinimumHeight(0);
         }
         back.setVisibility(landing?GONE:VISIBLE);
-        menu.setVisibility(landing&&!a.tablet()?VISIBLE:GONE);
-        if(a.tablet())header.setPadding(a.dp(landing?18:2),0,a.dp(8),0);
+        menu.setVisibility(landing&&!a.sideRail()?VISIBLE:GONE);
+        if(a.tablet())header.setPadding(a.dp(landing&&a.sideRail()?18:2),0,a.dp(8),0);
         if(inspector!=null&&!sameHeader){inspector.scrollTo(0,0);collectionInfo.scrollTo(0,0);}
         caption.setText(landing?"发现":profile?"个人主页":detail!=null?bili()?"用户主页":
                 detail.type==CatalogItem.ARTIST?"歌手主页":"专辑":collection==DAILY?(KugouApi.publicFeed(source())?"今日精选":"每日推荐"):collection>0?bili()?"收藏夹":"歌单":"在线搜索");
@@ -1064,8 +1064,8 @@ final class DiscoverView extends LinearLayout {
             LinearLayout card=a.column();
             ImageView art=a.image(14);
             playlistArtwork(art,p);
-            int width=a.tablet()?Math.max(122,Math.min(166,(a.contentWidth()-40)/6)):shortPage?88:a.landscape()?94:114;
-            a.add(card,art,width,a.landscape()&&!a.tablet()?(shortPage?60:76):width,0);
+            int width=a.tablet()?Math.max(124,Math.min(178,(int)((a.contentWidth()-40)/(a.landscape()?5.8:4.45)))):shortPage?88:a.landscape()?94:Math.min(144,Math.max(104,(a.contentWidth()-60)/3));
+            a.add(card,a.playableCover(art,()->quickPlay(p)),width,a.landscape()&&!a.tablet()?(shortPage?60:76):width,0);
             TextView name=a.label(p.name,13,INK,false);
             card.setTag(p);a.touchFeedback(card,14);
             name.setSingleLine(false);
@@ -1476,6 +1476,9 @@ final class DiscoverView extends LinearLayout {
         }
         return null;
     }
+    ListenList listeningList(){
+        return active && collection>0 && detail==null?new ListenList(source().name(),collection,collectionName,collectionCover):null;
+    }
     private void play(Track song){play(song,songs);}
     void playFirstAvailable(List<Track> mix){
         if(!mix.isEmpty())play(mix.get(0),mix,true);
@@ -1483,13 +1486,36 @@ final class DiscoverView extends LinearLayout {
     void play(Track song,List<Track> current){
         if(!a.expandCurrent(song))play(song,current,false);
     }
+    void quickPlay(CloudMusic.Playlist p){
+        if(player==null||!player.ready())return;
+        cancelSelection();
+        int token=++selection;
+        loading=Long.MIN_VALUE;
+        a.notice("正在读取《"+p.name+"》");
+        selectionRequest=requests.submit(()->{
+            List<Track> fetched;
+            try{fetched=CloudMusic.songs(p.platform,0,p.id,"");}
+            catch(Exception unavailable){fetched=null;}
+            List<Track> tracks=fetched;
+            main.post(()->{
+                if(closed||token!=selection)return;
+                loading=0;
+                if(!active&&!a.homeShowing())return;
+                if(tracks==null||tracks.isEmpty()){a.notice("没有可播放的歌曲，请打开歌单查看");return;}
+                play(tracks.get(0),tracks,true,new ListenList(p.platform.name(),p.id,p.name,p.cover));
+            });
+        });
+    }
     private void play(Track song,List<Track> current,boolean any){
+        play(song,current,any,listeningList());
+    }
+    private void play(Track song,List<Track> current,boolean any,ListenList origin){
         if(player==null || !player.ready() || loading==song.id)return;
         a.dismissKeyboard();
         cancelSelection();
 
         if(song.isBili() || song.platform.additional() || player.match(song)!=null){
-            player.playCatalog(current,song,any);
+            player.playCatalog(current,song,any,origin);
             return;
         }
         int request=++selection;
@@ -1502,7 +1528,7 @@ final class DiscoverView extends LinearLayout {
                 if(PlaybackCache.available(a,song)){
                     main.post(()->{
                         if(closed || request!=selection || (!active && !a.homeShowing()) || player==null)return;
-                        cancelSelection();player.playCatalog(current,song,any);
+                        cancelSelection();player.playCatalog(current,song,any,origin);
                     });
                     return;
                 }
@@ -1516,21 +1542,21 @@ final class DiscoverView extends LinearLayout {
                     cancelSelection();
                     if(any){
                         for(Track item:batch)if(urls.containsKey(item.cloudId) || player.match(item)!=null){
-                            player.playOnline(current,urls,item,batch);return;
+                            player.playOnline(current,urls,item,batch,origin);return;
                         }
-                        for(Track item:current)if(player.match(item)!=null){player.playCatalog(current,item,true);return;}
-                        if(fallback!=null){player.playCatalog(current,fallback,true);return;}
+                        for(Track item:current)if(player.match(item)!=null){player.playCatalog(current,item,true,origin);return;}
+                        if(fallback!=null){player.playCatalog(current,fallback,true,origin);return;}
                         a.notice("这组歌曲暂时没有可用音源，试试换一批");
-                    }else if(urls.containsKey(song.cloudId)) player.playOnline(current,urls,song,batch);
+                    }else if(urls.containsKey(song.cloudId)) player.playOnline(current,urls,song,batch,origin);
                     else a.platforms().unavailable(song);
                 });
             }catch(Exception unavailable){
                 Track fallback=any?cachedSong(current):null;
                 main.post(()->{
                     if(closed || request!=selection)return;
-                    if(fallback!=null && player!=null){cancelSelection();player.playCatalog(current,fallback,true);return;}
+                    if(fallback!=null && player!=null){cancelSelection();player.playCatalog(current,fallback,true,origin);return;}
                     cancelSelection();
-                    if(any && player!=null)for(Track item:current)if(player.match(item)!=null){player.playCatalog(current,item,true);return;}
+                    if(any && player!=null)for(Track item:current)if(player.match(item)!=null){player.playCatalog(current,item,true,origin);return;}
                     a.notice("无法连接在线音源，请稍后重试");
                 });
             }
@@ -1594,7 +1620,7 @@ final class DiscoverView extends LinearLayout {
                 else player.download(song);
             }
         });
-        final ImageButton next=a.icon(R.drawable.add_next,"下一首播放",v->{if(player!=null)player.enqueueSongs(Collections.singletonList((Track)getTag()),true);});
+        final ImageButton next=a.icon(R.drawable.add_next,"下一首播放",v->{if(player!=null)player.enqueueSongs(Collections.singletonList((Track)getTag()),true,listeningList());});
         final TextView duration=a.tablet()?a.label("",14,MUTED,false):null;
         SongRow(){
             super(a);

@@ -105,9 +105,14 @@ final class DailyHome extends ScrollView {
         LinearLayout content=a.column();addView(content,new ScrollView.LayoutParams(FILL,WRAP));
         int width=getResources().getConfiguration().screenWidthDp;
         boolean split=!a.tablet()&&a.landscape() && width>=620;
-        boolean paired=a.twinPane();
+        boolean paired=a.sideRail()&&a.twinPane();
         lanes=new LinearLayout[a.tablet()&&a.contentWidth()>=680?2:1];
-        songSlots=a.tablet()?lanes.length*4:split?5:3;
+        int rows=4;
+        if(a.tablet()&&!a.landscape()){
+            int h=getResources().getConfiguration().screenHeightDp;
+            rows=Math.max(4,Math.min(10,(h-948)/64));
+        }
+        songSlots=a.tablet()?lanes.length*rows:split?5:3;
         landscapeCardWidth=a.tablet()?Math.max(128,Math.min(176,(int)((a.contentWidth()*(paired?.58:1)-40)/(paired?3.35:4.25)))):a.landscape()?Math.min(114,Math.max(104,Math.round(((split?width/2:width)-58)/3f))):0;
         LinearLayout left=a.column(),right=a.column();
         LinearLayout picks=a.column();
@@ -220,7 +225,7 @@ final class DailyHome extends ScrollView {
             else if(bili() && !MusicAccount.saved(a.platform()))a.platforms().show();
             else if(!listLoad.loading){listLoad.reset();bind();}
         });
-        if(a.tablet()){
+        if(!a.landscape()||a.tablet()){
             recent=a.column();a.add(content,recent,FILL,WRAP,0);
             LinearLayout title=section(recent,"最近播放");
             a.add(title,new View(a),0,1,1);
@@ -281,7 +286,9 @@ final class DailyHome extends ScrollView {
     }
     private void bindDate(){
         date.setText(String.format(Locale.ROOT,"%02d",day.getDayOfMonth()));
-        weekday.setText(day.getYear()+"年"+day.getMonthValue()+"月\n星期"+"一二三四五六日".charAt(day.getDayOfWeek().getValue()-1));
+        int hour=java.time.LocalTime.now().getHour();
+        String greeting=hour<5?"夜深了":hour<11?"早上好":hour<14?"中午好":hour<18?"下午好":"晚上好";
+        weekday.setText(greeting+" · 星期"+"一二三四五六日".charAt(day.getDayOfWeek().getValue()-1)+"\n"+day.getYear()+"年"+day.getMonthValue()+"月");
         String[] line=DailyMusic.line(day);
         zh.setText(line[0]);en.setText(line[1]);
     }
@@ -305,7 +312,7 @@ final class DailyHome extends ScrollView {
         Playlist liked=p.playlist(Playlist.FAVORITES);
         if(!liked.ids.isEmpty())personal.add(liked);
         requestDue();
-        bindSongs();bindLists();bindHistory(p);
+        bindHistory(p);bindSongs();bindLists();
     }
     void resetOnline(){
         dailyLoad.reset();songLoad.reset();listLoad.reset();
@@ -343,7 +350,9 @@ final class DailyHome extends ScrollView {
                 loadingSongs?"读取中…":recommendations.isEmpty()?"重新加载  ›":"今日精选  ›":!MusicAccount.saved(a.platform())?"登录看日推  ›":
                 loadingSongs?"读取日推…":recommendations.isEmpty()?"重试日推  ›":"每日推荐  ›");
         Collection<Track> pool=useCloud?online:p.library();
-        mix=DailyMusic.sample(pool,day,songBatch,songSlots);
+        int slots=songSlots;
+        if(a.tablet()&&!a.landscape()&&recent!=null&&recent.getVisibility()==GONE)slots+=3*lanes.length;
+        mix=DailyMusic.sample(pool,day,songBatch,slots);
         a.providerCredit(source,useCloud&&!mix.isEmpty()?a.platform():null,MainActivity.AREA_HOME,false,"");
         play.setVisibility(mix.isEmpty()?GONE:VISIBLE);
         songAction.setVisibility(pool.size()>1?VISIBLE:GONE);
@@ -410,10 +419,13 @@ final class DailyHome extends ScrollView {
     private final class Card extends LinearLayout{
         final int width=landscapeCardWidth>0?landscapeCardWidth:Math.min(150,Math.max(108,Math.round((getResources().getConfiguration().screenWidthDp-58)/3f)));
         final ImageView art=a.image(16);
+        private Runnable quick;
         final TextView name=a.label("",14,INK,true), origin=a.label("",12,MUTED,false);
         Card(){
             super(a);setOrientation(VERTICAL);a.touchFeedback(this,16);
-            a.add(this,art,FILL,width,0);a.add(this,name,FILL,24,0);a.margin(name,0,6,0,0);
+            a.add(this,a.playableCover(art,()->{if(quick!=null)quick.run();}),FILL,width,0);
+            name.setSingleLine(false);name.setMaxLines(2);
+            a.add(this,name,FILL,40,0);a.margin(name,0,6,0,0);
             a.add(this,origin,FILL,19,0);
         }
         private void clearStyle(){
@@ -429,12 +441,16 @@ final class DailyHome extends ScrollView {
                 a.palette.icon(art,HERO_TEXT);a.pad(art,width/4,width/4);
             }else if(first!=null)a.thumbnail(art,first);
             name.setText(p.name);a.localPlaylistCredit(origin,p,MainActivity.AREA_HOME,"我的 · "+p.ids.size()+"首");
+            quick=()->{
+                if(a.player()!=null){a.catalog().cancelSelection();a.player().playAll(p.ids,p);}
+            };
             setOnClickListener(v->a.openList(p.id,true));
         }
         void showCloud(CloudMusic.Playlist p){
             clearStyle();
             a.catalog().playlistArtwork(art,p);
             name.setText(p.name);a.playlistCredit(origin,p,MainActivity.AREA_HOME);
+            quick=()->a.catalog().quickPlay(p);
             setOnClickListener(v->a.openCollection(p));
         }
     }

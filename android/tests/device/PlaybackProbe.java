@@ -34,6 +34,7 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("ambientFlow".equals(phase)) ambientFlow(result);
             else if ("badgeModes".equals(phase)) badgeModes(result);
             else if ("feature37".equals(phase)) feature37(result);
+            else if ("memory47".equals(phase)) memory47(result);
             else if ("feature37Deep".equals(phase)) feature37Deep(result);
             else if ("layout38".equals(phase)) layout38(result,false);
             else if ("layout38Land".equals(phase)) layout38(result,true);
@@ -528,6 +529,47 @@ public final class PlaybackProbe extends Instrumentation {
         }
     }
 
+    private void memory47(Bundle result)throws Exception{
+        bindAndLaunch();
+        Class<?> m=activity.getClass();
+        Method update=method(m,"updateTime"),move=method(m,"navigate",int.class,int.class),
+                expand=method(m,"expand",boolean.class),stats=method(m,"openStats");
+        await(()->currentId()!=0,"restored track required for expanded-player stress");
+        for(int batch=0;batch<=6;batch++){
+            for(int i=0;i<15;i++){
+                final int pos=i;
+                ui(()->{move.invoke(activity,pos%2,0);return null;});
+                Thread.sleep(55);
+                ui(()->{stats.invoke(activity);return null;});
+                Thread.sleep(55);
+                ui(()->{expand.invoke(activity,true);return null;});
+                Thread.sleep(90);
+                ui(()->{
+                    for(int n=0;n<200;n++)update.invoke(activity);
+                    expand.invoke(activity,false);return null;
+                });
+                Thread.sleep(65);
+            }
+            ui(()->{move.invoke(activity,0,0);return null;});
+            Thread.sleep(1000);
+            measure(result,"batch"+batch);
+        }
+        Thread.sleep(12000);
+        measure(result,"rest");
+        result.putInt("updateTime",21000);
+        result.putInt("cycles",105);
+    }
+    private void measure(Bundle result,String label)throws Exception{
+        int before=Debug.getPss()>Integer.MAX_VALUE?0:(int)Debug.getPss();
+        Runtime rt=Runtime.getRuntime();
+        rt.gc();System.runFinalization();rt.gc();Thread.sleep(500);
+        Debug.MemoryInfo info=new Debug.MemoryInfo();Debug.getMemoryInfo(info);
+        String line=label+" beforePss="+before+" pss="+info.getTotalPss()+" javaUsed="+
+                (rt.totalMemory()-rt.freeMemory())/1024+" nativeUsed="+Debug.getNativeHeapAllocatedSize()/1024+
+                " graphics="+info.getMemoryStat("summary.graphics")+" threads="+Thread.activeCount();
+        result.putString(label,line);
+        android.util.Log.i("RelaxerMemory47",line);
+    }
     private void feature37Deep(Bundle result)throws Exception{
         bindAndLaunch();
         String pkg=context.getPackageName();
@@ -3191,6 +3233,7 @@ public final class PlaybackProbe extends Instrumentation {
             }
         }
         db.delete("tracks","id IN (?,?)",new String[]{Long.toString(MIX_FIRST),Long.toString(MIX_LAST)});
+        db.delete("listened_lists","list_id=? AND name='QA playlist origin'",new String[]{String.valueOf(MIX_FIRST)});
         db.delete("playlists","id=? AND name='QA restart fixture'",new String[]{Long.toString(MIX_FIRST)});
         db.delete("cloud_tracks","song=? AND title='QA online saved'",new String[]{Long.toString(MIX_SONG)});
         backup.delete();
@@ -3210,7 +3253,12 @@ public final class PlaybackProbe extends Instrumentation {
         ui(()->{
             Object match=method(service.getClass(),"match",track).invoke(service,cloud);
             require(match!=null && ((Long)field(match,"id"))==MIX_FIRST,"exact provider ID match");
-            method(service.getClass(),"playCatalog",List.class,track,boolean.class).invoke(service,Collections.singletonList(cloud),cloud,false);
+            Class<?> source=loader.loadClass(context.getPackageName()+".ListenList");
+            Constructor<?> ctor=source.getDeclaredConstructor(String.class,long.class,String.class,String.class);
+            ctor.setAccessible(true);
+            Object ref=ctor.newInstance("NETEASE",MIX_FIRST,"QA playlist origin","");
+            method(service.getClass(),"playCatalog",List.class,track,boolean.class,source)
+                    .invoke(service,Collections.singletonList(cloud),cloud,false,ref);
             return null;
         });
         await(()->currentId()==id && (Boolean)field(service,"playing"),"actually playing linked local data with online metadata");
@@ -3222,6 +3270,12 @@ public final class PlaybackProbe extends Instrumentation {
             Object saved=((Map<?,?>)field(service,"savedCloud")).get(id);
             return saved!=null && (int)field(saved,"playCount")==1;
         },"online effective play threshold reached once");
+        try(android.database.Cursor c=db.rawQuery("SELECT plays,last FROM listened_lists WHERE source='NETEASE' AND list_id=?",
+                new String[]{String.valueOf(MIX_FIRST)})){
+            require(c.moveToFirst()&&c.getInt(0)==1&&c.getLong(1)>0,"valid play credited to original playlist exactly once");
+        }
+        ui(()->{method(activity.getClass(),"openStats").invoke(activity);return null;});
+        await(()->!((List<?>)field(field(activity,"stats"),"history")).isEmpty(),"listening profile loads playlist history");
         ui(()->{
             List<Object> batch=new ArrayList<>();
             for(long key:new long[]{MIX_LAST,MIX_FIRST,MIX_LAST})batch.add(((Map<?,?>)field(service,"tracks")).get(key));

@@ -37,7 +37,7 @@ public final class MusicLibrary extends SQLiteOpenHelper {
     private final ContentResolver resolver;
 
     public MusicLibrary(Context context) {
-        super(context.getApplicationContext(), "relaxer.db", null, 7);
+        super(context.getApplicationContext(), "relaxer.db", null, 8);
         this.context = context.getApplicationContext();
         this.resolver = this.context.getContentResolver();
     }
@@ -51,7 +51,7 @@ public final class MusicLibrary extends SQLiteOpenHelper {
                 + "last_played INTEGER NOT NULL DEFAULT 0, lyrics BLOB, midi INTEGER NOT NULL DEFAULT 0)");
         createPlaylists(db);
         mixedMembers(db);
-        listening(db);mediaFlags(db);previewOffsets(db);
+        listening(db);mediaFlags(db);previewOffsets(db);listenLists(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
@@ -61,6 +61,28 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         if (from < 5) listening(db);
         if (from < 6) mediaFlags(db);
         if (from < 7) previewOffsets(db);
+        if (from < 8) listenLists(db);
+    }
+    private static void listenLists(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE listened_lists(source TEXT NOT NULL, list_id INTEGER NOT NULL, name TEXT, cover TEXT, "
+                +"plays INTEGER NOT NULL DEFAULT 0, last INTEGER NOT NULL, PRIMARY KEY(source,list_id))");
+    }
+    void listStarted(ListenList ref){
+        SQLiteDatabase db=getWritableDatabase();
+        db.execSQL("INSERT OR IGNORE INTO listened_lists(source,list_id,last) VALUES(?,?,0)",new Object[]{ref.source,ref.id});
+        db.execSQL("UPDATE listened_lists SET name=?,cover=?,last=? WHERE source=? AND list_id=?",
+                new Object[]{ref.name,ref.cover,System.currentTimeMillis(),ref.source,ref.id});
+    }
+    List<ListenList> listHistory(){
+        List<ListenList> out=new ArrayList<>();
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT h.source,h.list_id,COALESCE(p.name,h.name),h.cover,h.plays,h.last "
+                +"FROM listened_lists h LEFT JOIN playlists p ON h.source='' AND p.id=h.list_id WHERE h.last>0 ORDER BY h.last DESC",null)){
+            while(c.moveToNext()){
+                ListenList item=new ListenList(c.getString(0),c.getLong(1),c.getString(2),c.getString(3));
+                item.plays=c.getLong(4);item.last=c.getLong(5);out.add(item);
+            }
+        }
+        return out;
     }
     private static void previewOffsets(SQLiteDatabase db){
         db.execSQL("ALTER TABLE cloud_tracks ADD COLUMN preview_start INTEGER NOT NULL DEFAULT 0");
@@ -161,6 +183,13 @@ public final class MusicLibrary extends SQLiteOpenHelper {
                     new Object[]{count?1:0,System.currentTimeMillis(),duration,duration,t.id});
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
+    }
+    boolean relinkDownload(Track local,Uri target){
+        ContentValues change=new ContentValues();change.put("uri",target.toString());
+        return getWritableDatabase().updateWithOnConflict("tracks",change,
+                "id=? AND uri=? AND EXISTS(SELECT 1 FROM cloud_tracks WHERE id=? AND local_id=tracks.id)",
+                new String[]{String.valueOf(local.id),local.uri.toString(),String.valueOf(local.sourceId)},
+                SQLiteDatabase.CONFLICT_IGNORE)==1;
     }
     void register(Track t,Uri uri,long ms){register(t,uri,ms,false);}
     void register(Track t,Uri uri,long ms,boolean video){
@@ -510,8 +539,14 @@ public final class MusicLibrary extends SQLiteOpenHelper {
         getWritableDatabase().execSQL("UPDATE tracks SET favorite=1-favorite WHERE id=?", new Object[]{id});
     }
 
-    void increment(long id,boolean online){
-        getWritableDatabase().execSQL("UPDATE "+(online?"cloud_tracks":"tracks")+" SET plays=plays+1 WHERE id=?",new Object[]{id});
+    void increment(long id,boolean online,ListenList list){
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransaction();
+        try{
+            db.execSQL("UPDATE "+(online?"cloud_tracks":"tracks")+" SET plays=plays+1 WHERE id=?",new Object[]{id});
+            if(list!=null)db.execSQL("UPDATE listened_lists SET plays=plays+1 WHERE source=? AND list_id=?",new Object[]{list.source,list.id});
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
     }
     public long played(long id) {
         long when=System.currentTimeMillis();

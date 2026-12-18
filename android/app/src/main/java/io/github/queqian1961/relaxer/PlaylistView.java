@@ -367,7 +367,7 @@ final class PlaylistView extends ListView {
         if(a.player()==null)return;
         Playlist p=a.player().playlist(id);
         if(p==null)return;
-        if(!p.ids.isEmpty())a.player().playAll(p.ids);
+        if(!p.ids.isEmpty())a.player().playAll(p.ids,p);
         else a.openList(id,false);
     }
     void headerAction(){

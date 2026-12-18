@@ -97,11 +97,6 @@ public final class PlayerService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         downloads=new DownloadLedger(this);
-        transfers.execute(()->{
-            for(DownloadLedger.Entry e:downloads.all())
-                if(e.state==DownloadLedger.State.COMPLETE&&!DownloadLedger.exists(this,e.uri))downloads.missing(e);
-            main.post(this::downloadChanged);
-        });
         MusicAccount.init(this);
         PlaybackCache.trim(this);
         db = new MusicLibrary(this);
@@ -159,6 +154,7 @@ public final class PlayerService extends Service {
                     info.optString("mid"), info.optString("media"), info.optInt("kind"));
             item.previewStartMs=Math.max(0,info.optLong("previewStart"));
             item=savedCloud.getOrDefault(item.id,item);
+            if(info.has("origin"))origins.put(item.id,ListenList.read(info.getJSONObject("origin")));
             online.put(item.id, item);
             queue.setMode(info.optInt("mode", PlayQueue.LIST_LOOP));
             queue.set(Collections.singletonList(item.id), item.id);
@@ -191,6 +187,7 @@ public final class PlayerService extends Service {
     private void restoreQueue(List<Long> ids, String prefix) {
         long id = prefs.getLong(prefix+"current", 0);
         queue.setMode(prefs.getInt(prefix+"mode", PlayQueue.LIST_LOOP));
+        ListenList.restore(origins,prefs.getString(prefix+"origins","[]"));
         queue.set(ids, id);
         queue.restorePriority(savedIds(prefix+"priority", durableMix));
         pendingMs = id != 0 && queue.current() == id && sound().getBoolean("remember", true)
@@ -564,12 +561,20 @@ public final class PlayerService extends Service {
             List<Track> snapshot = db.all();
             List<Playlist> savedLists=db.playlists();
             Map<Long,Track> cloud=db.savedCloud();
-            if(!checkedPastDownloads){
-                checkedPastDownloads=true;
+            boolean verify=!checkedPastDownloads;
+            checkedPastDownloads=true;
+            transfers.execute(()->{
+                if(verify)downloads.verify(this);
                 boolean restored=false;
                 for(Track local:snapshot)if(local.sourceId>0)restored|=downloads.restoreExisting(this,cloud.get(local.sourceId),local);
-                if(restored)main.post(this::downloadChanged);
-            }
+                if(verify){
+                    try(MusicLibrary writer=new MusicLibrary(this)){
+                        if(downloads.repairMissing(this,writer,snapshot))
+                            main.post(()->{if(!destroyed)refresh(null);});
+                    }catch(android.database.sqlite.SQLiteException unavailable){/* Retry on the next library start. */}
+                }
+                if(verify||restored)main.post(this::downloadChanged);
+            });
             main.post(() -> {
                 if (destroyed) return;
                 savedCloud=cloud;
@@ -743,7 +748,20 @@ public final class PlayerService extends Service {
         });
     }
 
-    void playCatalog(List<Track> songs,Track selected,boolean all){
+    private final Map<Long,ListenList> origins=new HashMap<>();
+    private ListenList playingList;
+    void listHistory(java.util.function.Consumer<List<ListenList>> done){
+        background(()->{
+            List<ListenList> result=db.listHistory();
+            main.post(()->{if(!destroyed)done.accept(result);});
+        });
+    }
+    private void setOrigins(List<Long> ids,ListenList source){
+        origins.clear();
+        if(source!=null)for(long id:ids)origins.put(id,source);
+    }
+    void playCatalog(List<Track> songs,Track selected,boolean all){playCatalog(songs,selected,all,null);}
+    void playCatalog(List<Track> songs,Track selected,boolean all,ListenList source){
         if(!ready || songs.isEmpty())return;
         save(true);online.clear();streams.clear();
         List<Long> ids=new ArrayList<>();
@@ -755,11 +773,14 @@ public final class PlayerService extends Service {
         boolean sequence=selected.isBili() && songs.size()>1 && !selected.album.isEmpty();
         durableMix=online.size()!=ids.size() || sequence;
         transientQueue=!durableMix;confirmedOnlineId=0;
-        queue.set(ids,selected.id);
+        setOrigins(ids,source);queue.set(ids,selected.id);
         if(durableMix)persistQueued();
         loadCurrent();
     }
     void playOnline(List<Track> songs, Map<Long,Quality.Source> urls, Track selected,List<Track> requested) {
+        playOnline(songs,urls,selected,requested,null);
+    }
+    void playOnline(List<Track> songs,Map<Long,Quality.Source> urls,Track selected,List<Track> requested,ListenList source){
         if (!ready || (!urls.containsKey(selected.cloudId) && match(selected)==null) || !songs.contains(selected)) return;
         save(true);
         online.clear();
@@ -776,10 +797,11 @@ public final class PlayerService extends Service {
             ids.add(t.id);
         }
         resolvedAt = SystemClock.elapsedRealtime();
-        queue.set(ids, selected.id);
+        setOrigins(ids,source);queue.set(ids, selected.id);
         loadCurrent();
     }
-    void play(List<Long> ids, long id) {
+    void play(List<Long> ids,long id){play(ids,id,null);}
+    void play(List<Long> ids,long id,Playlist source){
         if (local(id)==null) return;
         save(true);
         online.clear();
@@ -793,15 +815,16 @@ public final class PlayerService extends Service {
         }
         durableMix = !online.isEmpty();
         transientQueue = false;
-        queue.set(valid, id);
+        setOrigins(valid,ListenList.local(source));queue.set(valid, id);
         persistQueued();
         loadCurrent();
     }
-    void playAll(List<Long> ids) {
+    void playAll(List<Long> ids){playAll(ids,null);}
+    void playAll(List<Long> ids,Playlist source){
         if (ids.isEmpty() || local(ids.get(0))==null) return;
         if (queue.mode() == PlayQueue.SHUFFLE || queue.mode() == PlayQueue.SINGLE_LOOP)
             queue.setMode(PlayQueue.LIST_LOOP);
-        play(ids, ids.get(0));
+        play(ids, ids.get(0),source);
     }
     void shuffleLibrary() {
         if (tracks.isEmpty()) return;
@@ -812,7 +835,8 @@ public final class PlayerService extends Service {
         queue.setMode(PlayQueue.SHUFFLE);
         play(ids, ids.get(start));
     }
-    void enqueueSongs(List<Track> songs,boolean next){
+    void enqueueSongs(List<Track> songs,boolean next){enqueueSongs(songs,next,null);}
+    void enqueueSongs(List<Track> songs,boolean next,ListenList source){
         if(!ready || songs.isEmpty())return;
         boolean empty=current()==null;
         List<Long> ids=new ArrayList<>();
@@ -820,6 +844,7 @@ public final class PlayerService extends Service {
         if(ids.isEmpty()){message("当前正在播放这首歌");return;}
         save(true);
         if(!queue.enqueue(ids,next))return;
+        for(long id:ids)if(source!=null)origins.put(id,source);else origins.remove(id);
         for(Track t:songs)if(t.cloudId>0)online.putIfAbsent(t.id,t);
         transientQueue=false;durableMix=!online.isEmpty();
         persistQueued();
@@ -979,7 +1004,7 @@ public final class PlayerService extends Service {
                     List<Long> sequence=new ArrayList<>();
                     List<Long> priority=queue.pendingPriority();
                     for(long id:queue.items()){
-                        if(id==t.id)for(Track part:parts){online.put(part.id,part);sequence.add(part.id);}
+                        if(id==t.id)for(Track part:parts){online.put(part.id,part);sequence.add(part.id);if(origins.containsKey(t.id))origins.put(part.id,origins.get(t.id));}
                         else sequence.add(id);
                     }
                     if(parts.size()>1 || selected.id!=t.id){
@@ -1005,7 +1030,7 @@ public final class PlayerService extends Service {
     }
     private void prepare(Track t, boolean fresh) {
         MediaPlayer p = new MediaPlayer();
-        player = p;playingTrack=t;
+        player = p;playingTrack=t;playingList=origins.get(t.id);
         p.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
         p.setAudioAttributes(attrs);
         p.setOnInfoListener((mp,what,extra)->{
@@ -1259,6 +1284,8 @@ public final class PlayerService extends Service {
             if (transientQueue && current() != null && current().cloudId > 0)
                 confirmedOnlineId = id;
             save(false);
+            ListenList list=playingList;
+            if(!counted && list!=null)background(()->db.listStarted(list));
             if(!counted && online.containsKey(id)){
                 recordCloud(current(),false,preview?0:duration());
             }else if(!counted){
@@ -1327,8 +1354,9 @@ public final class PlayerService extends Service {
         try{ms=position();length=duration();}catch(IllegalStateException invalid){return;}
         Track owner=playingTrack;
         if(listening.sample(ms,length,end)){
+            ListenList source=playingList;
             background(()->{
-                db.increment(owner.id,owner.cloudId!=0);
+                db.increment(owner.id,owner.cloudId!=0,source);
                 main.post(()->{
                     if(destroyed)return;
                     Track saved=local(owner.id);
@@ -1340,7 +1368,7 @@ public final class PlayerService extends Service {
     }
     private void releasePlayer() {
         sample(false);
-        playingTrack=null;playingSource=null;preview=false;
+        playingTrack=null;playingList=null;playingSource=null;preview=false;
         clipBase=clipLength=lyricOffset=0;main.removeCallbacks(clipEnd);
         cancelFade();++partRequest;resolvingParts=false;
         clearStreamDeadline();
@@ -1407,6 +1435,7 @@ public final class PlayerService extends Service {
                     .put("title", track.title).put("artist", track.artist).put("album", track.album)
                     .put("duration", track.duration).put("mid", track.mid).put("media", track.mediaMid)
                     .put("kind", track.songType).put("mode", queue.mode()).put("position",originalPosition(ms));
+            if(origins.containsKey(track.id))info.put("origin",origins.get(track.id).json());
             if(track.previewStartMs>0)info.put("previewStart",track.previewStartMs);
             writeCheckpoint(prefs.edit().remove("position").remove("mix_position").putString("online_resume", info.toString()), flush);
         } catch (JSONException ignored) { /* Keep the previous valid checkpoint. */ }
@@ -1433,6 +1462,7 @@ public final class PlayerService extends Service {
         else editor.remove(prefix+"position");
         if (structure) {
             editor.putString(prefix+"queue", serialize(queue.items()));
+            editor.putString(prefix+"origins",ListenList.save(origins,queue.items()));
             editor.putString(prefix+"priority", serialize(queue.pendingPriority()));
         }
         writeCheckpoint(editor, flush);

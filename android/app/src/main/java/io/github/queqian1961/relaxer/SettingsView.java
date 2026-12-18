@@ -348,6 +348,24 @@ final class SettingsView extends LinearLayout {
             if(i>0)a.margin(button,6,0,0,0);
         }
     }
+    private void fullscreenChoices(LinearLayout box){
+        LinearLayout row=a.row();a.add(box,row,FILL,48,0);a.margin(row,10,4,10,6);
+        String[] labels={"竖屏","横屏","全屏"};
+        int state=prefs.getInt("phoneFullscreen",0);
+        for(int i=0;i<3;i++){
+            int bit=i+1;
+            TextView v=chip(labels[i],(state&bit)==bit);
+            a.add(row,v,0,43,1);
+            if(i>0)a.margin(v,6,0,0,0);
+            v.setOnClickListener(view->{
+                int old=prefs.getInt("phoneFullscreen",0);
+                int next=bit==3?(old==3?0:3):old^bit;
+                prefs.edit().putInt("phoneFullscreen",next).apply();
+                for(int j=0;j<3;j++)selected((TextView)row.getChildAt(j),(next&(j+1))==j+1);
+                a.refreshStatusBar();
+            });
+        }
+    }
     private void style(){
         appearanceSelector();
         heading("启动页面");
@@ -355,12 +373,17 @@ final class SettingsView extends LinearLayout {
         LinearLayout visual=panel();a.margin(visual,0,10,0,0);
         toggle(visual,R.drawable.note,ACCENT,"展开背景使用歌曲封面","coverBackground",true,a::refreshBlur);
         toggle(visual,R.drawable.playlists,ACCENT,"歌单顶部使用封面","playlistBackground",true,a::refreshPlaylistBackdrop);
-        if(a.tablet()){
+        if(a.sideRail()){
             if(a.screenWidth()>=1000)toggle(visual,R.drawable.home,ACCENT,"展开侧栏文字","tabletLabels",true,a::updateDock);
         }else toggle(visual,R.drawable.home,ACCENT,"Dock栏标识","dockLabels",true,a::updateDock);
         toggle(visual,R.drawable.heart,ACCENT,"在「我的歌单」显示我喜欢","likedInLists",false,a::refreshPlaylistEntries);
         if(a.tablet())toggle(visual,R.drawable.info,ACCENT,"平板全屏显示","tabletFullscreen",true,a::refreshStatusBar);
-        else toggle(visual,R.drawable.info,ACCENT,"横屏显示系统状态栏","landscapeStatusBar",true,a::refreshStatusBar);
+        else{
+            heading("全屏展示 · 可多选");
+            LinearLayout screen=panel();
+            fullscreenChoices(screen);
+            note(screen,"「全屏」同时切换两个方向。滑动屏幕边缘可临时显示系统栏。");
+        }
         toggle(visual,R.drawable.lyrics,ACCENT,"歌词常亮","awake",false,a::keepLyricsAwake);
         item(visual,R.drawable.edit,ACCENT,"界面字体",prefs.getString("fontName","系统默认"),()->{
             LinearLayout panel=a.sheetContent("界面字体");

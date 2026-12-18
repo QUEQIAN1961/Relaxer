@@ -1,6 +1,6 @@
 # Runs against the independently signed preview only on the RelaxerTest emulator.
 param([string]$JavaHome = 'C:\Software\Java17',
-      [int]$AdbPort=5041, [string]$Serial='emulator-5576', [switch]$Home44, [switch]$Word45, [switch]$Word45Live,
+      [int]$AdbPort=5041, [string]$Serial='emulator-5576', [switch]$Memory47, [switch]$Home44, [switch]$Word45, [switch]$Word45Live,
       [switch]$Feature37, [switch]$Feature37Deep, [switch]$Layout38, [switch]$Layout38Land, [switch]$Recent41, [switch]$Pinned39, [switch]$Search39, [switch]$Morph39, [switch]$BadgeModes, [switch]$AmbientFlow, [switch]$QishuiOnly, [switch]$KugouOnly, [switch]$NewPlatforms, [switch]$Restart, [switch]$UiPolish, [switch]$Interaction, [switch]$Rail43, [switch]$LyricStress, [switch]$PlaylistBackdrop, [switch]$PinnedSources, [switch]$VideoSync, [ValidatePattern('^BV[a-zA-Z0-9]{10}$')][string]$PortraitBv, [switch]$PlaybackCache, [switch]$LocalVideo, [ValidateSet('480x360','1080x1920','720x1280','rotated')][string]$VideoSize='480x360', [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
 $ErrorActionPreference = 'Stop'
 $sdk = Join-Path $Workspace 'tooling\sdk'
@@ -53,8 +53,8 @@ Run "$bt\zipalign.exe" @('4',"$out\probe.apk","$out\aligned.apk")
 Run "$JavaHome\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'sign','--ks',"$Workspace\tooling\relaxer-preview.p12",'--ks-pass','pass:android','--v4-signing-enabled','false',"$out\aligned.apk")
 OnTest install "$out\aligned.apk"
 try {
-    if($Word45 -or $Word45Live -or $Home44 -or $Rail43 -or $Recent41 -or $AmbientFlow -or $BadgeModes -or $Feature37 -or $Feature37Deep -or $Layout38 -or $Layout38Land -or $Pinned39 -or $Search39 -or $Morph39){
-        $phase=if($Word45Live){'word45Live'}elseif($Word45){'word45'}elseif($Home44){'home44'}elseif($Rail43){'rail43'}elseif($Recent41){'recent41'}elseif($AmbientFlow){'ambientFlow'}elseif($BadgeModes){'badgeModes'}elseif($Morph39){'morph39'}elseif($Search39){'search39'}elseif($Pinned39){'pinned39'}elseif($Layout38Land){'layout38Land'}elseif($Layout38){'layout38'}elseif($Feature37Deep){'feature37Deep'}else{'feature37'}
+    if($Memory47 -or $Word45 -or $Word45Live -or $Home44 -or $Rail43 -or $Recent41 -or $AmbientFlow -or $BadgeModes -or $Feature37 -or $Feature37Deep -or $Layout38 -or $Layout38Land -or $Pinned39 -or $Search39 -or $Morph39){
+        $phase=if($Memory47){'memory47'}elseif($Word45Live){'word45Live'}elseif($Word45){'word45'}elseif($Home44){'home44'}elseif($Rail43){'rail43'}elseif($Recent41){'recent41'}elseif($AmbientFlow){'ambientFlow'}elseif($BadgeModes){'badgeModes'}elseif($Morph39){'morph39'}elseif($Search39){'search39'}elseif($Pinned39){'pinned39'}elseif($Layout38Land){'layout38Land'}elseif($Layout38){'layout38'}elseif($Feature37Deep){'feature37Deep'}else{'feature37'}
         $report=OnTest shell am instrument -w -e phase $phase "$probe/$probe.PlaybackProbe"
         $report
         if(!($report -match "result=PASS actual PlayerService $phase")){throw "UI probe failed: $phase"}
