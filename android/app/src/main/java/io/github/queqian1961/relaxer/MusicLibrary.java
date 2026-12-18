@@ -301,6 +301,23 @@ public final class MusicLibrary extends SQLiteOpenHelper {
             return id;
         }finally{db.endTransaction();}
     }
+    enum Edit { REMOVE_MEMBER, UNLIKE, LIKE }
+    void editSongs(List<Track> songs,Edit action,long playlist){
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransaction();
+        try{
+            for(Track t:songs){
+                if(action==Edit.REMOVE_MEMBER){
+                    removeMember(playlist,t.id);
+                    continue;
+                }
+                if(action==Edit.LIKE && t.cloudId>0)remember(db,t);
+                db.execSQL("UPDATE "+(t.cloudId>0?"cloud_tracks":"tracks")+" SET favorite=? WHERE id=?",
+                        new Object[]{action==Edit.LIKE?1:0,t.id});
+            }
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+    }
     void removeMember(long playlist,long track){
         getWritableDatabase().delete("members","playlist=? AND (track=? OR cloud=?)",
                 new String[]{Long.toString(playlist),Long.toString(track),Long.toString(track)});

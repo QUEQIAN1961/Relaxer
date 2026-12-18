@@ -99,7 +99,7 @@ final class ListeningPage extends FrameLayout {
     void bind(PlayerService next){
         if(next==null||!next.ready()||player==next&&version==next.libraryVersion)return;
         player=next;version=next.libraryVersion;
-        allSongs=ListenSong.merge(player.history(),player::local);
+        allSongs=ListenSong.merge(player.listeningHistory(),player::local);
         int token=++revision;
         render();
         player.listHistory(data->{

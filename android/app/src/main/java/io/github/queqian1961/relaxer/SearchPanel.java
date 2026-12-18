@@ -79,6 +79,12 @@ final class SearchPanel extends FrameLayout {
         // Paint only the suggestion body. The pill has its own rounded background;
         // the inset around it must show the live native toolbar backdrop.
         scroll.setBackground(a.rounded(PANEL,18));
+        scroll.setOutlineProvider(new ViewOutlineProvider(){
+            @Override public void getOutline(View view,android.graphics.Outline out){
+                int left=Math.max(0,Math.min(view.getWidth(),pillLeft));
+                out.setRoundRect(left,0,view.getWidth(),view.getHeight(),a.dp(18));
+            }
+        });
         scroll.setClipToOutline(true);
         a.add(card,scroll,-1,-2,0);
         a.margin(scroll,0,7,0,0);
@@ -92,6 +98,7 @@ final class SearchPanel extends FrameLayout {
     }
     void show(View from,View icon,boolean offline,boolean both,String draft){
         if(open())return;
+        a.selection.close();
         a.catalog().cancelSelection();
         origin=icon;local=offline;allowLocal=both;
         closing=false;batch=0;travel=vertical=0f;
@@ -109,7 +116,7 @@ final class SearchPanel extends FrameLayout {
         bar.setTranslationY(0);
         LayoutParams margins=(LayoutParams)card.getLayoutParams();
         // Use the same content edges for the overlay and the submitted search.
-        margins.leftMargin=a.dp(a.railWidth()+a.gutter()+a.searchInset())-card.getPaddingLeft();
+        margins.leftMargin=a.dp(a.visibleRailWidth()+a.gutter()+a.searchInset())-card.getPaddingLeft();
         margins.rightMargin=a.dp(1+a.gutter());
         card.setLayoutParams(margins);
         frame(0f);
@@ -171,6 +178,7 @@ final class SearchPanel extends FrameLayout {
         pill.setAlpha(Math.round(255*Math.min(1f,f*3)));
         back.setTranslationX(leading);back.setAlpha(reveal);
         bar.invalidate();
+        scroll.invalidateOutline();
         float textAlpha=Math.max(0,Math.min(1,(f-.55f)/.45f));
         input.setClipBounds(x>0?new android.graphics.Rect(Math.min(input.getWidth(),Math.round(x)),
                 0,input.getWidth(),input.getHeight()):null);

@@ -31,16 +31,23 @@ final class SettingsView extends LinearLayout {
     private boolean leaving;
     private LinearLayout sideList;
     private boolean fromStandalone;
+    private View returning;
+    private Runnable exitFinished;
+    private android.animation.ValueAnimator standaloneExit;
     void positionSidebar(float railProgress){
         if(fromStandalone)return;
         // Match the trailing edge of the outgoing rail, even on a mid-flight reversal.
         sideList.setTranslationX(a.fullMotion()?Math.round(a.dp(sidebarWidth())*railProgress):0);
         sideList.setAlpha(1-railProgress);
+        if(leaving)exitFrame(railProgress);
     }
     boolean leavingLandscape(){return leaving;}
     // The list slides within its clipped column. The sidebar fill and root light stay still.
     void resetLandscape(){
         leaving=false;
+        if(standaloneExit!=null){standaloneExit.cancel();standaloneExit=null;}
+        if(returning!=null){returning.setAlpha(1);returning.setTranslationY(0);returning=null;}
+        if(exitFinished!=null){removeCallbacks(exitFinished);exitFinished=null;}
         if(fromStandalone){
             sideList.animate().cancel();sideList.setAlpha(1);sideList.setTranslationX(0);
             fromStandalone=false;
@@ -53,17 +60,31 @@ final class SettingsView extends LinearLayout {
         if(standalone)a.enter(sideList,sidebarWidth(),0);
         a.enter(detailPane,0,22);
     }
-    void leaveLandscape(Runnable finish){
-        if(leaving)return;
-        leaving=true;
-        if(fromStandalone){
-            sideList.animate().cancel();
-            sideList.animate().translationX(a.fullMotion()?a.dp(sidebarWidth()):0)
-                    .alpha(0).setDuration(a.fullMotion()?230:115).start();
-        }
-        detailPane.animate().cancel();
-        detailPane.animate().alpha(0).translationY(a.fullMotion()?a.dp(18):0)
-                .setDuration(a.fullMotion()?230:115).withEndAction(finish).start();
+    // Use the rail's actual position, including a reversal before entry finishes.
+    private void exitFrame(float progress){
+        detailPane.setAlpha(1-progress);
+        detailPane.setTranslationY(a.fullMotion()?a.dp(18)*progress:0);
+        returning.setAlpha(progress);
+        returning.setTranslationY(a.fullMotion()?-a.dp(14)*(1-progress):0);
+        if(progress>=1 && exitFinished!=null){removeCallbacks(exitFinished);post(exitFinished);}
+    }
+    void leaveLandscape(View page,boolean standalone,Runnable finish){
+        leaving=true;returning=page;exitFinished=finish;
+        sideList.animate().cancel();detailPane.animate().cancel();
+        fromStandalone=standalone;
+        exitFrame(0);
+        if(!standalone)return;
+        // A standalone page has no returning rail to drive the transition.
+        standaloneExit=android.animation.ValueAnimator.ofFloat(0,1);
+        standaloneExit.setDuration(a.fullMotion()?230:115);
+        standaloneExit.setInterpolator(new android.view.animation.PathInterpolator(.22f,0,.18f,1));
+        standaloneExit.addUpdateListener(anim->{
+            float t=(float)anim.getAnimatedValue();
+            sideList.setTranslationX(a.fullMotion()?a.dp(sidebarWidth())*t:0);
+            sideList.setAlpha(1-t);
+            exitFrame(t);
+        });
+        standaloneExit.start();
     }
     @Override public boolean onInterceptTouchEvent(MotionEvent event){
         return leaving || super.onInterceptTouchEvent(event);
@@ -498,10 +519,10 @@ final class SettingsView extends LinearLayout {
         LinearLayout order=panel();
         platformRows(order);
         note(content,"按从上到下的顺序循环切换。关闭的平台仍可点按图标选择。");
-        heading("发现页歌曲快捷功能 · 可多选");
+        heading("歌曲快捷方式 · 可多选");
         LinearLayout shortcuts=panel();
         choices(shortcuts,"quickActions",7,true,"下载","下一首","更多操作");
-        note(shortcuts,"长按歌曲也能打开完整菜单。");
+        note(shortcuts,"关闭“更多操作”后，长按在线歌曲可打开完整菜单。");
         heading("会员标识 · 可多选");
         LinearLayout badges=panel();
         toggle(badges,R.drawable.mine,ACCENT,"账号","accountVip",true,a::refreshMarks);

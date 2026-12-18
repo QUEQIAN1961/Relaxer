@@ -25,12 +25,30 @@ final class PlaylistSummary extends ScrollView {
         credit=a.label("",15,MUTED,false);credit.setGravity(Gravity.CENTER);
         a.add(box,credit,-2,32,0);
     }
+    private String shown;
+    private void reveal(String key){
+        if(key.equals(shown))return;
+        shown=key;
+        art.animate().cancel();
+        boolean animate=a.motion();
+        float start=a.fullMotion()?.88f:1;
+        art.setScaleX(start);art.setScaleY(start);art.setAlpha(animate?.25f:1f);
+        if(animate)art.animate().alpha(1).scaleX(1).scaleY(1)
+                .setDuration(a.fullMotion()?285:115)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+    }
+    @Override protected void onVisibilityChanged(android.view.View view,int visibility){
+        super.onVisibilityChanged(view,visibility);
+        if(visibility!=VISIBLE)shown=null;
+    }
     void cloud(DiscoverView catalog,CloudMusic.Playlist playlist,int area){
         title.setText(playlist.name);
         a.providerCredit(credit,playlist.platform,area,true,playlist.platform.title);
         catalog.playlistArtwork(art,playlist);
+        reveal(playlist.platform.name()+":"+playlist.id);
     }
     void local(Playlist playlist,Track first){
+        reveal("local:"+playlist.id);
         title.setText(playlist.name);
         a.localPlaylistCredit(credit,playlist,MainActivity.AREA_CREATED,
                 playlist.id==Playlist.FAVORITES?"我喜欢的音乐":"自建歌单");

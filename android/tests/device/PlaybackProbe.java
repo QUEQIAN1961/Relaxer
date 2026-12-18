@@ -42,6 +42,7 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("pinned39".equals(phase)) pinned39(result);
             else if ("search39".equals(phase)) search39(result);
             else if ("morph39".equals(phase)) morph39(result);
+            else if ("selection55".equals(phase)) selection55(result);
             else if ("miniSwipe".equals(phase)) miniSwipe(result);
             else if ("interaction".equals(phase)) interaction(result);
             else if (phase.startsWith("launchTab")) checkLaunch(Integer.parseInt(phase.substring(9)),result);
@@ -323,6 +324,14 @@ public final class PlaybackProbe extends Instrumentation {
                 android.view.View library=(android.view.View)field(activity,"library");
                 android.view.View sideList=(android.view.View)field(settings,"sideList");
                 boolean exitingRight=false;
+                CountDownLatch overlap=new CountDownLatch(1);
+                android.view.ViewTreeObserver.OnPreDrawListener aligned=()->{
+                    if(library.isShown() && settings.isShown() && sideList.getTranslationX()>0 &&
+                            library.getAlpha()>0 && library.getAlpha()<1 &&
+                            Math.abs(library.getAlpha()+sideList.getAlpha()-1)<.001f)overlap.countDown();
+                    return true;
+                };
+                ui(()->{library.getViewTreeObserver().addOnPreDrawListener(aligned);return null;});
                 for(int sample=0;sample<30;sample++){
                     if(sample==15){
                         await(()->sideList.getTranslationX()==0,"settings list settles at left");
@@ -335,13 +344,15 @@ public final class PlaybackProbe extends Instrumentation {
                             "navigation and settings labels never overlap");
                     require(ui(()->settings.getTranslationY()==0 && settings.getAlpha()==1 &&
                             ((android.view.View)field(activity,"root")).getBackground()==browse &&
-                            (settings.getVisibility()==android.view.View.VISIBLE)!=(library.getVisibility()==android.view.View.VISIBLE)),
-                            "stationary settings surface and one visible page");
+                            (settings.isShown()!=library.isShown() || (boolean)field(settings,"leaving") && settings.isShown() && library.isShown())),
+                            "stationary root with overlap only on exit");
                     Thread.sleep(18);
                 }
                 await(()->dock.getVisibility()==android.view.View.VISIBLE &&
                         settings.getVisibility()==android.view.View.GONE,"restore tablet rail");
-                require(exitingRight,"settings list exits to right");
+                ui(()->{library.getViewTreeObserver().removeOnPreDrawListener(aligned);return null;});
+                require(exitingRight && overlap.getCount()==0,"settings rail and returning page animate together");
+                result.putBoolean("railAndPageShareFrame",true);
                 result.putBoolean("settingsListBothDirections",true);
                 result.putBoolean("stationarySettings",true);
                 ui(()->{method(m,"drawerSettings",int.class).invoke(activity,4);return null;});
@@ -1400,6 +1411,13 @@ public final class PlaybackProbe extends Instrumentation {
                 }
                 measured[slot][0]=icon.getTranslationX();measured[slot][1]=icon.getTranslationY();
                 measured[slot][2]=bar.getWidth()-(int)field(finder,"pillLeft");
+                android.view.View suggestions=(android.view.View)field(finder,"scroll");
+                android.graphics.Outline outline=new android.graphics.Outline();
+                suggestions.getOutlineProvider().getOutline(suggestions,outline);
+                android.graphics.Rect bounds=new android.graphics.Rect();
+                if(suggestions.getHeight()>0 && f>.5f)
+                    require(outline.getRect(bounds) && bounds.left+suggestions.getLeft()==bar.getLeft()+(int)field(finder,"pillLeft"),
+                            "suggestion leading edge aligned "+f);
                 int[] at=new int[2];button.getLocationInWindow(at);
                 require(Math.abs(at[0]+button.getWidth()/2-coordinates[0]-source.getWidth()/2)<=2
                         &&Math.abs(at[1]+button.getHeight()/2-coordinates[1]-source.getHeight()/2)<=2,
@@ -1663,6 +1681,160 @@ public final class PlaybackProbe extends Instrumentation {
                 !(boolean)field(activity,"expanded"),"mini scrub seeks to midpoint");
         ui(()->{method(service.getClass(),"seek",int.class).invoke(service,1000);return null;});
     }
+    private void tapNamed(android.view.View root,String label)throws Exception{
+        ui(()->{
+            android.view.View button=named(root,label);
+            require(button!=null && button.isShown(),"visible "+label);
+            while(!button.isClickable() && button.getParent() instanceof android.view.View)
+                button=(android.view.View)button.getParent();
+            require(button.isEnabled() && button.performClick(),"click "+label);
+            return null;
+        });
+    }
+    private android.view.View sheetRoot()throws Exception{
+        return ((android.app.Dialog)field(activity,"sheet")).getWindow().getDecorView();
+    }
+    @SuppressWarnings("unchecked")
+    private void selection55(Bundle result)throws Exception{
+        bindAndLaunch();
+        String pkg=context.getPackageName();
+        Class<?> track=loader.loadClass(pkg+".Track"),cls=activity.getClass();
+        long id=8_999_901_550L;
+        Object first=fixture(track,id,"海风来信",12000),second=fixture(track,id+1,"山间小路",13000);
+        Object cloud=savedFixture(track,8_899_551L),cloud2=savedFixture(track,8_899_552L);
+        long onlineId=(long)field(cloud,"id");
+        android.database.sqlite.SQLiteDatabase db=qaDb();
+        Object library=field(service,"db");
+        SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        Set<String> hidden=prefs.getStringSet("hiddenRecent",null);
+        String title="QA55-"+SystemClock.elapsedRealtime();
+        long playlist=-1;
+        try{
+            for(Object t:Arrays.asList(first,second))
+                db.execSQL("INSERT INTO tracks(id,uri,title,artist,album,duration) VALUES(?, ?, ?, 'QA', '', 12000)",
+                        new Object[]{field(t,"id"),field(t,"uri").toString(),field(t,"title")});
+            db.execSQL("UPDATE tracks SET last_played=150001,plays=7 WHERE id=?",new Object[]{id});
+            method(library.getClass(),"appendSongs",long.class,String.class,List.class)
+                    .invoke(library,-1L,title,Arrays.asList(first,second,cloud));
+            playlist=android.database.DatabaseUtils.longForQuery(db,"SELECT id FROM playlists WHERE name=?",new String[]{title});
+            final long listId=playlist;
+            Method find=method(service.getClass(),"playlist",long.class);
+            method(service.getClass(),"refresh",Runnable.class).invoke(service,(Runnable)null);
+            await(()->find.invoke(service,listId)!=null,"test playlist indexed");
+            android.view.View bar=(android.view.View)field(activity,"selection");
+            ui(()->{
+                method(cls,"openList",long.class,boolean.class).invoke(activity,listId,false);
+                Object summary=field(activity,"playlistSummary");
+                if(summary!=null){
+                    require(((android.view.View)field(summary,"art")).getScaleX()<1,"cover begins scaled");
+                    result.putBoolean("coverEntry",true);
+                }
+                return null;
+            });
+            Thread.sleep(560);
+            android.view.View select=(android.view.View)field(activity,"selectSongs");
+            tapNamed(select,"多选");
+            tapNamed(bar,"全选");
+            Thread.sleep(500);
+            require(((Set<?>)field(bar,"checked")).size()==3,"all mixed songs selected");
+            require(!((android.view.View)field(activity,"playAll")).isShown(),"normal actions hidden");
+            int[] barPos=new int[2],allPos=new int[2];
+            ui(()->{
+                bar.getLocationOnScreen(barPos);
+                named(bar,"取消多选").getLocationOnScreen(allPos);
+                if((boolean)method(cls,"sideRail").invoke(activity)){
+                    android.view.View dock=(android.view.View)field(activity,"dock");
+                    require(allPos[0]>=barPos[0]+dock.getWidth(),"batch controls clear rail");
+                }
+                return null;
+            });
+            snapshot51("batch55");
+            tapNamed(bar,"更多");
+            tapNamed(sheetRoot(),"反选");
+            require(((Set<?>)field(bar,"checked")).isEmpty(),"invert selection");
+            tapNamed(bar,"全选");
+            tapNamed(bar,"加入歌单");
+            require(named(sheetRoot(),"新建歌单")!=null,"add list chooser");
+            ui(()->{method(cls,"dismissSheet").invoke(activity);return null;});
+            Thread.sleep(350);
+            tapNamed(select,"多选");tapNamed(bar,"全选");tapNamed(bar,"移除");
+            tapNamed(sheetRoot(),"取消");
+            require(((Set<?>)field(bar,"checked")).size()==3,"cancel keeps selection");
+            tapNamed(bar,"移除");tapNamed(sheetRoot(),"移除");
+            await(()->((List<?>)field(find.invoke(service,listId),"ids")).isEmpty(),"remove mixed members");
+            require(android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM tracks WHERE id IN (?,?)",
+                    new String[]{""+id,""+(id+1)})==2,"playlist edit preserves local songs");
+            ui(()->{
+                Object local=method(service.getClass(),"local",long.class).invoke(service,id);
+                method(service.getClass(),"hideRecent",List.class).invoke(service,Collections.singletonList(local));
+                require(!((Collection<?>)method(service.getClass(),"history").invoke(service)).contains(local),"hide from recent");
+                require(((Collection<?>)method(service.getClass(),"listeningHistory").invoke(service)).contains(local)
+                        && (int)field(local,"playCount")==7,"history preserves stats");
+                activity.onBackPressed();
+                return null;
+            });
+            result.putBoolean("recentKeepsCounts",true);
+            Thread.sleep(360);
+            ui(()->{
+                Object catalog=field(activity,"discover"),platform=field(cloud,"platform");
+                Class<?> info=loader.loadClass(pkg+".CloudMusic$Playlist");
+                Constructor<?> ctor=info.getDeclaredConstructor(platform.getClass(),long.class,String.class,String.class);
+                ctor.setAccessible(true);
+                Object entry=ctor.newInstance(platform,8899551L,"海边的夏天","");
+                ((android.util.LruCache<String,List<?>>)field(catalog,"pages")).put("list:NETEASE:8899551",Arrays.asList(cloud,cloud2));
+                method(cls,"openCollection",info).invoke(activity,entry);
+                Object summary=field(catalog,"collectionInfo");
+                if(summary!=null){
+                    require(((android.view.View)field(summary,"art")).getScaleX()<1,"online cover begins scaled");
+                    result.putBoolean("onlineCoverEntry",true);
+                }
+                return null;
+            });
+            Thread.sleep(550);
+            Object catalog=field(activity,"discover");
+            tapNamed((android.view.View)field(catalog,"selectList"),"多选");
+            tapNamed(bar,"全选");
+            Thread.sleep(380);
+            require(((Set<?>)field(bar,"checked")).size()==2 && named(bar,"下载").isEnabled() &&
+                    named(bar,"移除")==null,"read-only cloud selection");
+            snapshot51("cloud55");
+            ui(()->{activity.onBackPressed();return null;});
+            require(!bar.isShown(),"back cancels selection");
+            Object ledger=field(service,"downloads");
+            List<?> added=(List<?>)method(ledger.getClass(),"queueBatch",List.class)
+                    .invoke(ledger,Arrays.asList(first,cloud,cloud,second,cloud2));
+            require(added.size()==2,"two distinct online jobs");
+            for(Object e:added)method(ledger.getClass(),"cancel",e.getClass()).invoke(ledger,e);
+            result.putBoolean("deduplicatedDownloadJobs",true);
+            result.putBoolean("mixedPlaylistSelection",true);
+        }finally{
+            prefs.edit().putStringSet("hiddenRecent",hidden).commit();
+            if(playlist>0)db.delete("playlists","id=?",new String[]{""+playlist});
+            db.delete("tracks","id IN (?,?)",new String[]{""+id,""+(id+1)});
+            db.delete("cloud_tracks","id=?",new String[]{""+onlineId});
+        }
+    }
+    private void retractSwipe(android.view.View button,long id)throws Exception{
+        ui(()->{
+            int[] at=new int[2];button.getLocationOnScreen(at);
+            long t=SystemClock.uptimeMillis();
+            android.view.View strip=(android.view.View)field(activity,"miniStrip");
+            float scale=activity.getResources().getDisplayMetrics().density;
+            int[] steps={0,-6,-32,-83,-18,-18};
+            for(int i=0;i<steps.length;i++){
+                MotionEvent e=MotionEvent.obtain(t,t+i*22,i==0?0:i==5?1:2,
+                        at[0]+button.getWidth()/2f+steps[i]*scale,at[1]+button.getHeight()/2f,0);
+                try{activity.dispatchTouchEvent(e);}finally{e.recycle();}
+                if(i==1)require(strip.getTranslationX()==0,"ignore tiny drag");
+                if(i==3)require(strip.getTranslationX()<-50*scale,"swipe follows finger");
+                if(i==4)require(Math.abs(strip.getTranslationX())<12*scale,"swipe follows reversal");
+            }
+            return null;
+        });
+        Thread.sleep(380);
+        require(ui(()->currentId()==id && ((android.view.View)field(activity,"miniStrip")).getTranslationX()==0
+                && (boolean)field(service,"playing")),"retract keeps original playing");
+    }
     private void miniInput(android.view.View start,int distance,boolean cancel)throws Exception{
         ui(()->{
             int[] at=new int[2];start.getLocationOnScreen(at);
@@ -1765,6 +1937,7 @@ public final class PlaybackProbe extends Instrumentation {
                 return true;
             };
             ui(()->{group.getViewTreeObserver().addOnPreDrawListener(watch);return null;});
+            retractSwipe(play,id);result.putBoolean("retractSwipe",true);
             miniInput(queue,-86,false);
             await(()->currentId()==id+1,"queue swipe next");
             if(ui(()->(boolean)method(activity.getClass(),"fullMotion").invoke(activity))){

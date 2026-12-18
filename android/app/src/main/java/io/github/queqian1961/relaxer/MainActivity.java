@@ -42,6 +42,8 @@ public final class MainActivity extends Activity {
     private final TextView[] navText = new TextView[DESTINATIONS.length];
     private DiscoverView discover;
     private SearchPanel finder;
+    SongSelection selection;
+    private TextView selectSongs;
     private SettingsView settings;
     private SideMenu menu;
     private PlatformPanel platforms;
@@ -210,6 +212,8 @@ public final class MainActivity extends Activity {
             fromStats=state.getBoolean("fromStats");
             downloadOrigin=state.getInt("downloadOrigin",PLAYLISTS);
         }
+        selection=new SongSelection(this);
+        add(workspace,selection,FILL,WRAP,0);
         buildLibrary();
         home=new DailyHome(this,state);
         add(library,home,FILL,0,1);
@@ -417,14 +421,17 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     @Override public void onBackPressed() {
-        if (finder.dismiss() || menu.dismiss() || songActions.close()) return;
+        if (finder.dismiss() || menu.dismiss() || songActions.close() || selection.close()) return;
         if (expanded && showingParts) closeParts();
         else if (expanded) expand(false);
         else if (returnPlayer) restorePlayer();
         else if (settingsEntry>=0) {
             if(settingsEntry!=SettingsView.ROOT || !settings.back()){
                 if(sideRail() && motion()){
-                    settings.leaveLandscape(this::closeSettings);
+                    if(settings.leavingLandscape())return;
+                    library.animate().cancel();
+                    library.setVisibility(View.VISIBLE);
+                    settings.leaveLandscape(library,hidePageDock(),this::closeSettings);
                     updateChrome();
                 }
                 else closeSettings();
@@ -458,6 +465,7 @@ public final class MainActivity extends Activity {
         else super.onBackPressed();
     }
     private void navigate(int to, int section) {
+        selection.close();
         discover.cancelSelection();
         int origin=page==SEARCH?searchOrigin:page;
         int direction=Integer.compare(to,origin);
@@ -519,6 +527,7 @@ public final class MainActivity extends Activity {
     }
     void openLibrary(){navigate(LIBRARY,TRACKS);}
     void openProfile(){
+        selection.close();
         if(!platforms.hasProfile()){platforms.show();return;}
         collectionOrigin=PLAYLISTS;
         discover.openProfile();
@@ -550,6 +559,7 @@ public final class MainActivity extends Activity {
         if(sheet!=null && sheet.isShowing())palette.systemBars(sheet.getWindow());
     }
     void platformChanged(boolean switching){
+        if(switching)selection.close();
         if(switching)updateAppearance(getResources().getConfiguration());
         boolean keepProfile=page==DISCOVER && discover.atProfile() && platforms.hasProfile();
         boolean exitProfile=page==DISCOVER && discover.inProfile() && !keepProfile && (switching || !platforms.hasProfile());
@@ -603,6 +613,7 @@ public final class MainActivity extends Activity {
     }
     void addToList(List<Track> songs,String title){playlists.addSongs(songs,title);}
     void openCollection(CloudMusic.Playlist p){
+        selection.close();
         collectionOrigin=page;
         discover.openCollection(p);page=DISCOVER;filter();enterPage(32);
     }
@@ -617,6 +628,7 @@ public final class MainActivity extends Activity {
     void openPlaylists(){navigate(PLAYLISTS,TRACKS);}
     List<CatalogItem> kugouLists(){return playlists.kugouLists(service);}
     void openList(long id,boolean fromHome){
+        selection.close();
         playlists.fromKugou=page==DISCOVER && discover.atProfile() && platform()==MusicPlatform.KUGOU && platforms.kugouAccount();
         fromStats=page==STATS;page=PLAYLISTS;playlists.selected=id;playlists.fromHome=fromHome;
         displayPage();enterPage(32);
@@ -624,6 +636,7 @@ public final class MainActivity extends Activity {
     void openQueue(){upcoming();}
     private boolean settingsActive(){return settingsEntry>=0 || returnPlayer;}
     void drawerSettings(int panel){
+        selection.close();
         settingsEntry=panel;
         settings.restore(panel,0);
         settings.setVisibility(View.VISIBLE);
@@ -638,7 +651,7 @@ public final class MainActivity extends Activity {
             settings.setVisibility(View.GONE);
             settings.resetLandscape();
             updateChrome();
-            enterPage(0,-14);
+            library.animate().cancel();library.setTranslationY(0);library.setAlpha(1);
             return;
         }
         updateChrome();
@@ -880,7 +893,8 @@ public final class MainActivity extends Activity {
         msg.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         msg.setBackground(rounded(PANEL,21));pad(msg,19,13);msg.setElevation(dp(12));
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM);
-        lp.setMargins(dp(20),0,dp(20),root.getPaddingBottom()+dp(10)+(bottomBar.isShown()?bottomBar.getHeight():0));
+        int reserved=selection.active()?selection.getHeight():bottomBar.isShown()?bottomBar.getHeight():0;
+        lp.setMargins(dp(20),0,dp(20),root.getPaddingBottom()+dp(10)+reserved);
         parent.addView(msg,lp);enter(msg,0,10);
         handler.postDelayed(()->{
             if(tip!=msg)return;
@@ -1030,6 +1044,7 @@ public final class MainActivity extends Activity {
         songs.setSelectionFromTop(Math.max(0,Math.min(index,adapter.getCount()-1)),offset);
     }
     private void displayPage() {
+        selection.close();
         if (page != SEARCH) dismissKeyboard();
         filter();
         selectSong(0,0);
@@ -1041,6 +1056,7 @@ public final class MainActivity extends Activity {
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
     }
     private void expand(boolean open) {
+        selection.close();
         songActions.close();
         if(open && returnPlayer){restorePlayer();return;}
         movePlayer(open,false);
@@ -1165,12 +1181,12 @@ public final class MainActivity extends Activity {
             int left=hideDock?0:dp(railWidth());
             if(lp.leftMargin!=left){lp.leftMargin=left;library.setLayoutParams(lp);}
         }
-        bottomBar.show(navigation && (sideRail() || !compact),
-                !compact && service!=null && service.current()!=null,
+        bottomBar.show(navigation && (sideRail() || !compact && !selection.active()),
+                !selection.active() && !compact && service!=null && service.current()!=null,
                 motion() && root.isLaidOut() && !expanded && !playerTransition);
         // The root paints both the status-bar pixels and the active page. Hide only
         // the underlying content while settings are open; no second colored surface.
-        library.setVisibility(settingsActive()?View.INVISIBLE:View.VISIBLE);
+        library.setVisibility(settingsActive()&&!settings.leavingLandscape()?View.INVISIBLE:View.VISIBLE);
         if(settingsActive()||expanded)discover.suspendPinned();
         else discover.resumePinned();
         library.setImportantForAccessibility(settingsActive()?View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS:
@@ -1183,6 +1199,7 @@ public final class MainActivity extends Activity {
     int screenWidth(){return getResources().getConfiguration().screenWidthDp;}
     boolean fullRail(){return screenWidth()>=1000&&preferences.getBoolean("tabletLabels",true);}
     boolean sideRail(){return tablet()&&landscape();}
+    int visibleRailWidth(){return hidePageDock()?0:railWidth();}
     int railWidth(){return !sideRail()?0:fullRail()?Math.min(232,screenWidth()/5):76;}
     int gutter(){return tablet()?Math.max(8,(screenWidth()-railWidth()-1250)/2):0;}
     int contentWidth(){return screenWidth()-railWidth()-2*gutter();}
@@ -1310,7 +1327,7 @@ public final class MainActivity extends Activity {
     void margin(View v, int left, int top, int right, int bottom) {
         ((ViewGroup.MarginLayoutParams)v.getLayoutParams()).setMargins(dp(left),dp(top),dp(right),dp(bottom));
     }
-    private ImageView glyph(int resource, Tone tint) {
+    ImageView glyph(int resource, Tone tint) {
         ImageView view = new ImageView(this);
         view.setImageResource(resource);
         palette.icon(view,tint);
@@ -1400,6 +1417,13 @@ public final class MainActivity extends Activity {
             private float startX,startY;
             private long startTrack;
             private boolean timeline,horizontal,consumed;
+            private void settle(){
+                miniStrip.animate().cancel();
+                if(fullMotion() && miniStrip.getTranslationX()!=0)
+                    miniStrip.animate().translationX(0).setDuration(180)
+                            .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+                else miniStrip.setTranslationX(0);
+            }
             private boolean hit(View bar,MotionEvent e){
                 if(bar==null || !bar.isShown() || bar.getParent()==null)return false;
                 bar.getDrawingRect(bounds);
@@ -1416,26 +1440,34 @@ public final class MainActivity extends Activity {
                 int action=e.getActionMasked();
                 if(action==MotionEvent.ACTION_DOWN){
                     startX=e.getRawX();startY=e.getRawY();startTrack=currentId;
+                    miniStrip.animate().cancel();miniStrip.setTranslationX(0);
                     horizontal=consumed=false;
                     timeline=hit(miniSeek,e);
                 }else if(action==MotionEvent.ACTION_POINTER_DOWN || action==MotionEvent.ACTION_CANCEL){
-                    horizontal=miniDragging=false;
+                    settle();horizontal=miniDragging=false;
                     if(!consumed)cancelChild(e);
                 }else if(!timeline && (action==MotionEvent.ACTION_MOVE || action==MotionEvent.ACTION_UP)){
                     float dx=e.getRawX()-startX,dy=startY-e.getRawY();
                     if(!consumed){
                         if(Math.abs(dx)>dp(12) && Math.abs(dx)>Math.abs(dy)*1.3f){
                             cancelChild(e);
-                            horizontal=true;
+                            horizontal=preferences.getBoolean("miniSwipe",true);
                         }else if(dy>dp(32) && dy>Math.abs(dx)*1.25f){
                             cancelChild(e);
                             expand(true);
                         }
                     }
-                    if(horizontal && action==MotionEvent.ACTION_UP && Math.abs(dx)>=dp(52)
-                            && Math.abs(dx)>Math.abs(dy)*1.3f && startTrack==currentId
-                            && preferences.getBoolean("miniSwipe",true)){
-                        if(dx<0)next();else previous();
+                    if(horizontal){
+                        if(action==MotionEvent.ACTION_MOVE){
+                            float distance=Math.max(0,Math.abs(dx)-dp(12));
+                            float limit=Math.max(dp(76),getWidth()*.28f);
+                            miniStrip.setTranslationX(Math.copySign(Math.min(distance,limit),dx));
+                        }else{
+                            settle();
+                            if(Math.abs(dx)>=dp(52) && Math.abs(dx)>Math.abs(dy)*1.3f && startTrack==currentId){
+                                if(dx<0)next();else previous();
+                            }
+                        }
                     }
                 }
                 if(!consumed)super.dispatchTouchEvent(e);
@@ -1617,6 +1649,8 @@ public final class MainActivity extends Activity {
             selectSong(0,0);
             if (service != null) service.message(alphabetical ? "按歌名排序" : "按导入顺序排列");
         });
+        selectSongs=selection.entry("多选",()->startSelection(null));
+        add(resultsHeader,selectSongs,56,44,0);
         add(resultsHeader,sort,48,48,0);
         LinearLayout tracks=library;
         if(tablet()){
@@ -1641,7 +1675,7 @@ public final class MainActivity extends Activity {
             groupList.setOnItemClickListener((p,v,i,id)->{
                 int direction=Integer.compare(i,groupNames.indexOf(group));
                 if(direction==0)return;
-                group=groupNames.get(i);filter();selectSong(0,0);
+                selection.close();group=groupNames.get(i);filter();selectSong(0,0);
                 enter(songs,0,22*direction);enter(counter,0,12*direction);
             });
             add(libraryBody,groupList,Math.min(310,contentWidth()/3),FILL,0);
@@ -1668,7 +1702,7 @@ public final class MainActivity extends Activity {
         });
         songs.setOnItemLongClickListener((p,v,i,id) -> {
             if (showGroups()) return false;
-            options(rows.get(i));
+            if(!selection.toggle(rows.get(i)))startSelection(rows.get(i));
             return true;
         });
         add(tracks,songs,FILL,0,1);
@@ -1766,7 +1800,7 @@ public final class MainActivity extends Activity {
         heading.setTextSize(tablet()?29:screenWidth()<360?22:25);
         visible(goBack,page==STATS || browsing || history || downloading || group != null || selectedList!=null);
         visible(menuButton,page!=STATS && !sideRail() && !browsing && !history && !downloading && group==null && selectedList==null);
-        visible(importButton,selectedList!=null && !liked);
+        visible(importButton,!selection.active() && selectedList!=null && !liked);
         importButton.setImageResource(selectedList==null?R.drawable.add:R.drawable.more);
         importButton.setContentDescription(index?"新建歌单":selectedList!=null?"管理歌单":"导入音乐");
         visible(searchBar,page == SEARCH);
@@ -1848,11 +1882,13 @@ public final class MainActivity extends Activity {
             visible(groupList,splitGroups()&&!groupNames.isEmpty());
             groupAdapter.notifyDataSetChanged();
         }
+        if(selection.active())selection.reconcile(selectionScope(),rows);
         boolean none=rows.isEmpty();
         visible(resultsHeader,!landing && !none && !(keyboard && landscape()));
-        visible(sort,!showGroups() && !history && !listPage);
+        visible(sort,!selection.active() && !showGroups() && !history && !listPage);
+        visible(selectSongs,!selection.active() && !showGroups());
         palette.icon(sort,alphabetical ? ACCENT : MUTED);
-        visible(playAll,!showGroups());
+        visible(playAll,!selection.active() && !showGroups());
         counter.setText(showGroups() ? groupNames.size()+(category == ARTISTS ? " 位歌手" : " 张专辑") :
                 (splitGroups()?group+"   ·   ":"")+rows.size()+" 首   ·   "+time(ms));
         visible(songs,!landing && !none);
@@ -1887,7 +1923,31 @@ public final class MainActivity extends Activity {
         if(!expanded)expand(true);
         return true;
     }
+    void selectionChanged(){
+        songActions.close();
+        boolean normal=!selection.active();
+        if(!normal && tip!=null && tip.getParent()!=null){
+            ((ViewGroup)tip.getParent()).removeView(tip);tip=null;
+        }
+        visible(importButton,normal && page==PLAYLISTS && playlists.current!=null && playlists.current.id>0);
+        visible(sort,normal && !showGroups() && !history && page!=PLAYLISTS);
+        visible(selectSongs,normal && !showGroups());
+        visible(playAll,normal && !showGroups());
+        adapter.notifyDataSetChanged();
+        if(page==DISCOVER)discover.selectionChanged();
+        else if(homeShowing())home.selectionChanged();
+    }
+    private void startSelection(Track initial){
+        if(homeShowing()){home.startSelection(initial);return;}
+        selection.start(selectionScope(),rows,ListenList.local(page==PLAYLISTS?playlists.current:null),initial);
+    }
+    private SongSelection.Scope selectionScope(){
+        Playlist list=page==PLAYLISTS?playlists.current:null;
+        return history?SongSelection.Scope.HISTORY:list==null?SongSelection.Scope.LIBRARY:
+                list.id==Playlist.FAVORITES?SongSelection.Scope.FAVORITES:SongSelection.Scope.PLAYLIST;
+    }
     private void playRow(int index) {
+        if(index>=0 && index<rows.size() && selection.toggle(rows.get(index)))return;
         if (service == null || index<0 || index >= rows.size() || expandCurrent(rows.get(index))) return;
         dismissKeyboard();
         List<Long> ids = new ArrayList<>(rows.size());
@@ -1908,7 +1968,7 @@ public final class MainActivity extends Activity {
         final ImageView playbackLogo=new ImageView(MainActivity.this);
         final TextView playbackLocal=label("本",13,MUTED,true);
         final SwipeRow swipe;
-        final TextView removeAction;
+        final TextView removeAction,check;
         SongRow() {
             super(MainActivity.this);
             setGravity(Gravity.CENTER_VERTICAL);
@@ -1942,6 +2002,7 @@ public final class MainActivity extends Activity {
             playbackSource.addView(playbackLocal,new FrameLayout.LayoutParams(dp(25),dp(25),Gravity.CENTER));
             add(this,playbackSource,43,48,0);
             add(this,menu,48,48,0);
+            check=selection.marker(this);
             swipe=new SwipeRow(MainActivity.this,songActions,this,text);
             TextView next=swipe.action(R.drawable.add_next,"下一首",false);
             TextView addList=swipe.action(R.drawable.playlists,"加歌单",false);
@@ -1949,13 +2010,14 @@ public final class MainActivity extends Activity {
             swipe.onAction(next,()->service.enqueue(((Track)getTag()).id,true));
             swipe.onAction(addList,()->playlists.addSong((Track)getTag()));
             touchFeedback(this,14);
-            setOnLongClickListener(v->{options((Track)getTag());return true;});
+            setOnLongClickListener(v->{Track t=(Track)getTag();if(!selection.toggle(t))startSelection(t);return true;});
         }
         void bind(Track t) {
             setTag(t);
             Playlist list=page==PLAYLISTS && !expanded?playlists.current:null;
             long scope=list==null?Playlist.NONE:list.id;
-            swipe.bind(t.id,scope,t.cloudId==0 || list!=null);
+            swipe.bind(t.id,scope,!selection.active() && (t.cloudId==0 || list!=null));
+            selection.bind(check,t);
             removeAction.setText(list==null?"移除":scope==Playlist.FAVORITES?"取消喜欢":"移出歌单");
             swipe.onAction(removeAction,()->{
                 if(list==null) confirmRemoval(t);
@@ -1989,8 +2051,9 @@ public final class MainActivity extends Activity {
             visible(played,history);
             menu.setTag(t);
             like.setTag(t);
-            visible(like,!history && (t.cloudId==0 || list!=null));
-            visible(playbackSource,history);
+            visible(menu,!selection.active());
+            visible(like,!selection.active() && !history && (t.cloudId==0 || list!=null));
+            visible(playbackSource,history && !selection.active());
             menu.setImageResource(R.drawable.more);
             menu.setContentDescription("歌曲操作");
             setHeart(like,service!=null && service.liked(t));
@@ -2430,7 +2493,7 @@ public final class MainActivity extends Activity {
         discover.cancelSelection();
         queuePanel=new QueuePanel();
     }
-    private SmoothShape checkCircle(boolean checked){
+    SmoothShape checkCircle(boolean checked){
         SmoothShape circle=rounded(checked?PRIMARY:CLEAR,12);
         if(!checked)palette.bind(circle,d->d.setStroke(dp(1),palette.color(MUTED)));
         return circle;
@@ -2439,6 +2502,7 @@ public final class MainActivity extends Activity {
         final SwipeRow.Group actions=new SwipeRow.Group();
         final ListView pending=new PressFeedback.Rows(MainActivity.this);
         final Set<Long> checked=new HashSet<>();
+        final ImageButton more=icon(R.drawable.more,"更多批量操作",v->moreSelected());
         final TextView edit=chip("多选",ACCENT), all=chip("全选",INK), remove=chip("移除",DANGER);
         final TextView now=label("",14,ACCENT,false), count=label("",14,MUTED,false);
         final TextView end=label("暂无待播歌曲",15,MUTED,false);
@@ -2460,7 +2524,8 @@ public final class MainActivity extends Activity {
             add(tools,all,78,38,0);
             count.setGravity(Gravity.CENTER);
             add(tools,count,0,40,1);
-            add(tools,remove,72,38,0);
+            add(tools,remove,64,38,0);
+            add(tools,more,44,44,0);
             add(content,tools,FILL,48,0);
             option(local,R.drawable.history,"回到上次的本地播放",()->service.returnLocal());
             add(content,local,FILL,WRAP,0);
@@ -2537,12 +2602,25 @@ public final class MainActivity extends Activity {
             enter(editing?tools:now,0,5);
         }
 
+        void moreSelected(){
+            List<Track> picked=new ArrayList<>();
+            for(Track t:list)if(checked.contains(t.id))picked.add(t);
+            if(picked.isEmpty())return;
+            dialog.dismiss();
+            LinearLayout panel=sheetContent("已选 "+picked.size()+" 首");
+            option(panel,R.drawable.playlists,"加入歌单",()->addToList(picked,""));
+            if(picked.stream().anyMatch(SongSelection::canDownload))
+                option(panel,R.drawable.download,"下载",()->service.downloadBatch(picked));
+            option(panel,R.drawable.heart,"加入我喜欢",()->service.editSongs(picked,MusicLibrary.Edit.LIKE,0,"已加入我喜欢"));
+            presentSheet();
+        }
         void updateSelection() {
             visible(now,!editing);
             visible(tools,editing);
             edit.setText(editing?"取消":"多选");
             all.setText(checked.size()==list.size()?"取消全选":"全选");
             count.setText("已选 "+checked.size()+" 首");
+            more.setEnabled(!checked.isEmpty());more.setAlpha(checked.isEmpty()?.4f:1f);
             remove.setEnabled(!checked.isEmpty());
             remove.setAlpha(checked.isEmpty()?.4f:1f);
             notifyDataSetChanged();

@@ -80,6 +80,7 @@ final class DiscoverView extends LinearLayout {
     private final TextView identityName,description;
     private final ImageView identityArt;
     private final ImageButton copyList;
+    private final TextView selectFeed,selectList;
     private MusicPlatform accountLoaded;
     private int searchType,accountRevision;
     private final LinearLayout verificationActions;
@@ -143,6 +144,8 @@ final class DiscoverView extends LinearLayout {
         sideBySide=wide&&getResources().getConfiguration().screenWidthDp>=500;
         shortPage=getResources().getConfiguration().screenHeightDp<(wide?360:600);
         a.add(header,caption,0,FILL,1);
+        selectFeed=a.selection.entry("多选",()->startSelection(null));
+        selectFeed.setVisibility(GONE);a.add(header,selectFeed,54,44,0);
         topPlatform=a.platforms().button();a.add(header,topPlatform,48,48,0);
         a.add(header,a.icon(R.drawable.search,"在线搜索",v->beginSearch()),48,48,0);
         a.add(this,header,FILL,a.topHeight(),0);
@@ -314,6 +317,8 @@ final class DiscoverView extends LinearLayout {
         copyList=a.icon(R.drawable.more,"歌单操作",v->{
             if(!songs.isEmpty())a.collectionOptions(songs,detail==null?collectionName:detail.title);
         });
+        selectList=a.selection.entry("多选",()->startSelection(null));
+        a.add(sectionBar,selectList,54,44,0);
         a.add(sectionBar,copyList,46,48,0);
         a.add(sectionBar,saveList,48,48,0);
         a.add(sectionBar,playList,48,48,0);
@@ -341,11 +346,15 @@ final class DiscoverView extends LinearLayout {
         list.setAdapter(adapter);
         a.watchCovers(list);
         list.setOnItemClickListener((p,v,i,id)->{
-            if(!changingChart && v instanceof SongRow)play((Track)v.getTag());
+            if(!changingChart && v instanceof SongRow && !a.selection.toggle((Track)v.getTag()))play((Track)v.getTag());
         });
         list.setOnItemLongClickListener((p,v,i,id)->{
             if(changingChart || !(v instanceof SongRow))return false;
-            a.options((Track)v.getTag());
+            Track song=(Track)v.getTag();
+            if(!a.selection.toggle(song)){
+                if((a.sound().getInt("quickActions",7)&4)==0)a.options(song);
+                else startSelection(song);
+            }
             return true;
         });
         FrameLayout viewport=new FrameLayout(a);
@@ -373,7 +382,7 @@ final class DiscoverView extends LinearLayout {
         switch(e.getActionMasked()){
             case MotionEvent.ACTION_DOWN:
                 downX=e.getX();downY=e.getY();
-                eligible=(!sideBySide||e.getX()>=featured.getRight())&&e.getY()>=header.getBottom() && atFeed() && !searching && !list.canScrollVertically(-1)
+                eligible=!a.selection.active() && (!sideBySide||e.getX()>=featured.getRight())&&e.getY()>=header.getBottom() && atFeed() && !searching && !list.canScrollVertically(-1)
                         && !changingChart && (feedRequest==null || feedRequest.isDone());
                 break;
             case MotionEvent.ACTION_MOVE:
@@ -867,6 +876,19 @@ final class DiscoverView extends LinearLayout {
             if(row instanceof SongRow)((SongRow)row).setPending(loading);
         }
     }
+    private void startSelection(Track first){
+        if(!changingChart && matches.isEmpty())a.selection.start(SongSelection.Scope.CLOUD,songs,listeningList(),first);
+    }
+    void selectionChanged(){
+        boolean normal=!a.selection.active();
+        boolean available=normal && !songs.isEmpty() && matches.isEmpty() && !profile;
+        selectFeed.setVisibility(available && atFeed()?VISIBLE:GONE);
+        selectList.setVisibility(available && !atFeed()?VISIBLE:GONE);
+        copyList.setVisibility(normal && (collection!=0 || detail!=null)?VISIBLE:GONE);
+        saveList.setVisibility(normal && collection>0?VISIBLE:GONE);
+        playList.setVisibility(normal && (collection!=0 || detail!=null)?VISIBLE:GONE);
+        adapter.notifyDataSetChanged();
+    }
     private void displayResults(List<Track> result,int direction,boolean sameHeader){
         // The recommendation rail and chart selector are a single ListView header.
         // On tab changes keep its current offset, even if the destination was scrolled elsewhere.
@@ -874,6 +896,7 @@ final class DiscoverView extends LinearLayout {
         setChartLoading(false);
         top.setMinimumHeight(sameHeader && result.isEmpty() && offset<0?list.getHeight()-offset:0);
         songs=result;
+        a.selection.reconcile(SongSelection.Scope.CLOUD,songs);
         if(collection>0 && !source().additional())a.playlistCount(source(),collection,result.size());
         if(collection!=0 && collectionCover.isEmpty() && !result.isEmpty()){
             collectionCover=result.get(0).artworkUrl;
@@ -889,7 +912,7 @@ final class DiscoverView extends LinearLayout {
                 query.isEmpty()?"暂无歌曲":source()==MusicPlatform.QISHUI?
                         "公开曲库里没找到，试试粘贴汽水分享链接":"没有找到歌曲，试试其他关键词");
         status.setVisibility(songs.isEmpty()?VISIBLE:GONE);
-        adapter.notifyDataSetChanged();
+        selectionChanged();
         if(sameHeader){
             list.setSelectionFromTop(0,offset);
             return;
@@ -901,6 +924,8 @@ final class DiscoverView extends LinearLayout {
     private void reload(boolean refresh){reload(refresh,false);}
     private void reload(boolean refresh,boolean sameHeader){reload(refresh,sameHeader,null);}
     private void reload(boolean refresh,boolean sameHeader,RecommendationBatch batch){
+        if(a.selection.matches(SongSelection.Scope.CLOUD))a.selection.close();
+        selectFeed.setVisibility(GONE);selectList.setVisibility(GONE);
         suspendPinned();shownPinned=null;pinChecked=false;
         if(batch==null)cancelPull();
         final long pullToken=batch!=null?pullGeneration:-1;
@@ -1623,6 +1648,7 @@ final class DiscoverView extends LinearLayout {
         });
         final ImageButton next=a.icon(R.drawable.add_next,"下一首播放",v->{if(player!=null)player.enqueueSongs(Collections.singletonList((Track)getTag()),true,listeningList());});
         final TextView duration=a.tablet()?a.label("",14,MUTED,false):null;
+        final TextView check;
         SongRow(){
             super(a);
             setGravity(Gravity.CENTER_VERTICAL);
@@ -1639,6 +1665,7 @@ final class DiscoverView extends LinearLayout {
                 a.palette.icon(action,MUTED);action.setFocusable(false);a.pad(action,10,10);
                 a.add(this,action,size,48,0);
             }
+            check=a.selection.marker(this);
             a.palette.icon(download,null);download.setImageDrawable(downloadIcon);
             a.palette.bind(download,View::invalidate);
         }
@@ -1662,7 +1689,8 @@ final class DiscoverView extends LinearLayout {
             a.sizeThumbnail(art,song,48);
             a.thumbnail(art,song);
             setTag(song);a.landscapeSongTitle(name,song);
-            int actions=a.sound().getInt("quickActions",7);
+            a.selection.bind(check,song);
+            int actions=a.selection.active()?0:a.sound().getInt("quickActions",7);
             download.setVisibility((actions&1)!=0?VISIBLE:GONE);
             downloadBadge();
             next.setVisibility((actions&2)!=0?VISIBLE:GONE);

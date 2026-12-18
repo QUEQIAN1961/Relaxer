@@ -23,7 +23,7 @@ final class DailyHome extends PressFeedback.Scroll {
     private LinearLayout recent,recentCards;
     private long recentVersion=-1;
     private final HorizontalScrollView rail;
-    private final View play;
+    private final View play,selectSongs;
     private final int songSlots,landscapeCardWidth;
     private final ImageView landscape;
     private final TextView daily;
@@ -201,6 +201,8 @@ final class DailyHome extends PressFeedback.Scroll {
             songRows=a.row();songRows.setGravity(Gravity.TOP);
             for(int n=0;n<lanes.length;n++)a.add(songRows,lanes[n]=a.column(),0,WRAP,1);
         }
+        selectSongs=a.selection.entry("多选",()->startSelection(null));
+        a.add(heading,selectSongs,50,44,0);
         songAction=change(heading,()->{
             if(mix.isEmpty()){retrySongs();return;}
             a.catalog().cancelSelection();songBatch++;bindSongs();a.enter(songRows,28,0);
@@ -341,6 +343,8 @@ final class DailyHome extends PressFeedback.Scroll {
         listLoad.success();albums=result;
         if(a.homeShowing())bindLists();
     }
+    void startSelection(Track initial){a.selection.start(SongSelection.Scope.HOME,mix,null,initial);}
+    void selectionChanged(){bindSongs();}
     private void bindSongs(){
         PlayerService p=a.player();if(p==null || !p.ready())return;
         boolean useCloud=internet && (!online.isEmpty() || p.library().isEmpty());
@@ -352,10 +356,11 @@ final class DailyHome extends PressFeedback.Scroll {
         Collection<Track> pool=useCloud?online:p.library();
         int slots=songSlots;
         if(a.tablet()&&!a.landscape()&&recent!=null&&recent.getVisibility()==GONE)slots+=3*lanes.length;
-        mix=DailyMusic.sample(pool,day,songBatch,slots);
+        if(!a.selection.matches(SongSelection.Scope.HOME))mix=DailyMusic.sample(pool,day,songBatch,slots);
         a.providerCredit(source,useCloud&&!mix.isEmpty()?a.platform():null,MainActivity.AREA_HOME,false,"");
-        play.setVisibility(mix.isEmpty()?GONE:VISIBLE);
-        songAction.setVisibility(pool.size()>1?VISIBLE:GONE);
+        selectSongs.setVisibility(mix.isEmpty() || a.selection.active()?GONE:VISIBLE);
+        play.setVisibility(mix.isEmpty() || a.selection.active()?GONE:VISIBLE);
+        songAction.setVisibility(pool.size()>1 && !a.selection.active()?VISIBLE:GONE);
         songHint.setVisibility(mix.isEmpty()?VISIBLE:GONE);
         songHint.setText(!internet?"导入本地音乐，开启今日随听":!connected?"联网后自动加载歌曲":loadingSongs || songLoad.pending()?(bili()?"正在加载视频…":"正在寻找歌曲…"):"暂时没有在线推荐，轻点重试");
         for(int i=0;i<mix.size();i++){
@@ -364,7 +369,7 @@ final class DailyHome extends PressFeedback.Scroll {
             int index=i/lanes.length;
             if(index==lane.getChildCount()){
                 row=a.new SongRow();a.add(lane,row.swipe,FILL,WRAP,0);
-                row.setOnClickListener(v->listen((Track)v.getTag()));
+                row.setOnClickListener(v->{Track t=(Track)v.getTag();if(!a.selection.toggle(t))listen(t);});
             }else row=(MainActivity.SongRow)((SwipeRow)lane.getChildAt(index)).face;
             row.bind(mix.get(i));
         }

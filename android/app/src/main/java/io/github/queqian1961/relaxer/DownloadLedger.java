@@ -73,7 +73,24 @@ final class DownloadLedger {
         Collections.reverse(result);return result;
     }
     synchronized Entry find(long id){return entries.get(id);}
+    synchronized List<Entry> queueBatch(List<Track> tracks){
+        List<Entry> added=new ArrayList<>();
+        Set<Long> skip=new HashSet<>();
+        for(Entry e:entries.values())if(e.state==State.COMPLETE)skip.add(e.track.id);
+        for(Track t:tracks){
+            if(t.cloudId<=0 || t.platform==MusicPlatform.QISHUI || !skip.add(t.id))continue;
+            Entry e=insert(t);
+            if(e!=null)added.add(e);
+        }
+        if(!added.isEmpty())save();
+        return added;
+    }
     synchronized Entry queue(Track t){
+        Entry e=insert(t);
+        if(e!=null)save();
+        return e;
+    }
+    private Entry insert(Track t){
         Entry old=find(t.id);
         if(old!=null&&(old.state==State.QUEUED||old.state==State.RUNNING||old.state==State.COMPLETE))return null;
         if(entries.size()>=200){
@@ -86,7 +103,7 @@ final class DownloadLedger {
         if(entries.size()>=200 && old==null)return null;
         entries.remove(t.id);
         Entry e=new Entry(t,State.QUEUED,"",null);
-        entries.put(t.id,e);save();return e;
+        entries.put(t.id,e);return e;
     }
     /** Backfill only registered download provenance, not arbitrary imported files. */
     boolean restoreExisting(Context c,Track source,Track local){

@@ -264,6 +264,17 @@ public final class PlayerService extends Service {
             return;
         }
         downloadChanged();
+        startDownload(e,false);
+    }
+    void downloadBatch(List<Track> songs){
+        List<DownloadLedger.Entry> added=downloads.queueBatch(songs);
+        if(!added.isEmpty())downloadChanged();
+        for(DownloadLedger.Entry e:added)startDownload(e,true);
+        int skipped=songs.size()-added.size();
+        message("加入下载队列 "+added.size()+" 首"+(skipped>0?"，跳过 "+skipped+" 首":""));
+    }
+    private void startDownload(DownloadLedger.Entry e,boolean batch){
+        Track track=e.track;
         transfers.execute(()->{
             if(!downloads.start(e))return;
             main.post(this::downloadChanged);
@@ -290,7 +301,9 @@ public final class PlayerService extends Service {
             main.post(()->{
                 downloadChanged();
                 if(destroyed||e.state==DownloadLedger.State.CANCELED)return;
-                if(result==null)message(e.detail);
+                if(batch){
+                    if(result!=null && result.imported)refresh(null);
+                }else if(result==null)message(e.detail);
                 else if(result.imported)refresh(()->message("下载完成，已加入本地音乐"));
                 else message("下载完成，未自动导入");
             });
@@ -461,7 +474,24 @@ public final class PlayerService extends Service {
         }
         return source;
     }
+    // Hiding a recent entry must not erase listening statistics or its saved cloud row.
+    private String recentKey(Track t){return t.id+":"+t.lastPlayed;}
+    void hideRecent(List<Track> songs){
+        Set<String> hidden=new HashSet<>(sound().getStringSet("hiddenRecent",Collections.emptySet()));
+        Set<String> existing=new HashSet<>();
+        for(Track t:listeningHistory())existing.add(recentKey(t));
+        hidden.retainAll(existing);
+        for(Track t:songs)hidden.add(recentKey(t));
+        sound().edit().putStringSet("hiddenRecent",hidden).apply();
+        libraryVersion++;changed();
+    }
     Collection<Track> history(){
+        Collection<Track> result=listeningHistory();
+        Set<String> hidden=sound().getStringSet("hiddenRecent",Collections.emptySet());
+        if(!hidden.isEmpty())result.removeIf(t->hidden.contains(recentKey(t)));
+        return result;
+    }
+    Collection<Track> listeningHistory(){
         List<Track> result=new ArrayList<>();
         for(Track t:tracks.values())if(t.lastPlayed>0)result.add(t);
         for(Track t:savedCloud.values())if(t.lastPlayed>0)result.add(t);
@@ -626,28 +656,37 @@ public final class PlayerService extends Service {
             });
         });
     }
-    void remove(long id) {
+    void editSongs(List<Track> songs,MusicLibrary.Edit action,long playlist,String success){
+        background(()->{
+            db.editSongs(songs,action,playlist);
+            refresh(()->message(success));
+        });
+    }
+    void remove(long id){removeLocal(Collections.singleton(id));}
+    void removeLocal(Set<Long> ids) {
         background(() -> {
-            db.remove(id);
+            for(long id:ids)db.remove(id);
             List<Playlist> savedLists=db.playlists();
             main.post(() -> {
                 if (destroyed) return;
-                Track removed=tracks.remove(id);
-                if(removed!=null){
-                    List<Track> matches=byCredit.get(creditKey(removed));
-                    if(matches!=null)matches.removeIf(item->item.id==id);
+                for(long id:ids){
+                    Track removed=tracks.remove(id);
+                    if(removed!=null){
+                        List<Track> matches=byCredit.get(creditKey(removed));
+                        if(matches!=null)matches.removeIf(item->item.id==id);
+                    }
+                    origins.remove(id);
                 }
                 lists=savedLists;
                 libraryVersion++;
-                if (queue.items().contains(id)) {
-                    long old = queue.current();
-                    if (old == id) { stopPlayback(); releasePlayer(); pendingMs = 0; }
-                    List<Long> kept = new ArrayList<>(queue.items());
-                    kept.remove(Long.valueOf(id));
-                    List<Long> priority = queue.pendingPriority();
-                    queue.set(kept, old);
+                List<Long> kept=new ArrayList<>(queue.items());
+                if(kept.removeAll(ids)){
+                    long old=queue.current();
+                    if(ids.contains(old)){stopPlayback();releasePlayer();pendingMs=0;}
+                    List<Long> priority=queue.pendingPriority();
+                    queue.set(kept,old);
                     queue.restorePriority(priority);
-                    if (old == id) readDetails();
+                    if(ids.contains(old))readDetails();
                     save(true);
                 }
                 changed();
