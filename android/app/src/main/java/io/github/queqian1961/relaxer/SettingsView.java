@@ -506,6 +506,7 @@ final class SettingsView extends LinearLayout {
             if(a.player()!=null)a.player().updateRemember();
         });
         toggle(behavior,R.drawable.wave,ACCENT,"播放淡入淡出","playbackFade",false,()->{});
+        toggle(behavior,R.drawable.next,ACCENT,"迷你播放器滑动切歌","miniSwipe",true,()->{});
         heading("有效播放比例");
         LinearLayout threshold=panel();
         slider(threshold,"听满","threshold",70,100,80,"%",n->{});

@@ -42,6 +42,7 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("pinned39".equals(phase)) pinned39(result);
             else if ("search39".equals(phase)) search39(result);
             else if ("morph39".equals(phase)) morph39(result);
+            else if ("miniSwipe".equals(phase)) miniSwipe(result);
             else if ("interaction".equals(phase)) interaction(result);
             else if (phase.startsWith("launchTab")) checkLaunch(Integer.parseInt(phase.substring(9)),result);
             else if ("partRestore".equals(phase)) partRestore(result);
@@ -1661,6 +1662,70 @@ public final class PlaybackProbe extends Instrumentation {
         await(()->Math.abs((int)method(service.getClass(),"position").invoke(service)-16000)<2000 &&
                 !(boolean)field(activity,"expanded"),"mini scrub seeks to midpoint");
         ui(()->{method(service.getClass(),"seek",int.class).invoke(service,1000);return null;});
+    }
+    private void miniInput(android.view.View start,int distance,boolean cancel)throws Exception{
+        ui(()->{
+            int[] at=new int[2];start.getLocationOnScreen(at);
+            float x=at[0]+start.getWidth()/2f,y=at[1]+start.getHeight()/2f;
+            float delta=distance*context.getResources().getDisplayMetrics().density;
+            long now=SystemClock.uptimeMillis();
+            for(int i=0;i<=5;i++){
+                int action=i==0?0:i<5?2:cancel?3:1;
+                MotionEvent e=MotionEvent.obtain(now,now+i*25,action,x+delta*i/5,y,0);
+                try{activity.dispatchTouchEvent(e);}finally{e.recycle();}
+            }
+            return null;
+        });
+        Thread.sleep(180);
+    }
+    private void miniSwipe(Bundle result)throws Exception{
+        bindAndLaunch();
+        SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        boolean saved=prefs.contains("miniSwipe"),old=prefs.getBoolean("miniSwipe",true);
+        long id=8_999_900_052L;
+        Class<?> track=loader.loadClass(context.getPackageName()+".Track");
+        Object first=fixture(track,id,"长标题测试 · Relaxer mini player",32000);
+        Object second=fixture(track,id+1,"Second",32000);
+        Object third=fixture(track,id+2,"Third",32000);
+        try{
+            prefs.edit().remove("miniSwipe").commit();
+            ui(()->{
+                Object tracks=field(service,"tracks");
+                put(tracks,id,first);put(tracks,id+1,second);put(tracks,id+2,third);
+                method(service.getClass(),"play",List.class,long.class).invoke(service,Arrays.asList(id,id+1,id+2),id);
+                return null;
+            });
+            await(()->currentId()==id && (Boolean)field(service,"playing"),"initial playback");
+            Thread.sleep(700);
+            android.view.View bar=(android.view.View)field(activity,"mini");
+            android.view.View prev=named(bar,"上一首"),queue=named(bar,"播放队列");
+            android.view.View play=(android.view.View)field(activity,"miniPlay"),title=(android.view.View)field(activity,"title");
+            require(prev!=null && prev.isShown() && title.getWidth()>0 && named(bar,"下一首").isShown(),"mini controls");
+            snapshot51("mini52");
+            miniInput(queue,-86,false);
+            await(()->currentId()==id+1,"queue swipe next");
+            miniInput(title,86,false);
+            await(()->currentId()==id,"title swipe previous");
+            miniInput(play,-76,false);
+            await(()->currentId()==id+1 && (Boolean)field(service,"playing"),"play swipe next");
+            miniInput(prev,0,false);
+            await(()->currentId()==id,"previous tap");
+            miniInput(play,-78,true);
+            require(currentId()==id && (Boolean)field(service,"playing"),"cancelled gesture");
+            prefs.edit().putBoolean("miniSwipe",false).commit();
+            miniInput(title,-68,false);
+            miniInput(play,-80,false);
+            require(currentId()==id && (Boolean)field(service,"playing") && !(boolean)field(activity,"expanded"),"disabled swipe");
+            prefs.edit().putBoolean("miniSwipe",true).commit();
+            android.view.View seek=(android.view.View)field(activity,"miniSeek");
+            if(seek!=null && seek.isShown()){
+                scrubMini(true);
+                require(currentId()==id,"scrub kept track");
+            }
+            result.putBoolean("miniSwipe",true);
+        }finally{
+            if(saved)prefs.edit().putBoolean("miniSwipe",old).commit();else prefs.edit().remove("miniSwipe").commit();
+        }
     }
     private static void dragMini(android.view.View mini,float x){
         long t=SystemClock.uptimeMillis();

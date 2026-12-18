@@ -1364,26 +1364,49 @@ public final class MainActivity extends Activity {
     }
     private void buildMini() {
         mini = new LinearLayout(this){
+            private final android.graphics.Rect bounds=new android.graphics.Rect();
             private float startX,startY;
-            private boolean tracking,opened;
+            private long startTrack;
+            private boolean timeline,horizontal,consumed;
+            private boolean hit(View bar,MotionEvent e){
+                if(bar==null || !bar.isShown() || bar.getParent()==null)return false;
+                bar.getDrawingRect(bounds);
+                offsetDescendantRectToMyCoords(bar,bounds);
+                return bounds.contains((int)e.getX(),(int)e.getY());
+            }
+            private void cancelChild(MotionEvent e){
+                MotionEvent cancel=MotionEvent.obtain(e);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                try{super.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
+                consumed=true;
+            }
             @Override public boolean dispatchTouchEvent(MotionEvent e){
-                switch(e.getActionMasked()){
-                    case MotionEvent.ACTION_DOWN:
-                        startX=e.getRawX();startY=e.getRawY();tracking=true;opened=false;break;
-                    case MotionEvent.ACTION_POINTER_DOWN:
-                    case MotionEvent.ACTION_CANCEL:tracking=false;miniDragging=false;break;
-                    case MotionEvent.ACTION_MOVE:
-                        float dy=startY-e.getRawY(),dx=Math.abs(e.getRawX()-startX);
-                        if(tracking && !miniDragging && dy>dp(32) && dy>dx*1.25f){
-                            tracking=false;opened=true;
-                            MotionEvent cancel=MotionEvent.obtain(e);
-                            cancel.setAction(MotionEvent.ACTION_CANCEL);
-                            super.dispatchTouchEvent(cancel);cancel.recycle();
+                int action=e.getActionMasked();
+                if(action==MotionEvent.ACTION_DOWN){
+                    startX=e.getRawX();startY=e.getRawY();startTrack=currentId;
+                    horizontal=consumed=false;
+                    timeline=hit(miniSeek,e)||hit(miniProgress,e);
+                }else if(action==MotionEvent.ACTION_POINTER_DOWN || action==MotionEvent.ACTION_CANCEL){
+                    horizontal=miniDragging=false;
+                    if(!consumed)cancelChild(e);
+                }else if(!timeline && (action==MotionEvent.ACTION_MOVE || action==MotionEvent.ACTION_UP)){
+                    float dx=e.getRawX()-startX,dy=startY-e.getRawY();
+                    if(!consumed){
+                        if(Math.abs(dx)>dp(12) && Math.abs(dx)>Math.abs(dy)*1.3f){
+                            cancelChild(e);
+                            horizontal=true;
+                        }else if(dy>dp(32) && dy>Math.abs(dx)*1.25f){
+                            cancelChild(e);
                             expand(true);
                         }
-                        break;
+                    }
+                    if(horizontal && action==MotionEvent.ACTION_UP && Math.abs(dx)>=dp(52)
+                            && Math.abs(dx)>Math.abs(dy)*1.3f && startTrack==currentId
+                            && preferences.getBoolean("miniSwipe",true)){
+                        if(dx<0)next();else previous();
+                    }
                 }
-                if(!opened)super.dispatchTouchEvent(e);
+                if(!consumed)super.dispatchTouchEvent(e);
                 return true;
             }
         };
@@ -1395,7 +1418,7 @@ public final class MainActivity extends Activity {
         mini.setBackground(miniFill);
         mini.setClipToOutline(true);
         boolean besideDock=landscape()&&!tablet();
-        add(bottomBar, mini, besideDock ? 0 : FILL, WRAP, besideDock ? (narrowLandscape() ? .92f : 1.1f) : 0);
+        add(bottomBar, mini, besideDock ? 0 : FILL, WRAP, besideDock ? (narrowLandscape() ? 1.6f : 1.25f) : 0);
         if(tablet())margin(mini,16+gutter(),8,16+gutter(),sideRail()?10:2);
         else margin(mini, 12, landscape()?3:5, landscape() ? 0 : 12, landscape()?3:6);
         LinearLayout strip = row();
@@ -1403,27 +1426,33 @@ public final class MainActivity extends Activity {
         add(mini, strip, FILL, tablet()?68:landscape()?48:shortScreen() ? 52 : 60, 0);
         LinearLayout open = row();
         open.setOnClickListener(v -> expand(true));
-        open.setOnTouchListener(new PlayerGestures());
         open.setFocusable(true);
         buttonBg(open, CLEAR, 10);
         thumb = image(9);
         add(open, thumb, 44, 44, 0);
         LinearLayout meta = column();
-        pad(meta, 11, 0);
+        pad(meta, tablet()?11:7, 0);
         title = label("",15,INK,true);
+        title.setEllipsize(TextUtils.TruncateAt.MARQUEE);
+        title.setMarqueeRepeatLimit(-1);
+        title.setSelected(true);
         artist = label("",12,MUTED,false);
         add(meta,title,FILL,23,0);
         add(meta,artist,FILL,19,0);
         add(open,meta,0,WRAP,1);
         add(strip,open,0,FILL,1);
         open.setContentDescription("展开播放器");
-        if(tablet())add(strip,icon(R.drawable.previous,"上一首",v->{if(service!=null)service.previous();}),48,48,0);
+        int slot=tablet()?48:screenWidth()<360 || narrowLandscape()?40:44;
+        ImageButton back=icon(R.drawable.previous,"上一首",v->previous());
+        ImageButton forward=icon(R.drawable.next,"下一首",v->next());
+        ImageButton queueButton=icon(R.drawable.queue,"播放队列",v->upcoming());
+        for(ImageButton button:new ImageButton[]{back,forward,queueButton})pad(button,(slot-24)/2,12);
+        add(strip,back,slot,48,0);
         miniPlay = icon(R.drawable.play,"播放",v -> toggle());
         palette.icon(miniPlay,PRIMARY);
         pad(miniPlay,9,9);
         add(strip,miniPlay,48,48,0);
-        if (!narrowLandscape())
-            add(strip,icon(R.drawable.next,"下一首",v -> next()),48,48,0);
+        add(strip,forward,slot,48,0);
         if(!tablet() || contentWidth()>=660){
             LinearLayout timeline=strip;
             if(!tablet()){
@@ -1452,7 +1481,7 @@ public final class MainActivity extends Activity {
             add(timeline,miniTotal,58,height,0);
         }
         if(sideRail()&&contentWidth()>=800)add(strip,icon(R.drawable.equalizer,"均衡器",v->{if(settingsActive())settings.restore(SettingsView.EQ,0);else drawerSettings(SettingsView.EQ);}),48,48,0);
-        add(strip,icon(R.drawable.queue,"播放队列",v -> upcoming()),48,48,0);
+        add(strip,queueButton,slot,48,0);
         miniProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         palette.progress(miniProgress);
         miniProgress.setPadding(0,0,0,0);
@@ -1472,6 +1501,7 @@ public final class MainActivity extends Activity {
         phoneTimeline.requestLayout();
     }
     private void toggle() { discover.cancelSelection(); if (service != null) service.toggle(); }
+    private void previous() { discover.cancelSelection(); if(service!=null)service.previous(); }
     private void next() { discover.cancelSelection(); if (service != null) service.advance(true); }
     // Keep ordinary taps and accessibility actions on the same click handlers.
     private final class PlayerGestures implements View.OnTouchListener {
@@ -2867,7 +2897,7 @@ public final class MainActivity extends Activity {
             else closeParts();
         }
         if(t.id!=currentId && t.id!=videoOverride)videoOverride=0;
-        title.setText(t.title);
+        if(!TextUtils.equals(title.getText(),t.title))title.setText(t.title);
         String artistLine=(service.preview()?"试听 · ":"")+credit(t);
         artist.setText(artistLine);
         intro.setText(t.title);
