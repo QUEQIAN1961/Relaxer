@@ -562,6 +562,8 @@ public final class PlayerService extends Service {
     Lyrics lyrics() { return lyrics; }
     boolean lyricRunning(){return playing && prepared && !initialSeek && wantsPlay;}
     boolean active() { return wantsPlay; }
+    // Restored queues start paused without receiving a pause command.
+    boolean pausedForCover() { return !wantsPlay && !resumeOnGain && !buffering; }
     int mode() { return queue.mode(); }
     int position() {
         if(!prepared || initialSeek)return pendingMs;

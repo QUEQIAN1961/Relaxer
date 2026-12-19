@@ -6,9 +6,11 @@ import static io.github.queqian1961.relaxer.Tone.*;
 
 /** Permanent navigation for the browsing workspace. The player has its own full window. */
 final class TabletNav extends LinearLayout {
+    static final int CUSTOM=7;
     private final MainActivity a;
     private final boolean labels;
-    private final LinearLayout[] links=new LinearLayout[7];
+    private final LinearLayout[] links=new LinearLayout[CUSTOM+1];
+    private final LinearLayout primary;
     private int selected=-1;
 
     TabletNav(MainActivity owner){
@@ -27,16 +29,21 @@ final class TabletNav extends LinearLayout {
         brand.setContentDescription("打开侧栏");
         brand.setOnClickListener(a::showMenu);a.touchFeedback(brand,16);
         a.add(this,brand,-1,a.topHeight(),0);
-        ScrollView scroller=new PressFeedback.Scroll(a);scroller.setVerticalScrollBarEnabled(false);
+        ScrollView scroller=new PressFeedback.Scroll(a);
         a.add(this,scroller,-1,0,1);
         LinearLayout pages=a.column();scroller.addView(pages);
-        String[] names={"首页","发现","我的","本地音乐","最近播放","我喜欢","下载记录"};
-        int[] icons={R.drawable.home,R.drawable.discover,R.drawable.mine,R.drawable.library,
-                R.drawable.history,R.drawable.heart,R.drawable.download};
-        for(int i=0;i<links.length;i++){
-            if(i==3)divider(pages,"资料库");
-            final int index=i;
-            links[i]=link(pages,icons[i],names[i],()->a.tabletPage(index));
+        primary=a.column();a.add(pages,primary,-1,-2,0);
+        for(int i=0;i<=DockPreferences.CUSTOM;i++){
+            final int index=i==DockPreferences.CUSTOM?CUSTOM:i;
+            links[index]=link(primary,a.dockIcon(i),a.dockTitle(i),()->a.tabletPage(index));
+        }
+        orderDock();
+        divider(pages,"资料库");
+        String[] names={"本地音乐","最近播放","我喜欢","下载记录"};
+        int[] icons={R.drawable.library,R.drawable.history,R.drawable.heart,R.drawable.download};
+        for(int i=0;i<names.length;i++){
+            final int index=i+3;
+            links[index]=link(pages,icons[i],names[i],()->a.tabletPage(index));
         }
         divider(pages,"工具");
         link(pages,R.drawable.add,"导入音乐",a::importMusic);
@@ -74,7 +81,19 @@ final class TabletNav extends LinearLayout {
     @Override public boolean onInterceptTouchEvent(MotionEvent event){
         return getAlpha()<1 || super.onInterceptTouchEvent(event);
     }
-    int selection(){return selected;}
+    void orderDock(){
+        LinearLayout custom=links[CUSTOM];
+        String title=a.dockTitle(DockPreferences.CUSTOM);
+        custom.setContentDescription(title);
+        if(labels)((TextView)custom.getChildAt(1)).setText(title);else custom.setTooltipText(title);
+        primary.removeAllViews();
+        for(int id:a.dockPrefs.order())primary.addView(links[id==DockPreferences.CUSTOM?CUSTOM:id]);
+    }
+    private int slot(int index){
+        if(index<0)return -1;
+        return index<3 || index==CUSTOM?primary.indexOfChild(links[index]):index+1;
+    }
+    int direction(int next){return Integer.compare(slot(next),slot(selected));}
     void select(int index){
         if(selected==index)return;
         selected=index;

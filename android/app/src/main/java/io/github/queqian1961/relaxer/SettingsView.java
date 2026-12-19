@@ -21,6 +21,23 @@ final class SettingsView extends LinearLayout {
     private final LinearLayout header, content;
     private final ScrollView scroll;
     private int page, homeY;
+    private final android.util.SparseArray<View> enteringRows=new android.util.SparseArray<>();
+    private final ArrayDeque<ParentRoute> parents=new ArrayDeque<>();
+    private int returnGeneration, returnKey=-1;
+    private View returnRow;
+    private android.graphics.drawable.Drawable previousForeground;
+    private android.animation.ValueAnimator returnMotion;
+    private static final class ParentRoute {
+        final int page,y,key;
+        ParentRoute(int page,int y,int key){this.page=page;this.y=y;this.key=key;}
+    }
+    private Runnable dockMotion;
+    private float dockFraction;
+    private LinearLayout dockLaunchRow;
+    private TextView dockChoice;
+    private PillSwitch dockSwitch;
+    private DockExtraRows dockExtras;
+    private boolean syncingDock;
     private static final int[] ORDER={STYLE,CLOUD,PLAY,STORAGE,EQ,MIDI,ABOUT,ROOT};
     int sidebarWidth(){
         if(!split)return 0;
@@ -100,7 +117,7 @@ final class SettingsView extends LinearLayout {
     SettingsView(MainActivity owner,Bundle state){
         super(owner);a=owner;prefs=a.getSharedPreferences("sound",0);
         setOrientation(VERTICAL);
-        header=a.row();
+        header=new PlaylistHeader(a);
         header.setPadding(a.dp(4),0,a.dp(8),0);
         LinearLayout detail=this;
         split=a.tablet()||a.landscape()&&a.screenWidth()>=760;
@@ -127,20 +144,30 @@ final class SettingsView extends LinearLayout {
         detailPane=detail;
         a.add(detail,header,FILL,a.topHeight(),0);
         scroll=new PressFeedback.Scroll(a);
-        scroll.setVerticalScrollBarEnabled(false);
+        NativeScrollBars.vertical(a,scroll,NativeScrollBars.PRIMARY);
         content=a.column();
         content.setPadding(a.dp(16),0,a.dp(16),a.dp(8));
         scroll.addView(content,new ScrollView.LayoutParams(FILL,WRAP));
+        int edge=a.tablet()?detail.getPaddingLeft():0;
+        if(edge>0){detail.setClipToPadding(false);findFrostedHeader().extendSurface(edge);}
+        findFrostedHeader().bindScroll(scroll,content,edge);
+        refreshFrostedHeader();
         a.add(detail,scroll,FILL,0,1);
         homeY=state==null?0:state.getInt("homeY");
         restore(state==null?ROOT:state.getInt("settingsPage"),state==null?0:state.getInt("settingsY"));
+        int[] trail=state==null?null:state.getIntArray("settingsParents");
+        if(!split && trail!=null)for(int i=0;i+2<trail.length;i+=3)
+            parents.addLast(new ParentRoute(trail[i],trail[i+1],trail[i+2]));
     }
     void save(Bundle state){
         state.putInt("settingsPage",page);state.putInt("settingsY",offset());state.putInt("homeY",homeY);
+        int[] trail=new int[parents.size()*3];int i=0;
+        for(ParentRoute route:parents){trail[i++]=route.page;trail[i++]=route.y;trail[i++]=route.key;}
+        state.putIntArray("settingsParents",trail);
     }
     int page(){return page;}
     int offset(){return scroll.getScrollY();}
-    void restore(int target,int y){show(target,0);restoreScroll(page,y);}
+    void restore(int target,int y){parents.clear();show(target,0);restoreScroll(page,y);}
     private void restoreScroll(int target,int y){
         if(y<=0)return;
         scroll.addOnLayoutChangeListener(new OnLayoutChangeListener(){
@@ -150,11 +177,58 @@ final class SettingsView extends LinearLayout {
             }
         });
     }
-    void home(){if(page!=ROOT){show(ROOT,-1);restoreScroll(ROOT,homeY);}}
-    boolean back(){if(split||page==ROOT)return false;home();return true;}
+    boolean back(){
+        if(split||page==ROOT)return false;
+        ParentRoute parent=parents.pollLast();
+        if(parent==null){show(ROOT,-1);restoreScroll(ROOT,homeY);return true;}
+        show(parent.page,-1);
+        View row=enteringRows.get(parent.key);
+        if(row==null){restoreScroll(parent.page,parent.y);return true;}
+        int generation=returnGeneration;
+        ViewTreeObserver observer=scroll.getViewTreeObserver();
+        observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
+            @Override public boolean onPreDraw(){
+                if(observer.isAlive())observer.removeOnPreDrawListener(this);
+                if(generation!=returnGeneration || !row.isAttachedToWindow())return true;
+                scroll.scrollTo(0,parent.y);
+                Rect target=new Rect();row.getDrawingRect(target);
+                scroll.offsetDescendantRectToMyCoords(row,target);
+                int y=scroll.getScrollY(),height=scroll.getHeight();
+                if(target.top<y)scroll.scrollTo(0,target.top);
+                else if(target.bottom>y+height)scroll.scrollTo(0,target.bottom-height);
+                playReturn(row,parent.key);return true;
+            }
+        });
+        return true;
+    }
+    private void clearReturn(){
+        ++returnGeneration;
+        if(returnMotion!=null){returnMotion.removeAllListeners();returnMotion.cancel();returnMotion=null;}
+        if(returnRow!=null){returnRow.setForeground(previousForeground);returnRow=null;}
+        previousForeground=null;returnKey=-1;
+    }
+    private void playReturn(View row,int key){
+        if(!a.motion())return;
+        previousForeground=row.getForeground();returnRow=row;returnKey=key;
+        SmoothShape shade=new SmoothShape();
+        shade.setCornerRadius(a.dp(16));
+        int tint=a.palette.color(RIPPLE), rgb=tint&0xffffff;
+        int alpha=Math.min(76,Math.max(28,tint>>>24));
+        shade.setColor(rgb | alpha<<24);
+        row.setForeground(shade);
+        returnMotion=android.animation.ValueAnimator.ofInt(alpha,0);
+        returnMotion.setDuration(a.fullMotion()?365:145);
+        returnMotion.setInterpolator(new android.view.animation.DecelerateInterpolator());
+        returnMotion.addUpdateListener(anim->shade.setColor(rgb | (int)anim.getAnimatedValue()<<24));
+        returnMotion.addListener(new android.animation.AnimatorListenerAdapter(){
+            @Override public void onAnimationEnd(android.animation.Animator animation){clearReturn();}
+        });
+        returnMotion.start();
+    }
     void bankChanged(){tick();if(page==MIDI && bankSummary!=null)a.enter(bankSummary,8,0);}
     private void open(int target){
         homeY=offset();
+        if(!split && enteringRows.get(target)!=null)parents.addLast(new ParentRoute(page,homeY,target));
         int direction=1;
         if(split)for(int id:ORDER){
             if(id==page)break;
@@ -185,12 +259,15 @@ final class SettingsView extends LinearLayout {
         return preset<0 || preset>=ToneCurve.NAMES.length?"自定义":ToneCurve.NAMES[preset];
     }
     private void show(int target,int direction){
+        clearReturn();enteringRows.clear();
         page=split&&target==ROOT?STYLE:target;
         if(split)for(int id=0;id<sections.length;id++){
             TextView entry=sections[id];entry.setSelected(id==page);
             a.palette.text(entry,id==page?ACCENT:INK);
             a.buttonBg(entry,id==page?SELECTED:CLEAR,15);
         }
+        stopDockMotion();
+        dockLaunchRow=null;dockChoice=null;dockSwitch=null;dockExtras=null;
         header.removeViews(1,header.getChildCount()-1);content.removeAllViews();presets.clear();
         eqSummary=bankSummary=engine=timer=cacheSummary=playbackSummary=null;
         a.add(header,a.label(TITLES[page],a.tablet()?27:page==ROOT?26:23,INK,true),0,FILL,1);
@@ -293,7 +370,7 @@ final class SettingsView extends LinearLayout {
             c.drawCircle(x+(2*position-1)*a.dp(9),mid,a.dp(10),brush);
         }
     }
-    private void toggle(LinearLayout target,int icon,Tone tint,String text,String key,boolean fallback,Runnable changed){
+    private PillSwitch toggle(LinearLayout target,int icon,Tone tint,String text,String key,boolean fallback,Runnable changed){
         LinearLayout row=a.row();
         row.setPadding(a.dp(14),0,a.dp(14),0);
         a.add(row,badge(icon,tint),36,36,0);
@@ -309,6 +386,7 @@ final class SettingsView extends LinearLayout {
         a.add(row,toggle,48,48,0);
         a.buttonBg(row,CLEAR,16);row.setOnClickListener(v->toggle.toggle());
         a.add(target,row,FILL,56,0);
+        return toggle;
     }
     private void appearanceSelector(){
         heading("外观");
@@ -385,17 +463,24 @@ final class SettingsView extends LinearLayout {
         a.add(content,hero,FILL,82,0);
         heading("偏好设置");
         LinearLayout options=panel();
-        item(options,R.drawable.spark,ACCENT,"界面与交互","主题、字体、动效",()->open(STYLE));
-        item(options,R.drawable.cloud,ACCENT,"云端与标记","账号、快捷操作",()->open(CLOUD));
-        item(options,R.drawable.play,ACCENT,"播放设置","音质、视频、进度",()->open(PLAY));
-        item(options,R.drawable.download,ACCENT,"下载与缓存","目录、格式、空间",()->open(STORAGE));
+        enterRow(options,R.drawable.spark,"界面与交互","主题、字体、动效",STYLE);
+        enterRow(options,R.drawable.cloud,"云端与标记","账号、快捷操作",CLOUD);
+        enterRow(options,R.drawable.play,"播放设置","音质、视频、进度",PLAY);
+        enterRow(options,R.drawable.download,"下载与缓存","目录、格式、空间",STORAGE);
         heading("声音");
         LinearLayout sound=panel();
-        eqSummary=item(sound,R.drawable.equalizer,ACCENT,"均衡器","",()->open(EQ));
-        bankSummary=item(sound,R.drawable.piano,ACCENT,"MIDI 音色","",()->open(MIDI));
+        eqSummary=enterRow(sound,R.drawable.equalizer,"均衡器","",EQ);
+        bankSummary=enterRow(sound,R.drawable.piano,"MIDI 音色","",MIDI);
         heading("更多");
-        item(panel(),R.drawable.info,ACCENT,"关于 Relaxer","0.2.7 · 安卓预览",()->open(ABOUT));
+        enterRow(panel(),R.drawable.info,"关于 Relaxer","0.2.7 · 安卓预览",ABOUT);
     }
+    private TextView enterRow(LinearLayout panel,int glyph,String name,String hint,int target){
+        TextView value=item(panel,glyph,ACCENT,name,hint,()->open(target));
+        enteringRows.put(target,(View)value.getParent());
+        return value;
+    }
+    private PlaylistHeader findFrostedHeader(){return (PlaylistHeader)header;}
+    void refreshFrostedHeader(){findFrostedHeader().setFrosted(FrostAreas.enabled(a,FrostAreas.SETTINGS));}
     void reload(){int y=offset();show(page,0);restoreScroll(page,y);}
     private void choices(LinearLayout box,String key,int fallback,boolean multi,String... labels){
         choiceRow(box,key,fallback,multi,0,labels);
@@ -407,12 +492,20 @@ final class SettingsView extends LinearLayout {
             int option=offset+i;
             TextView button=chip(labels[i],multi?(value&(1<<option))!=0:value==i);
             button.setTextSize(getResources().getConfiguration().screenWidthDp<370?12:14);
+            if(key.endsWith("DockMark")){
+                button.setContentDescription((key.startsWith("song")?"Dock歌曲标记":"Dock歌单标记")+labels[i]);
+                button.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+            }
             button.setOnClickListener(v->{
                 int next=multi?prefs.getInt(key,fallback)^(1<<option):option;
                 prefs.edit().putInt(key,next).apply();
                 for(int n=0;n<row.getChildCount();n++)selected((TextView)row.getChildAt(n),multi?(next&(1<<(offset+n)))!=0:next==n);
                 if(page==CLOUD)a.refreshMarks();
-                if(key.equals("animationMode"))a.refreshAmbientLight();
+                if(key.equals("animationMode")){
+                    a.refreshAmbientLight();
+                    NativeScrollBars.refresh(a,getRootView());
+                }
+                if(key.equals(FrostAreas.KEY))a.refreshFrostedHeaders();
                 if(key.equals("wordMode"))a.lyricStyleChanged();
                 if(key.startsWith("miniSeek") || key.startsWith("hideDock"))a.updateChrome();
                 if(key.equals("phoneFullscreen"))a.refreshStatusBar();
@@ -434,16 +527,123 @@ final class SettingsView extends LinearLayout {
         TextView label=a.label(text,15,INK,true);
         a.add(box,label,FILL,30,0);a.margin(label,16,6,12,0);
     }
+    private void stopDockMotion(){
+        if(dockMotion!=null){
+            removeCallbacks(dockMotion);dockMotion=null;
+        }
+    }
+    @Override protected void onDetachedFromWindow(){
+        stopDockMotion();
+        clearReturn();
+        super.onDetachedFromWindow();
+    }
+    private final class DockExtraRows extends FrameLayout{
+        final LinearLayout body=a.column();
+        private boolean interactive;
+        DockExtraRows(){
+            super(a);addView(body,new FrameLayout.LayoutParams(FILL,WRAP));
+        }
+        @Override protected void onMeasure(int w,int h){
+            super.onMeasure(w,h);
+            setMeasuredDimension(getMeasuredWidth(),Math.round(body.getMeasuredHeight()*dockFraction));
+        }
+        @Override public boolean onInterceptTouchEvent(MotionEvent event){return !interactive;}
+        void frame(float fraction,boolean ready){
+            interactive=ready;
+            setVisibility(fraction>0?VISIBLE:GONE);
+            setImportantForAccessibility(ready?IMPORTANT_FOR_ACCESSIBILITY_AUTO:IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            setDescendantFocusability(ready?FOCUS_AFTER_DESCENDANTS:FOCUS_BLOCK_DESCENDANTS);
+            if(!ready)clearFocus();
+            body.setAlpha(fraction);
+            body.setTranslationY(a.fullMotion()?a.dp(-8)*(1-fraction):0);
+            requestLayout();
+        }
+    }
+    private void dockFrame(float fraction,boolean settled){
+        dockFraction=fraction;
+        View custom=dockLaunchRow.getChildAt(DockPreferences.CUSTOM);
+        LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)custom.getLayoutParams();
+        lp.weight=fraction;lp.leftMargin=Math.round(a.dp(6)*fraction);
+        custom.setLayoutParams(lp);custom.setVisibility(fraction>0?VISIBLE:GONE);
+        custom.setAlpha(Math.min(1,Math.max(0,(fraction-.15f)/.85f)));
+        boolean ready=settled && fraction==1f;
+        custom.setEnabled(ready);custom.setFocusable(ready);
+        custom.setImportantForAccessibility(ready?IMPORTANT_FOR_ACCESSIBILITY_AUTO:IMPORTANT_FOR_ACCESSIBILITY_NO);
+        dockExtras.frame(fraction,ready);
+    }
+    void syncDockOptions(){
+        if(page!=STYLE || dockExtras==null)return;
+        boolean enabled=a.dockPrefs.enabled();
+        if(dockSwitch.isChecked()!=enabled){
+            syncingDock=true;dockSwitch.setChecked(enabled);syncingDock=false;
+        }
+        setText(dockChoice,a.dockPrefs.title());
+        int launch=prefs.getInt("launchTab",0);
+        for(int i=0;i<dockLaunchRow.getChildCount();i++){
+            TextView button=(TextView)dockLaunchRow.getChildAt(i);
+            if(button.isSelected()!=(i==launch))selected(button,i==launch);
+        }
+        float target=enabled?1:0;
+        if(!a.motion() || !dockExtras.isLaidOut() && !dockLaunchRow.isLaidOut() || dockFraction==target){
+            stopDockMotion();dockFrame(target,true);return;
+        }
+        if(dockMotion!=null && dockTargetFraction==target)return;
+        stopDockMotion();dockTargetFraction=target;
+        float start=dockFraction;
+        float scale=android.provider.Settings.Global.getFloat(a.getContentResolver(),
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f);
+        if(scale<=0){dockFrame(target,true);return;}
+        float duration=(a.fullMotion()?310:130)*Math.max(.42f,Math.abs(target-start))*scale;
+        android.view.animation.Interpolator ease=new android.view.animation.PathInterpolator(.24f,0,.25f,1f);
+        // Limit the distance advanced on a late layout frame. Reversal starts
+        // at the last drawn height, even if the first layout stalled.
+        dockMotion=new Runnable(){
+            long last=android.os.SystemClock.uptimeMillis();
+            float elapsed;
+            @Override public void run(){
+                if(dockMotion!=this)return;
+                long now=android.os.SystemClock.uptimeMillis();
+                elapsed+=Math.min(now-last,Math.max(32f,duration*.24f));
+                last=now;
+                if(elapsed>=duration){dockMotion=null;dockFrame(target,true);return;}
+                dockFrame(start+(target-start)*ease.getInterpolation(elapsed/duration),false);
+                postOnAnimation(this);
+            }
+        };
+        postOnAnimation(dockMotion);
+    }
+    private float dockTargetFraction;
+    private void updateDockDestinations(){
+        a.refreshDock();
+        syncDockOptions();
+    }
     private void style(){
         appearanceSelector();
+        toggle(panel(),R.drawable.home,ACCENT,"首页自动回正","homeAutoTop",true,()->{});
         heading("启动页面");
-        choices(panel(),"launchTab",0,false,"首页","发现","我的");
+        LinearLayout launchPanel=panel();
+        choices(launchPanel,"launchTab",0,false,"首页","发现","我的","自定义歌单");
+        dockLaunchRow=(LinearLayout)launchPanel.getChildAt(0);
+        heading("Dock栏");
+        LinearLayout dock=panel();
+        dockSwitch=toggle(dock,R.drawable.playlists,ACCENT,"固定自定义歌单","dockPlaylist",false,()->{
+            if(syncingDock)return;
+            if(!a.dockPrefs.enabled())a.dockPrefs.disable(false);
+            updateDockDestinations();
+        });
+        dockExtras=new DockExtraRows();
+        a.add(dock,dockExtras,FILL,WRAP,0);
+        dockChoice=item(dockExtras.body,R.drawable.note,ACCENT,"选择歌单",a.dockPrefs.title(),
+                ()->a.chooseDockPlaylist(this::updateDockDestinations));
+        dockFrame(a.dockPrefs.enabled()?1:0,true);
+        item(dock,R.drawable.menu,ACCENT,"Dock栏排序","",()->a.reorderDock(this::updateDockDestinations));
         LinearLayout visual=panel();a.margin(visual,0,10,0,0);
         toggle(visual,R.drawable.note,ACCENT,"展开背景使用歌曲封面","coverBackground",true,a::refreshBlur);
+        toggle(visual,R.drawable.pause,ACCENT,"\u6682\u505c\u65f6\u7f29\u5c0f\u5c01\u9762",MainActivity.SHRINK_PAUSED_COVER,false,a::updatePausedCover);
         toggle(visual,R.drawable.playlists,ACCENT,"歌单顶部使用封面","playlistBackground",true,a::refreshPlaylistBackdrop);
         if(a.sideRail()){
-            if(a.screenWidth()>=1000)toggle(visual,R.drawable.home,ACCENT,"展开侧栏文字","tabletLabels",true,a::updateDock);
-        }else toggle(visual,R.drawable.home,ACCENT,"Dock栏标识","dockLabels",true,a::updateDock);
+            if(a.screenWidth()>=1000)toggle(dock,R.drawable.home,ACCENT,"展开侧栏文字","tabletLabels",true,a::updateDock);
+        }else toggle(dock,R.drawable.home,ACCENT,"Dock栏标识","dockLabels",true,a::updateDock);
         toggle(visual,R.drawable.heart,ACCENT,"在「我的歌单」显示我喜欢","likedInLists",false,a::refreshPlaylistEntries);
         if(a.tablet())toggle(visual,R.drawable.info,ACCENT,"平板全屏显示","tabletFullscreen",true,a::refreshStatusBar);
         else{
@@ -471,6 +671,14 @@ final class SettingsView extends LinearLayout {
         animation.addView(divider,new LinearLayout.LayoutParams(FILL,1));
         a.margin(divider,14,2,14,2);
         toggle(animation,R.drawable.sun,ACCENT,"背景流光","flowingHeader",false,a::refreshAmbientLight);
+        toggle(animation,R.drawable.playlists,ACCENT,"滚动条",NativeScrollBars.KEY,true,
+                ()->NativeScrollBars.refresh(a,getRootView()));
+        heading("顶栏渐进模糊 · 可多选");
+        LinearLayout frost=panel();
+        choiceRow(frost,FrostAreas.KEY,FrostAreas.ALL,true,0,"设置","首页","发现");
+        choiceRow(frost,FrostAreas.KEY,FrostAreas.ALL,true,3,"个人","固定","搜索");
+        choiceRow(frost,FrostAreas.KEY,FrostAreas.ALL,true,6,"普通歌单","曲库与历史","下载记录");
+        note(frost,"仅在列表滚到原有顶栏背后时生效，不影响标题和按钮。");
     }
     private void platformRows(LinearLayout box){
         box.removeAllViews();
@@ -531,6 +739,14 @@ final class SettingsView extends LinearLayout {
         resourceOptions("song",2);
         heading("云端歌单标记");
         resourceOptions("playlist",1);
+        heading("Dock固定歌单页");
+        LinearLayout dockAppearance=panel();
+        toggle(dockAppearance,R.drawable.discover,ACCENT,"歌单页平台标志",DockPreferences.LOGO,true,a::refreshDockAppearance);
+        barLabel(dockAppearance,"云端歌单标记");
+        choices(dockAppearance,"playlistDockMark",0,false,"跟随","无","云朵","平台标志","平台名");
+        barLabel(dockAppearance,"云端歌曲标记");
+        choices(dockAppearance,"songDockMark",0,false,"跟随","无","云朵","平台标志","平台名");
+        note(dockAppearance,"从Dock或启动页打开时生效。「跟随」沿用上方固定或自建歌单的设置。");
         note(content,"个人指平台个人主页，固定与自建指「我的」里的两类歌单。混合来源的歌单只在「云朵」模式显示云朵。");
     }
     private void resourceOptions(String key,int defaultMark){
@@ -669,7 +885,7 @@ final class SettingsView extends LinearLayout {
         heading("预设");
         LinearLayout chips=a.row();
         HorizontalScrollView presetsScroll=new PressFeedback.Horizontal(a);
-        presetsScroll.setHorizontalScrollBarEnabled(false);presetsScroll.addView(chips);
+        presetsScroll.addView(chips);
         a.add(content,presetsScroll,FILL,48,0);
         for(int i=0;i<ToneCurve.NAMES.length;i++){
             final int key=i;

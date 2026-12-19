@@ -5,7 +5,7 @@ import android.widget.*;
 import static io.github.queqian1961.relaxer.Tone.*;
 
 /** Pinned artwork and attribution beside a separately scrolling track list. */
-final class PlaylistSummary extends ScrollView {
+final class PlaylistSummary extends PressFeedback.Scroll {
     private final MainActivity a;
     private final ImageView art;
     private final TextView title,credit;
@@ -13,7 +13,7 @@ final class PlaylistSummary extends ScrollView {
     static int width(MainActivity a){return Math.min(326,a.contentWidth()/3);}
     PlaylistSummary(MainActivity owner){
         super(owner);a=owner;
-        setVerticalScrollBarEnabled(false);
+        NativeScrollBars.vertical(a,this,NativeScrollBars.COMPACT);
         LinearLayout box=a.column();box.setGravity(Gravity.CENTER_HORIZONTAL);
         addView(box);a.pad(box,18,10);
         int edge=width(a)-36;
@@ -26,31 +26,24 @@ final class PlaylistSummary extends ScrollView {
         a.add(box,credit,-2,32,0);
     }
     private String shown;
-    private void reveal(String key){
-        if(key.equals(shown))return;
-        shown=key;
-        art.animate().cancel();
-        boolean animate=a.motion();
-        float start=a.fullMotion()?.88f:1;
-        art.setScaleX(start);art.setScaleY(start);art.setAlpha(animate?.25f:1f);
-        if(animate)art.animate().alpha(1).scaleX(1).scaleY(1)
-                .setDuration(a.fullMotion()?285:115)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
-    }
     @Override protected void onVisibilityChanged(android.view.View view,int visibility){
         super.onVisibilityChanged(view,visibility);
         if(visibility!=VISIBLE)shown=null;
     }
     void cloud(DiscoverView catalog,CloudMusic.Playlist playlist,int area){
         title.setText(playlist.name);
-        a.providerCredit(credit,playlist.platform,area,true,playlist.platform.title);
+        a.providerCredit(credit,playlist.platform,area,true,area==MainActivity.AREA_DOCK?"在线歌单":playlist.platform.title);
         catalog.playlistArtwork(art,playlist);
-        reveal(playlist.platform.name()+":"+playlist.id);
+        String key=playlist.platform.name()+":"+playlist.id;
+        if(!key.equals(shown)){
+            shown=key;
+            a.enter(this,32,0);
+        }
     }
     void local(Playlist playlist,Track first){
-        reveal("local:"+playlist.id);
+        // The local summary already travels with the entire library body.
         title.setText(playlist.name);
-        a.localPlaylistCredit(credit,playlist,MainActivity.AREA_CREATED,
+        a.localPlaylistCredit(credit,playlist,a.onDockPlaylist()?MainActivity.AREA_DOCK:MainActivity.AREA_CREATED,
                 playlist.id==Playlist.FAVORITES?"我喜欢的音乐":"自建歌单");
         if(first!=null)a.thumbnail(art,first);
         else{

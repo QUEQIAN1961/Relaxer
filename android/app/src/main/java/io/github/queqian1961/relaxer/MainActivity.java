@@ -25,8 +25,11 @@ public final class MainActivity extends Activity {
     private static final int TRACKS = 0, ALBUMS = 1, ARTISTS = 2;
     private static final String[] CATEGORIES = {"歌曲", "专辑", "歌手"};
     private static final int[] MODES = {R.drawable.seq, R.drawable.repeat, R.drawable.one, R.drawable.shuffle};
-    private static final int[] NAV_ICONS = {R.drawable.home, R.drawable.discover, R.drawable.mine};
-    private static final String[] DESTINATIONS = {"首页", "发现", "我的"};
+    private static final int[] NAV_ICONS = {R.drawable.home, R.drawable.discover, R.drawable.mine, R.drawable.playlists};
+    private static final String[] DESTINATIONS = {"首页", "发现", "我的","自定义歌单"};
+    DockPreferences dockPrefs;
+    private String dockRoute="";
+    private int dockDirection;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService art = Executors.newSingleThreadExecutor();
     private final SongCovers songCovers=new SongCovers(this);
@@ -36,6 +39,7 @@ public final class MainActivity extends Activity {
     private final List<String> groupNames = new ArrayList<>();
     private final Map<String,List<Track>> groups = new LinkedHashMap<>();
     private final TrackAdapter adapter = new TrackAdapter();
+    private final java.util.function.Predicate<View> frostSong=child->child instanceof SwipeRow;
     private final TextView[] tabs = new TextView[3];
     private final LinearLayout[] destinations = new LinearLayout[DESTINATIONS.length];
     private final ImageView[] navIcon = new ImageView[DESTINATIONS.length];
@@ -58,9 +62,11 @@ public final class MainActivity extends Activity {
     private Typeface customFont;
     private PlayerService service;
     private boolean bound, dragging, expanded, showLyrics, history, alphabetical, keyboard;
+    private boolean searchIme;
     private long lyricTrack;
     private Uri lyricUri;
     private int page, category;
+    private Boolean previousHomeDestination;
     private String group;
     private LinearLayout libraryBody;
     private PlaylistSummary playlistSummary;
@@ -166,9 +172,11 @@ public final class MainActivity extends Activity {
             catch(RuntimeException corrupt){preferences.edit().remove("fontName").apply();}
         }
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
+        dockPrefs=new DockPreferences(preferences);
         int launch=preferences.getInt("launchTab",0);
         page=launch==2?PLAYLISTS:launch==1?DISCOVER:HOME;
         if (state != null) {
+            dockRoute=state.getString("dockRoute","");
             page = state.getInt("page");
             category = state.getInt("category");
             group = state.getString("group");
@@ -220,16 +228,26 @@ public final class MainActivity extends Activity {
         buildLibrary();
         home=new DailyHome(this,state);
         add(library,home,FILL,0,1);
+        ((LinearLayout.LayoutParams)home.getLayoutParams()).rightMargin=-home.picksBleedPx();
         playlists=new PlaylistView(this,state);
         add(library,playlists,FILL,0,1);
         downloadPage=new DownloadHistoryView(this,state);
         add(library,downloadPage,FILL,0,1);
         stats=new ListeningPage(this,state);
         add(library,stats,FILL,0,1);
-        if(tablet())pad(library,gutter(),0);
+        if(tablet()){
+            pad(library,gutter(),0);
+            library.setClipToPadding(false);
+            ((PlaylistHeader)header).extendSurface(dp(gutter()));
+        }
         pages.addView(library,new FrameLayout.LayoutParams(FILL,FILL));
         discover = new DiscoverView(this, state,playlists.profileEntry);
         add(library, discover, FILL, 0, 1);
+        if(tablet()){
+            margin(discover,-gutter(),0,-gutter(),0);
+            pad(discover,gutter(),0);
+            discover.setClipToPadding(false);
+        }
         settings=new SettingsView(this,state);
         settings.setClickable(true);
         pages.addView(settings,new FrameLayout.LayoutParams(FILL,FILL));
@@ -249,8 +267,19 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
             root.setOnApplyWindowInsetsListener((v, insets) -> {
-                Insets b = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
-                        | WindowInsets.Type.ime());
+                Insets safe=insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                // In immersive mode Android can expose the navigation/task bar
+                // a frame before or after the IME. It overlays the app.
+                if(immersiveMode()){
+                    int bottom=insets.getInsets(WindowInsets.Type.displayCutout()).bottom;
+                    safe=Insets.of(safe.left,safe.top,safe.right,bottom);
+                }
+                Insets ime=insets.getInsets(WindowInsets.Type.ime());
+                // Search is a separate overlay. Keep the browser at its original
+                // height until the keyboard has fully left, even after submit.
+                searchIme=(finder.open() || searchIme) && (insets.isVisible(WindowInsets.Type.ime()) || ime.bottom>safe.bottom);
+                Insets b=searchIme?safe:Insets.max(safe,ime);
+                finder.setPadding(0,0,0,searchIme?Math.max(0,ime.bottom-safe.bottom):0);
                 v.setPadding(b.left, b.top, b.right, b.bottom);
                 menu.safeArea(b.left,b.top,b.bottom);
                 if(Build.VERSION.SDK_INT>=35){
@@ -283,6 +312,19 @@ public final class MainActivity extends Activity {
             });
             getWindow().setStatusBarColor(Color.TRANSPARENT);
         }
+        if(state==null && launch==DockPreferences.CUSTOM && dockPrefs.enabled()){
+            dockRoute=dockPrefs.key();
+            if(dockRoute.startsWith("local:")){
+                page=PLAYLISTS;
+                playlists.selected=Long.parseLong(dockRoute.substring(6));
+            }else{
+                Object target=playlists.dockTarget(dockRoute);
+                if(target instanceof CloudMusic.Playlist){
+                    collectionOrigin=PLAYLISTS;page=DISCOVER;
+                    discover.openCollection((CloudMusic.Playlist)target);
+                }else dropDockPlaylist();
+            }
+        }
         if (state != null) search.setText(state.getString("query", ""));
         updateChrome();
         filter();
@@ -291,7 +333,7 @@ public final class MainActivity extends Activity {
             if(page==DISCOVER)discover.restoreSearch(draft);
             else if(page==SEARCH)finder.show(searchBar,null,true,false,draft);
             else{
-                boolean both=homePlatform.getVisibility()==View.VISIBLE;
+                boolean both=homePlatform.getVisibility()==View.VISIBLE && !onDockPlaylist();
                 finder.show(header,both?homePlatform:null,state.getBoolean("localDraft"),both,draft);
             }
         }
@@ -341,6 +383,7 @@ public final class MainActivity extends Activity {
         settings.save(state);
         menu.save(state);
         playlists.save(state);home.save(state);
+        state.putString("dockRoute",dockRoute);
         state.putInt("collectionOrigin",collectionOrigin);
         state.putInt("historyOrigin",historyOrigin);
         state.putInt("statsOrigin",statsOrigin);state.putBoolean("fromStats",fromStats);stats.save(state);
@@ -385,6 +428,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();lightingResumed=true;refreshAmbientLight();
+        NativeScrollBars.refresh(this,root);
         if(discover!=null)discover.resumePinned();
     }
     @Override protected void onPause(){
@@ -411,6 +455,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         bottomBar.stop();
+        if(coverScaleMotion!=null)coverScaleMotion.cancel();
         if(sideRail())settings.resetLandscape();
         browseBackground.playlist(null,false);
         finder.dispose();palette.dispose();
@@ -440,9 +485,11 @@ public final class MainActivity extends Activity {
                 else closeSettings();
             }
         }
+        else if (onDockPlaylist()) navigate(HOME,TRACKS);
         else if (page==SEARCH) closeSearch();
         else if (page == DISCOVER && discover.back()) return;
         else if(page==PLAYLISTS && playlists.selected!=Playlist.NONE){
+            dockRoute="";
             boolean backHome=playlists.fromHome;
             boolean backKugou=playlists.fromKugou && platform()==MusicPlatform.KUGOU && platforms.kugouAccount();
             playlists.clearSelectionPage();
@@ -470,6 +517,8 @@ public final class MainActivity extends Activity {
     private void navigate(int to, int section) {
         selection.close();
         discover.cancelSelection();
+        dockRoute="";
+        boolean homeReselected=to==HOME && homeShowing() && !settingsActive() && !finder.open();
         int origin=page==SEARCH?searchOrigin:page;
         int direction=Integer.compare(to,origin);
         if((history||page==DOWNLOADS) && to==HOME)direction=-1;
@@ -487,8 +536,10 @@ public final class MainActivity extends Activity {
         page = to;
         group = null;
         category = section;
+        if(homeReselected)home.resetViewport();
         displayPage();
-        if(railDirection!=0)enterPage(0);
+        if(dockDirection!=0)enterPage(24*dockDirection);
+        else if(railDirection!=0)enterPage(0);
         else if(direction!=0){
             if(tabOnly)enter(songs.getVisibility()==View.VISIBLE?songs:empty,24*direction,0);
             else enterPage((to==LIBRARY?32:24)*direction);
@@ -512,6 +563,7 @@ public final class MainActivity extends Activity {
         enter(page==DISCOVER?discover.heading():heading,x/2,y/2);
     }
     int collectionArea(){
+        if(onDockPlaylist())return AREA_DOCK;
         return collectionOrigin==HOME?AREA_HOME:collectionOrigin==PLAYLISTS?AREA_PIN:AREA_DISCOVER;
     }
     ImageButton menuIcon(){
@@ -519,8 +571,8 @@ public final class MainActivity extends Activity {
     }
     boolean canOpenMenu(float y){
         return !finder.open() && !expanded && !playerTransition && !settingsActive() && !keyboard && page!=SEARCH && page!=DOWNLOADS && page!=STATS
-                && !history && group==null && (page!=DISCOVER || discover.atRoot())
-                && (page!=PLAYLISTS || playlists.selected==Playlist.NONE)
+                && !history && group==null && (onDockPlaylist() || (page!=DISCOVER || discover.atRoot())
+                && (page!=PLAYLISTS || playlists.selected==Playlist.NONE))
                 && y>=root.getPaddingTop() && y<root.getPaddingTop()+library.getHeight();
     }
     void prepareMenu(){
@@ -574,6 +626,7 @@ public final class MainActivity extends Activity {
         discover.platformChanged(switching);
         if(exitProfile)openPlaylists();
         else if(page==PLAYLISTS && playlists.current==null)discover.loadProfile(false);
+        if(switching)home.resetViewport();
         home.resetOnline();
         if(homeShowing())home.bind();
         finder.refresh();
@@ -581,6 +634,7 @@ public final class MainActivity extends Activity {
     boolean isBookmarked(MusicPlatform source,long id){return playlists.hasBookmark(source,id);}
     void bookmark(CloudMusic.Playlist p){
         playlists.toggleBookmark(p);
+        if(validateDockTarget())filter();
         discover.pinChanged(p,playlists.hasBookmark(p.platform,p.id));
     }
     void refreshPlaylistEntries(){if(playlists!=null)playlists.bind(service);}
@@ -617,11 +671,13 @@ public final class MainActivity extends Activity {
     void addToList(List<Track> songs,String title){playlists.addSongs(songs,title);}
     void openCollection(CloudMusic.Playlist p){
         selection.close();
+        dockRoute="";
         collectionOrigin=page;
         discover.openCollection(p);page=DISCOVER;filter();enterPage(32);
     }
     boolean leaveCollection(){
         if(collectionOrigin==DISCOVER)return false;
+        if(dockRoute.startsWith("cloud:"))dockRoute="";
         page=collectionOrigin;collectionOrigin=DISCOVER;
         filter();enterPage(-32);return true;
     }
@@ -632,6 +688,7 @@ public final class MainActivity extends Activity {
     List<CatalogItem> kugouLists(){return playlists.kugouLists(service);}
     void openList(long id,boolean fromHome){
         selection.close();
+        dockRoute="";
         playlists.fromKugou=page==DISCOVER && discover.atProfile() && platform()==MusicPlatform.KUGOU && platforms.kugouAccount();
         fromStats=page==STATS;page=PLAYLISTS;playlists.selected=id;playlists.fromHome=fromHome;
         displayPage();enterPage(32);
@@ -687,6 +744,43 @@ public final class MainActivity extends Activity {
         browser.setDescendantFocusability(enabled?ViewGroup.FOCUS_BEFORE_DESCENDANTS:ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         browser.setImportantForAccessibility(enabled?View.IMPORTANT_FOR_ACCESSIBILITY_AUTO:
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        refreshFrostedHeaders();
+    }
+    boolean mayPaintFrost(View view){
+        return (finder==null||!finder.open()) && (menu==null||!menu.showing())
+                && (sheet==null||!sheet.isShowing()) && (!expanded||settingsActive());
+    }
+    boolean browseFrostEnabled(){
+        return !expanded&&!playerTransition&&!settingsActive()
+                && (finder==null||!finder.open()) && (selection==null||!selection.active());
+    }
+    void refreshFrostedHeaders(){
+        if(settings!=null)settings.refreshFrostedHeader();
+        if(header==null || searchBar==null || songs==null || home==null || discover==null || playlists==null)return;
+        boolean browsing=browseFrostEnabled();
+        PlaylistHeader bar=(PlaylistHeader)header, localSearch=(PlaylistHeader)searchBar;
+        if(page==SEARCH)localSearch.bind(songs,null);
+        localSearch.setFrosted(browsing && page==SEARCH && FrostAreas.enabled(this,FrostAreas.SEARCH));
+        discover.refreshFrostedHeaders(browsing && page==DISCOVER);
+        int area=0;
+        if(page==HOME && !history){
+            bar.bindScroll(home,home.getChildAt(0),dp(gutter()));
+            area=FrostAreas.HOME;
+        }else if(page==STATS && stats!=null){
+            bar.bind(stats.scrollList(),null);area=FrostAreas.MY;
+        }else if(page==DOWNLOADS && downloadPage!=null){
+            bar.bind(downloadPage.scrollList(),null);area=FrostAreas.DOWNLOADS;
+        }else if(page==PLAYLISTS && onDockPlaylist()){
+            bar.bind(songs,frostSong);area=FrostAreas.DOCK;
+        }else if(page==PLAYLISTS && playlists.selected==Playlist.NONE){
+            bar.bind(playlists,null);area=FrostAreas.MY;
+        }else if(page==PLAYLISTS){
+            bar.bind(songs,null);
+            area=playlists.selected==Playlist.FAVORITES?FrostAreas.LIBRARY:FrostAreas.PLAYLISTS;
+        }else if(page==LIBRARY || history){
+            bar.bind(songs,null);area=FrostAreas.LIBRARY;
+        }
+        bar.setFrosted(browsing && area!=0 && FrostAreas.enabled(this,area));
     }
     void returnSearchLogo(View current,View previous){
         if(!fullMotion() || !current.isShown())return;
@@ -777,6 +871,7 @@ public final class MainActivity extends Activity {
     }
     SharedPreferences sound(){return preferences;}
     void refreshMarks(){
+        if(onDockPlaylist() && page==PLAYLISTS){filter();return;}
         discover.preferencesChanged();adapter.notifyDataSetChanged();
         if(homeShowing())home.bind();
         if(page==PLAYLISTS)playlists.bind(service);
@@ -804,11 +899,16 @@ public final class MainActivity extends Activity {
         public void setColorFilter(ColorFilter f){paint.setColorFilter(f);}
         public int getOpacity(){return PixelFormat.TRANSLUCENT;}
     }
-    static final int AREA_HOME=1,AREA_DISCOVER=2,AREA_PROFILE=4,AREA_PIN=8,AREA_CREATED=16;
+    static final int AREA_HOME=1,AREA_DISCOVER=2,AREA_PROFILE=4,AREA_PIN=8,AREA_CREATED=16,AREA_DOCK=32;
     private void badgeText(TextView label,MusicPlatform provider,int area,boolean playlist,boolean mixed,CharSequence body){
         String key=playlist?"playlist":"song";
-        ProviderBadge badge=ProviderBadge.select(preferences.getInt(key+"Mark",playlist?1:2),
-                preferences.getInt(key+"Areas",31),area,provider,mixed);
+        int mode=preferences.getInt(key+"Mark",playlist?1:2),areas=preferences.getInt(key+"Areas",31);
+        if(area==AREA_DOCK){
+            int override=preferences.getInt(key+"DockMark",0);
+            if(override==0)area=page==DISCOVER?AREA_PIN:AREA_CREATED;
+            else{mode=override-1;areas=AREA_DOCK;}
+        }
+        ProviderBadge badge=ProviderBadge.select(mode,areas,area,provider,mixed);
         Drawable icon=null;
         switch(badge){
             case CLOUD:icon=getDrawable(R.drawable.cloud).mutate();palette.tint(icon,ACCENT);break;
@@ -850,6 +950,7 @@ public final class MainActivity extends Activity {
         badgeText(label,mixed?null:provider,area,true,mixed,text);
     }
     private int currentSongArea(){
+        if(onDockPlaylist())return AREA_DOCK;
         if(homeShowing())return AREA_HOME;
         if(page==DISCOVER)return discover.collectionArea();
         return AREA_CREATED;
@@ -873,11 +974,31 @@ public final class MainActivity extends Activity {
     boolean fullMotion(){return animations()==0 && motion();}
     void enter(View v,int x,int y){
         v.animate().cancel();
-        if(!motion()){v.setAlpha(1);v.setTranslationX(0);v.setTranslationY(0);return;}
-        if(!fullMotion()){v.setTranslationX(0);v.setTranslationY(0);v.setAlpha(.65f);v.animate().alpha(1).setDuration(115).start();return;}
-        v.setTranslationX(dp(x));v.setTranslationY(dp(y));v.setAlpha(.35f);
-        v.animate().translationX(0).translationY(0).alpha(1f).setDuration(220)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        if(!motion()){
+            v.setAlpha(1);v.setTranslationX(0);v.setTranslationY(0);
+            if(v instanceof AbsListView||v instanceof ScrollView)frostedSourceChanged(v,true);
+            return;
+        }
+        ViewPropertyAnimator easing;
+        if(!fullMotion()){
+            v.setTranslationX(0);v.setTranslationY(0);v.setAlpha(.65f);
+            easing=v.animate().alpha(1).setDuration(115);
+        }else{
+            v.setTranslationX(dp(x));v.setTranslationY(dp(y));v.setAlpha(.35f);
+            easing=v.animate().translationX(0).translationY(0).alpha(1f).setDuration(220)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f));
+        }
+        if(frostedEntrance(v,true)){
+            easing.setUpdateListener(frame->frostedEntranceFrame(v));
+            easing.setListener(new android.animation.AnimatorListenerAdapter(){
+                @Override public void onAnimationEnd(android.animation.Animator ended){
+                    // Android also delivers onAnimationEnd after cancellation.
+                    // A later unrelated translate must not inherit this lease.
+                    easing.setUpdateListener(null);easing.setListener(null);frostedEntrance(v,false);
+                }
+            });
+        }
+        easing.start();
     }
     void bounce(View v) {
         if(!fullMotion())return;
@@ -921,7 +1042,7 @@ public final class MainActivity extends Activity {
             handler.post(()->{
                 if(isDestroyed()||isFinishing()||!hasWindowFocus())return;
                 LinearLayout panel=sheetContent(file);
-                ListView text=new ListView(this);
+                ListView text=new PressFeedback.Rows(this);
                 text.setDivider(null);text.setItemsCanFocus(true);
                 text.setAdapter(new BaseAdapter(){
                     public int getCount(){return parts.size();}
@@ -1051,7 +1172,6 @@ public final class MainActivity extends Activity {
         if (page != SEARCH) dismissKeyboard();
         filter();
         selectSong(0,0);
-        if (page == HOME && !history) home.scrollTo(0, 0);
     }
     void dismissKeyboard() {
         search.clearFocus();
@@ -1073,6 +1193,7 @@ public final class MainActivity extends Activity {
         browser.animate().cancel();
         playerTransition=fullMotion() && root.getHeight()>0;
         expanded = open;
+        if(open)syncCoverScale(false);
         if(!open){videoOverride=0;closeParts();}
         if (open) dismissKeyboard();
         updateChrome();
@@ -1150,6 +1271,7 @@ public final class MainActivity extends Activity {
         return preferences.getInt(key+(landscape()?"Land":"Port"),fallback);
     }
     private boolean hidePageDock(){
+        if(onDockPlaylist())return false;
         int section=0;
         if(page==STATS)section=8;
         else if(page==PLAYLISTS && playlists.selected!=Playlist.NONE)section=playlists.fromHome?1:4;
@@ -1165,7 +1287,7 @@ public final class MainActivity extends Activity {
     void updateChrome() {
         browseBackground.playlistBand(root.getPaddingTop()+dp(topHeight()+90),settingsActive());
         visible(controls,!(showingParts && keyboard));
-        boolean compact = keyboard && (page == SEARCH || page == DISCOVER || finder.open());
+        boolean compact = keyboard && !searchIme && (page == SEARCH || page == DISCOVER);
         // A single full-window crop extends behind the transparent status bar.
         // Settings may be the return destination even while the player owns the window.
         boolean settled=expanded && !playerTransition;
@@ -1186,7 +1308,7 @@ public final class MainActivity extends Activity {
         }
         bottomBar.show(navigation && (sideRail() || !compact && !selection.active()),
                 !selection.active() && !compact && service!=null && service.current()!=null,
-                motion() && root.isLaidOut() && !expanded && !playerTransition);
+                !compact && motion() && root.isLaidOut() && !expanded && !playerTransition);
         // The root paints both the status-bar pixels and the active page. Hide only
         // the underlying content while settings are open; no second colored surface.
         library.setVisibility(settingsActive()&&!settings.leavingLandscape()?View.INVISIBLE:View.VISIBLE);
@@ -1195,6 +1317,7 @@ public final class MainActivity extends Activity {
         library.setImportantForAccessibility(settingsActive()?View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS:
                 View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         visible(header,!selection.active() && page!=DISCOVER && page!=SEARCH);
+        refreshFrostedHeaders();
         refreshAmbientLight();
     }
     private static void visible(View v, boolean show) { v.setVisibility(show ? View.VISIBLE : View.GONE); }
@@ -1209,10 +1332,12 @@ public final class MainActivity extends Activity {
     boolean twinPane(){return tablet()&&contentWidth()>=810;}
     void showMenu(View anchor){menu.open(anchor);}
     void tabletPage(int index){
-        railDirection=Integer.compare(index,tabletNav.selection());
+        railDirection=tabletNav.direction(index);
         try{openTabletPage(index);}finally{railDirection=0;}
     }
     private void openTabletPage(int index){
+        if(index==TabletNav.CUSTOM){openDockPlaylist();return;}
+        dockRoute="";
         if(index==0){navigate(HOME,TRACKS);return;}
         if(index==1){openDiscover();return;}
         if(index==2){navigate(PLAYLISTS,TRACKS);return;}
@@ -1321,11 +1446,41 @@ public final class MainActivity extends Activity {
         return box;
     }
     ImageView image(int radius) {
-        ImageView v = new ImageView(this);
+        ImageView v = new ShapedImage(this);
         v.setScaleType(ImageView.ScaleType.CENTER_CROP);
         v.setBackground(rounded(SOFT, radius));
         v.setClipToOutline(true);
         return v;
+    }
+    private static final class ShapedImage extends ImageView {
+        ShapedImage(Context context){super(context);}
+        private int clipRecordedOutline(Canvas canvas){
+            // Native View/RenderNode clips the hardware child to its outline.
+            // A software Picture of an outgoing or not-yet-attached row has
+            // no such step. Record the same shape, not a square bitmap under
+            // a separately rounded background. Do not double-clip live rows.
+            if(Build.VERSION.SDK_INT<33 || canvas.isHardwareAccelerated() ||
+                    !getClipToOutline() || getOutlineProvider()!=ViewOutlineProvider.BACKGROUND ||
+                    !(getBackground() instanceof SmoothShape))return -1;
+            int save=canvas.save();
+            // View.draw has already laid out and painted the background, so
+            // its drawable bounds also match newly measured wide thumbnails.
+            int sx=getScrollX(),sy=getScrollY();
+            if(sx!=0||sy!=0)canvas.translate(sx,sy);
+            ((SmoothShape)getBackground()).clipPaintedArea(canvas);
+            if(sx!=0||sy!=0)canvas.translate(-sx,-sy);
+            return save;
+        }
+        @Override protected void onDraw(Canvas canvas){
+            int save=clipRecordedOutline(canvas);
+            try{super.onDraw(canvas);}
+            finally{if(save>=0)canvas.restoreToCount(save);}
+        }
+        @Override public void onDrawForeground(Canvas canvas){
+            int save=clipRecordedOutline(canvas);
+            try{super.onDrawForeground(canvas);}
+            finally{if(save>=0)canvas.restoreToCount(save);}
+        }
     }
     void margin(View v, int left, int top, int right, int bottom) {
         ((ViewGroup.MarginLayoutParams)v.getLayoutParams()).setMargins(dp(left),dp(top),dp(right),dp(bottom));
@@ -1352,8 +1507,116 @@ public final class MainActivity extends Activity {
     }
     void downloadCover(ImageView view,DownloadLedger.Entry entry){songCovers.download(view,entry);}
     void thumbnail(ImageView v,Track t){songCovers.bind(v,t);}
+    void frostThumbnail(ImageView v,Track t){songCovers.bindFrostPreview(v,t);}
     void watchCovers(ListView list){songCovers.watch(list,null);}
+    private boolean frostedEntrance(View view,boolean running){
+        boolean owns=false;
+        if(header instanceof PlaylistHeader)owns|=((PlaylistHeader)header).sourceEntrance(view,running);
+        if(searchBar instanceof PlaylistHeader)owns|=((PlaylistHeader)searchBar).sourceEntrance(view,running);
+        if(discover!=null)owns|=discover.frostedEntrance(view,running);
+        return owns;
+    }
+    private void frostedEntranceFrame(View view){
+        if(header instanceof PlaylistHeader)((PlaylistHeader)header).entranceFrame(view);
+        if(searchBar instanceof PlaylistHeader)((PlaylistHeader)searchBar).entranceFrame(view);
+        if(discover!=null)discover.frostedEntranceFrame(view);
+    }
+    private void frostedSourceChanged(View view,boolean motionChange){
+        if(header instanceof PlaylistHeader)((PlaylistHeader)header).sourceVisualChanged(view,motionChange);
+        if(searchBar instanceof PlaylistHeader)((PlaylistHeader)searchBar).sourceVisualChanged(view,motionChange);
+        if(discover!=null)discover.frostedSourceChanged(view,motionChange);
+    }
+    void refreshFrostedArtwork(ImageView view){frostedSourceChanged(view,false);}
+    boolean frostedArtworkCrossesToolbar(ImageView view){
+        return header instanceof PlaylistHeader && ((PlaylistHeader)header).artworkCrosses(view)
+                || searchBar instanceof PlaylistHeader && ((PlaylistHeader)searchBar).artworkCrosses(view)
+                || discover!=null && discover.frostedArtworkCrossesToolbar(view);
+    }
 
+    int dockIcon(int id){return NAV_ICONS[id];}
+    String dockTitle(int id){return id==DockPreferences.CUSTOM?dockPrefs.title():DESTINATIONS[id];}
+    void chooseDockPlaylist(Runnable changed){playlists.chooseDockPlaylist(changed);}
+    void reorderDock(Runnable changed){playlists.reorderDock(changed);}
+    boolean onDockPlaylist(){
+        if(dockRoute.isEmpty())return false;
+        return page==PLAYLISTS && dockRoute.equals("local:"+playlists.selected)
+                || page==DISCOVER && discover.matchesDock(dockRoute);
+    }
+    private void orderDock(){
+        if(tabletNav!=null){tabletNav.orderDock();return;}
+        int custom=DockPreferences.CUSTOM;
+        destinations[custom].setContentDescription(dockTitle(custom));
+        navText[custom].setText(dockTitle(custom));
+        dock.removeAllViews();
+        boolean inline=landscape() && screenWidth()>=(dockPrefs.enabled()?760:620);
+        for(int id:dockPrefs.order()){
+            LinearLayout button=destinations[id];
+            button.setOrientation(inline?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+            navIcon[id].getLayoutParams().width=dp(inline?36:52);
+            navIcon[id].getLayoutParams().height=dp(inline || !landscape()?32:29);
+            navText[id].getLayoutParams().width=inline?WRAP:FILL;
+            navText[id].getLayoutParams().height=dp(inline?32:17);
+            dock.addView(button);
+        }
+    }
+    void refreshDockAppearance(){filter();}
+    void refreshDock(){
+        boolean wasPlaylist=onDockPlaylist();
+        if(!dockPrefs.enabled() || !dockRoute.equals(dockPrefs.key()))dockRoute="";
+        if(!validateDockTarget())orderDock();
+        // Avoid rebuilding a hidden Home feed during the animated preference change.
+        if(wasPlaylist || !settingsActive())filter();
+    }
+    private void dropDockPlaylist(){
+        dockRoute="";
+        dockPrefs.disable(true);
+        orderDock();
+        notice("歌单已移除，已关闭Dock栏歌单");
+    }
+    private boolean validateDockTarget(){
+        if(!dockPrefs.enabled() || service==null || !service.ready())return false;
+        Object target=playlists.dockTarget(dockPrefs.key());
+        if(target==null){
+            boolean lost=onDockPlaylist() && page==PLAYLISTS;
+            dropDockPlaylist();
+            if(lost){playlists.clearSelectionPage();page=HOME;}
+        }else{
+            String name=PlaylistView.entryTitle(target);
+            if(name.equals(dockPrefs.title()))return false;
+            dockPrefs.target(dockPrefs.key(),name);
+            orderDock();
+        }
+        if(settingsActive())settings.syncDockOptions();
+        return true;
+    }
+    private void openDockTab(int id){
+        int pos=dock.indexOfChild(destinations[id]);
+        for(int i=0;i<dock.getChildCount();i++)if(dock.getChildAt(i).isSelected())
+            dockDirection=Integer.compare(pos,i);
+        try{
+            if(id==DockPreferences.CUSTOM)openDockPlaylist();
+            else navigate(id==2?PLAYLISTS:id,TRACKS);
+        }finally{dockDirection=0;}
+    }
+    private void openDockPlaylist(){
+        if(!dockPrefs.enabled() || onDockPlaylist())return;
+        if(service==null || !service.ready()){notice("歌单正在载入");return;}
+        Object target=playlists.dockTarget(dockPrefs.key());
+        if(target==null){dropDockPlaylist();filter();return;}
+        selection.close();discover.cancelSelection();
+        if(page==DISCOVER)discover.resetCollection();
+        playlists.clearSelectionPage();history=false;group=null;fromStats=false;
+        dockRoute=dockPrefs.key();
+        if(target instanceof Playlist){
+            collectionOrigin=DISCOVER;
+            playlists.selected=((Playlist)target).id;page=PLAYLISTS;
+        }else{
+            collectionOrigin=PLAYLISTS;page=DISCOVER;
+            discover.openCollection((CloudMusic.Playlist)target);
+        }
+        displayPage();
+        enterPage(dockDirection<0?-32:32);
+    }
     private int dockHeight(){return tablet()?preferences.getBoolean("dockLabels",true)?64:52:landscape()&&screenWidth()>=620?48:preferences.getBoolean("dockLabels",true)?(shortScreen()?52:56):48;}
     void updateDock(){
         if(sideRail()){recreate();return;}
@@ -1373,15 +1636,14 @@ public final class MainActivity extends Activity {
         add(bottomBar, dock, landscape() ? 0 : FILL, dockHeight(), landscape() ? 1 : 0);
         for (int i = 0; i < destinations.length; i++) {
             final int key = i;
-            boolean inline=landscape()&&screenWidth()>=620;
-            LinearLayout button = destinations[i] = inline?row():column();
+            LinearLayout button = destinations[i] = column();
             button.setGravity(Gravity.CENTER);
-            button.setOnClickListener(v -> navigate(key==2?PLAYLISTS:key, TRACKS));
-            button.setContentDescription(DESTINATIONS[i]);
+            button.setOnClickListener(v -> openDockTab(key));
+            button.setContentDescription(dockTitle(i));
             button.setFocusable(true);
             buttonBg(button, CLEAR, 20);
-            navIcon[i] = glyph(NAV_ICONS[i], MUTED);
-            navText[i] = label(DESTINATIONS[i], 12, MUTED, false);
+            navIcon[i] = glyph(dockIcon(i), MUTED);
+            navText[i] = label(dockTitle(i), 12, MUTED, false);
             navText[i].setGravity(Gravity.CENTER);
             StateListDrawable indicator=new StateListDrawable();
             indicator.addState(new int[]{android.R.attr.state_selected},rounded(SELECTED,16));
@@ -1390,12 +1652,13 @@ public final class MainActivity extends Activity {
             navIcon[i].setDuplicateParentStateEnabled(true);
             navIcon[i].setScaleType(ImageView.ScaleType.FIT_CENTER);
             pad(navIcon[i],0,4);
-            add(button, navIcon[i], inline?40:52, 32, 0);
-            add(button, navText[i], inline?WRAP:FILL, inline?32:17, 0);
+            add(button,navIcon[i],52,32,0);
+            add(button,navText[i],FILL,17,0);
             visible(navText[i],preferences.getBoolean("dockLabels",true));
             margin(navText[i], 0, 1, 0, 0);
-            add(dock, button, 0, FILL, 1);
+            button.setLayoutParams(new LinearLayout.LayoutParams(0,FILL,1));
         }
+        orderDock();
     }
     private void updateMiniFill(SmoothShape d){
         d.setColors(new int[]{MusicArtwork.blend(palette.color(PANEL),coverTone,.1f),
@@ -1627,7 +1890,7 @@ public final class MainActivity extends Activity {
         library = column();
         library.setFocusableInTouchMode(true);
         library.setDefaultFocusHighlightEnabled(false);
-        header = row();
+        header = new PlaylistHeader(this);
         header.setPadding(dp(4),0,dp(8),0);
         add(library,header,FILL,topHeight(),0);
         menuButton=menuIcon();
@@ -1650,7 +1913,7 @@ public final class MainActivity extends Activity {
         homePlatform=platforms.button();
         add(header,homePlatform,48,48,0);
         headerSearch=icon(R.drawable.search,"搜索",v->{
-            boolean platformVisible=homePlatform.getVisibility()==View.VISIBLE;
+            boolean platformVisible=homePlatform.getVisibility()==View.VISIBLE && !onDockPlaylist();
             finder.show(header,platformVisible?homePlatform:null,!platformVisible,platformVisible,"");
         });
         add(header,headerSearch,48,48,0);
@@ -1777,7 +2040,7 @@ public final class MainActivity extends Activity {
         enterPage(34);
     }
     private void buildSearch() {
-        searchBar = row();
+        searchBar = new PlaylistHeader(this);
         searchBar.setBackground(searchField());
         add(library,searchBar,FILL,48,0);
         margin(searchBar,searchInset(),(topHeight()-48)/2,8,(topHeight()-48)/2);
@@ -1815,6 +2078,12 @@ public final class MainActivity extends Activity {
         return category == ARTISTS ? credit(track) : track.album.isEmpty() ? "未知专辑" : track.album;
     }
     private void filter() {
+        // Observe logical destinations, not visibility changes from settings,
+        // dialogs, keyboard, layout or a newly recreated Activity.
+        boolean atHome=homeShowing();
+        if(atHome && Boolean.FALSE.equals(previousHomeDestination)
+                && preferences.getBoolean("homeAutoTop",true))home.resetViewport();
+        previousHomeDestination=atHome;
         songActions.close();
         boolean landing = page == HOME && !history;
         boolean browsing = page == LIBRARY,downloading=page==DOWNLOADS;
@@ -1825,7 +2094,8 @@ public final class MainActivity extends Activity {
         boolean listPage=page==PLAYLISTS;
         if(listPage)playlists.bind(service);
         Playlist selectedList=listPage?playlists.current:null;
-        boolean index=listPage && selectedList==null;
+        boolean awaitingDock=listPage && selectedList==null && onDockPlaylist() && (service==null || !service.ready());
+        boolean index=listPage && selectedList==null && !awaitingDock;
         if(index)discover.loadProfile(false);
         boolean liked=selectedList!=null && selectedList.id==Playlist.FAVORITES;
         if(playlistSummary!=null){
@@ -1838,10 +2108,12 @@ public final class MainActivity extends Activity {
         visible(stats,page==STATS);
         visible(downloadPage,downloading);
         visible(headerSearch,!downloading&&page!=STATS);
-        visible(homePlatform,landing || index);
+        boolean custom=onDockPlaylist();
+        visible(homePlatform,custom?dockPrefs.showsLogo():landing || index);
         heading.setTextSize(tablet()?29:screenWidth()<360?22:25);
-        visible(goBack,page==STATS || browsing || history || downloading || group != null || selectedList!=null);
-        visible(menuButton,page!=STATS && !sideRail() && !browsing && !history && !downloading && group==null && selectedList==null);
+        visible(goBack,!custom && (page==STATS || browsing || history || downloading || group!=null || selectedList!=null));
+        visible(menuButton,custom?!sideRail():
+                page!=STATS && !sideRail() && !browsing && !history && !downloading && group==null && selectedList==null);
         visible(importButton,!selection.active() && selectedList!=null && !liked);
         importButton.setImageResource(selectedList==null?R.drawable.add:R.drawable.more);
         importButton.setContentDescription(index?"新建歌单":selectedList!=null?"管理歌单":"导入音乐");
@@ -1853,25 +2125,35 @@ public final class MainActivity extends Activity {
             visible(groupList,splitGroups());
         }
         visible(heading,tablet() || !landscape() || !browsing || group != null);
-        if(tablet())header.setPadding(dp(goBack.getVisibility()==View.VISIBLE||!sideRail()?2:18),0,dp(8),0);
+        if(tablet()){
+            int homeBleed=dp(gutter());
+            header.setPadding(dp(goBack.getVisibility()==View.VISIBLE||menuButton.getVisibility()==View.VISIBLE||!sideRail()?2:18)+homeBleed,
+                    0,dp(8)+homeBleed,0);
+        }
         updateChrome();
-        heading.setText(page==STATS?"本地主页":landing ? "首页" : history ? "最近播放" : downloading?"下载记录":group != null&&!splitGroups() ? group :
+        if(custom && selectedList!=null && playlistSummary==null)
+            localPlaylistCredit(heading,selectedList,AREA_DOCK,selectedList.name);
+        else{
+            mark(heading,null,false);heading.setContentDescription(null);
+            heading.setText(custom && listPage?selectedList==null?dockPrefs.title():selectedList.name:page==STATS?"本地主页":landing ? "首页" : history ? "最近播放" : downloading?"下载记录":group != null&&!splitGroups() ? group :
                 selectedList!=null ? playlistSummary==null||liked?selectedList.name:"我的歌单" : page==SEARCH?"搜索":listPage?"我的":browsing?"本地音乐":DESTINATIONS[page]);
+        }
         int origin=downloading?downloadOrigin:history || browsing?PLAYLISTS:page==SEARCH?searchOrigin:page;
         if(origin==LIBRARY)origin=PLAYLISTS;
         if(page==DISCOVER && collectionOrigin!=DISCOVER)origin=collectionOrigin;
         if(origin==STATS)origin=-1;
         if(tabletNav!=null){
             int active=history?4:browsing?3:liked?5:downloading?6:origin==PLAYLISTS?2:origin;
-            tabletNav.select(active);
+            tabletNav.select(custom?TabletNav.CUSTOM:active);
         }else for(int i=0;i<destinations.length;i++) {
-            boolean on = (origin==PLAYLISTS?2:origin)==i;
+            boolean on = (custom?DockPreferences.CUSTOM:origin==PLAYLISTS?2:origin)==i;
             Tone tint = on ? ACCENT : MUTED;
             destinations[i].setSelected(on);
             palette.text(navText[i],tint);
             palette.icon(navIcon[i],on?PRIMARY:MUTED);
         }
         discover.display(page == DISCOVER, service);
+        if(page==DISCOVER)discover.updateToolbar();
         if(page!=DISCOVER)refreshPlaylistBackdrop();
         if(landing)home.bind();
         if (page == DISCOVER || index || landing || downloading || page==STATS) {
@@ -2075,7 +2357,8 @@ public final class MainActivity extends Activity {
             touchFeedback(this,14);
             setOnLongClickListener(v->{Track t=(Track)getTag();if(!selection.toggle(t))startSelection(t);return true;});
         }
-        void bind(Track t) {
+        void bind(Track t){bind(t,false);}
+        void bind(Track t,boolean preview) {
             setTag(t);
             Playlist list=page==PLAYLISTS && !expanded?playlists.current:null;
             long scope=list==null?Playlist.NONE:list.id;
@@ -2088,7 +2371,7 @@ public final class MainActivity extends Activity {
                 else if(t.favorite) service.setFavorite(t);
             });
             landscapeSongTitle(name,t);
-            int area=homeShowing() || list!=null && playlists.fromHome?AREA_HOME:
+            int area=list!=null && onDockPlaylist()?AREA_DOCK:homeShowing() || list!=null && playlists.fromHome?AREA_HOME:
                     AREA_CREATED;
             palette.text(name,service!=null && service.current()!=null && service.current().id==t.id ? ACCENT : INK);
             boolean wideRow=tablet()&&!homeShowing()&&(!splitGroups()||contentWidth()>=900);
@@ -2120,7 +2403,8 @@ public final class MainActivity extends Activity {
             menu.setImageResource(R.drawable.more);
             menu.setContentDescription("歌曲操作");
             setHeart(like,service!=null && service.liked(t));
-            sizeThumbnail(artView,t,48);thumbnail(artView,t);
+            sizeThumbnail(artView,t,48);
+            if(preview)frostThumbnail(artView,t);else thumbnail(artView,t);
         }
     }
     private final class GroupRow extends LinearLayout {
@@ -2146,12 +2430,18 @@ public final class MainActivity extends Activity {
             thumbnail(artView,items.get(0));
         }
     }
-    private final class TrackAdapter extends BaseAdapter {
+    private final class TrackAdapter extends BaseAdapter implements PlaylistHeader.PreviewSource {
         public int getCount() { return showGroups()?groupNames.size():rows.size(); }
         public Object getItem(int i) { return showGroups()?groupNames.get(i):rows.get(i); }
         public long getItemId(int i) { return i<0 || i>=getCount()?AdapterView.INVALID_ROW_ID:showGroups()?i:rows.get(i).id; }
         public int getViewTypeCount() { return 2; }
         public int getItemViewType(int i) { return showGroups()?1:0; }
+        @Override public View bindFrostPreview(int i,View recycled){
+            if(showGroups()||i<0||i>=rows.size())return null;
+            SongRow view=recycled instanceof SwipeRow?(SongRow)((SwipeRow)recycled).face:new SongRow();
+            view.bind(rows.get(i),true);
+            return view.swipe;
+        }
         public View getView(int i,View recycled,ViewGroup parent) {
             if (showGroups()) {
                 GroupRow view = recycled instanceof GroupRow ? (GroupRow)recycled : new GroupRow();
@@ -2581,6 +2871,7 @@ public final class MainActivity extends Activity {
         boolean editing;
 
         QueuePanel() {
+            NativeScrollBars.vertical(MainActivity.this,pending,NativeScrollBars.COMPACT);
             LinearLayout headerActions=row();
             int space=Math.max(0,screenWidth()-190);
             add(headerActions,local,Math.min(82,Math.max(62,space-62)),38,0);
@@ -2789,6 +3080,41 @@ public final class MainActivity extends Activity {
                     MeasureSpec.makeMeasureSpec(row.getMeasuredHeight(),MeasureSpec.EXACTLY));
         }
     }
+    static final String SHRINK_PAUSED_COVER="shrinkPausedCover";
+    private android.animation.ValueAnimator coverScaleMotion;
+    private float coverScaleTarget=1f;
+    void updatePausedCover(){syncCoverScale(true);}
+    private void syncCoverScale(boolean allowMotion){
+        if(cover==null)return;
+        Track track=service==null?null:service.current();
+        boolean musicCover=track!=null && !track.hasPicture();
+        float target=musicCover && service.pausedForCover() && sound().getBoolean(SHRINK_PAUSED_COVER,false)?.85f:1f;
+        boolean animate=allowMotion && musicCover && expanded && cover.isShown() && motion();
+        if(target==coverScaleTarget){
+            if(coverScaleMotion!=null && coverScaleMotion.isRunning()){
+                if(animate)return;
+            }else if(cover.getScaleX()==target && cover.getScaleY()==target)return;
+        }
+        coverScaleTarget=target;
+        if(coverScaleMotion!=null){coverScaleMotion.cancel();coverScaleMotion=null;}
+        if(!animate){
+            applyCoverScale(target);
+            return;
+        }
+        // The view pivot is its center; controls and the weighted stage stay laid out.
+        coverScaleMotion=android.animation.ValueAnimator.ofFloat(cover.getScaleX(),target);
+        coverScaleMotion.setDuration(fullMotion()?245:135);
+        coverScaleMotion.setInterpolator(new android.view.animation.DecelerateInterpolator(1.7f));
+        coverScaleMotion.addUpdateListener(animator->{
+            applyCoverScale((Float)animator.getAnimatedValue());
+        });
+        coverScaleMotion.start();
+    }
+    private void applyCoverScale(float scale){
+        cover.setScaleX(scale);cover.setScaleY(scale);
+        // The tablet paints its cached soft shadow in the parent display list.
+        if(mediaLayer instanceof CoverStage)mediaLayer.invalidate();
+    }
     private void sizeCover(){
         View stage=(View)cover.getParent();
         Track t=service==null?null:service.current();
@@ -2798,7 +3124,14 @@ public final class MainActivity extends Activity {
         if(wide){
             width=Math.min(width,Math.round(height*16f/9));
             height=Math.round(width*9f/16);
-        }else width=height=Math.min(width,height);
+        }else{
+            int side=Math.min(width,height);
+            if(!tablet()&&!landscape()){
+                int previous=Math.round(side*.80f);
+                side=Math.round(previous*1.10f);
+            }
+            width=height=side;
+        }
         int lift=0;
         if(tablet()&&!landscape()&&!wide){
             width=height=Math.min(width,Math.min(dp(476),Math.round(stage.getWidth()*.52f)));
@@ -3051,12 +3384,14 @@ public final class MainActivity extends Activity {
         Track t=service.current();
         if(lastVersion!=service.libraryVersion || (t==null?-1:t.id)!=currentId){
             lastVersion=service.libraryVersion;
+            validateDockTarget();
             filter();
         }
         if(t==null){
             expanded=false;closeParts();
             currentId=-1;
             currentArt=null;refreshBlur();
+            updatePausedCover();
             updateChrome();
             return;
         }
@@ -3077,6 +3412,7 @@ public final class MainActivity extends Activity {
         detailMenu.setContentDescription("歌曲操作");
         lyricLink.setText(t.isBili()?"查看视频分P":t.cloudId>0 ? "在"+t.platform.title+"查看歌词" : "关联歌词文件");
         boolean active=service.active();
+        syncCoverScale(currentId==t.id);
         for(ImageButton button:new ImageButton[]{transport,miniPlay}){
             button.setImageResource(active?R.drawable.pause:R.drawable.play);
             button.setContentDescription(active?"暂停":"播放");

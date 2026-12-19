@@ -74,7 +74,6 @@ final class SearchPanel extends FrameLayout {
         });
         go=a.icon(R.drawable.search,"搜索",v->submit());a.add(bar,go,48,48,0);
         scroll=new PressFeedback.Scroll(a);
-        scroll.setVerticalScrollBarEnabled(false);
         body=a.column();body.setPadding(a.dp(9),a.dp(5),a.dp(9),a.dp(10));scroll.addView(body);
         // Paint only the suggestion body. The pill has its own rounded background;
         // the inset around it must show the live native toolbar backdrop.

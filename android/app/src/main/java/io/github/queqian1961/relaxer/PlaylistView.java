@@ -52,7 +52,7 @@ final class PlaylistView extends PressFeedback.Rows {
             selected=state.getLong("selectedPlaylist",Playlist.NONE);
             fromHome=state.getBoolean("listFromHome");fromKugou=state.getBoolean("listFromKugou");
         }
-        setDivider(null);setVerticalScrollBarEnabled(false);a.listFeedback(this);
+        setDivider(null);NativeScrollBars.vertical(a,this,NativeScrollBars.PRIMARY);a.listFeedback(this);
         LinearLayout top=a.column();
         profileEntry=new ProfileCard(a,false);
         int width=getResources().getConfiguration().screenWidthDp;
@@ -260,13 +260,52 @@ final class PlaylistView extends PressFeedback.Rows {
         if(likedInList)items.add(0,service.playlist(Playlist.FAVORITES));
         rebindOrder();
     }
-    private static String identity(Object entry){
+    static String identity(Object entry){
         if(entry instanceof Playlist)return "local:"+((Playlist)entry).id;
         CloudMusic.Playlist p=(CloudMusic.Playlist)entry;
         return "cloud:"+p.platform.name()+":"+p.id;
     }
-    private static String entryTitle(Object entry){
+    static String entryTitle(Object entry){
         return entry instanceof Playlist?((Playlist)entry).name:((CloudMusic.Playlist)entry).name;
+    }
+    Object dockTarget(String key){
+        if(key.equals("local:0"))return new Playlist(0,Playlist.LIKED,Collections.emptyList());
+        if(key.startsWith("cloud:")){
+            for(CloudMusic.Playlist p:bookmarks)if(identity(p).equals(key))return p;
+        }else if(a.player()!=null){
+            for(Playlist p:a.player().playlists())if(identity(p).equals(key))return p;
+        }
+        return null;
+    }
+    void chooseDockPlaylist(Runnable changed){
+        if(a.player()==null || !a.player().ready()){a.notice("歌单正在载入");return;}
+        bind(a.player());
+        List<Object> choices=new ArrayList<>(ordered);
+        if(!a.sound().getBoolean("likedInLists",false))choices.add(0,dockTarget("local:0"));
+        LinearLayout panel=a.sheetContent("选择Dock栏歌单");
+        ScrollView scroll=new PressFeedback.Scroll(a);
+        LinearLayout box=a.column();scroll.addView(box);
+        String selectedKey=a.dockPrefs.key();
+        for(Object entry:choices){
+            String key=identity(entry),name=entryTitle(entry);
+            int icon=entry instanceof CloudMusic.Playlist?a.platforms().icon(((CloudMusic.Playlist)entry).platform):
+                    key.equals("local:0")?R.drawable.heart:R.drawable.playlists;
+            a.option(box,icon,(key.equals(selectedKey)?"✓  ":"")+name,()->{
+                a.dockPrefs.target(key,name);changed.run();
+            });
+        }
+        a.add(panel,scroll,FILL,Math.min(54*choices.size(),Math.max(100,a.availableDp()-144)),0);
+        a.presentSheet();
+    }
+    void reorderDock(Runnable changed){
+        List<Integer> ids=a.dockPrefs.order();
+        LinearLayout panel=a.sheetContent("Dock栏排序");
+        ReorderBoard<Integer> board=new ReorderBoard<>(ids,a::dockTitle);
+        a.add(panel,board,FILL,Math.min(ids.size()*54,Math.max(92,a.availableDp()-184)),0);
+        TextView save=primary("保存");
+        a.add(panel,save,FILL,46,0);a.margin(save,16,8,16,0);
+        Dialog dialog=a.presentSheet();
+        save.setOnClickListener(v->{a.dockPrefs.saveOrder(ids);dialog.dismiss();changed.run();});
     }
     private void rebindOrder(){
         LinkedHashMap<String,Object> remaining=new LinkedHashMap<>();
@@ -289,7 +328,7 @@ final class PlaylistView extends PressFeedback.Rows {
         LinearLayout panel=a.sheetContent("调整歌单顺序");
         TextView hint=a.label("拖动三线手柄，或用上移和下移按钮。点保存才会应用。",13,MUTED,false);
         hint.setSingleLine(false);a.pad(hint,18,4);a.add(panel,hint,FILL,WRAP,0);
-        ReorderBoard board=new ReorderBoard(new ArrayList<>(ordered));
+        ReorderBoard<Object> board=new ReorderBoard<>(new ArrayList<>(ordered),PlaylistView::entryTitle);
         a.add(panel,board,FILL,Math.min(405,Math.max(100,a.availableDp()-198)),0);
         LinearLayout actions=a.row();a.pad(actions,16,0);
         TextView cancel=primary("取消"), save=primary("保存");
@@ -306,12 +345,13 @@ final class PlaylistView extends PressFeedback.Rows {
             order.clear();order.addAll(next);rebindOrder();dialog.dismiss();a.notice("已保存歌单顺序");
         });
     }
-    private final class ReorderBoard extends ScrollView {
+    private final class ReorderBoard<T> extends PressFeedback.Scroll {
         final LinearLayout body=a.column();
-        final List<Object> draft;
+        final List<T> draft;
+        final java.util.function.Function<T,String> label;
         private int from=-1,to=-1;
-        ReorderBoard(List<Object> draft){
-            super(a);this.draft=draft;
+        ReorderBoard(List<T> draft,java.util.function.Function<T,String> label){
+            super(a);this.draft=draft;this.label=label;
             addView(body,new ScrollView.LayoutParams(FILL,WRAP));populate();
         }
         void move(int start,int end){
@@ -322,7 +362,7 @@ final class PlaylistView extends PressFeedback.Rows {
             body.removeAllViews();
             for(int i=0;i<draft.size();i++){
                 final int position=i;
-                String title=entryTitle(draft.get(i));
+                String title=label.apply(draft.get(i));
                 LinearLayout row=a.row();a.pad(row,15,0);a.add(body,row,FILL,54,0);
                 ImageButton handle=a.icon(R.drawable.menu,"拖动"+title,v->{});
                 a.add(row,handle,42,48,0);
@@ -498,6 +538,7 @@ final class PlaylistView extends PressFeedback.Rows {
             if(saved!=null && saved.cloudId>0)all.add(saved);
         }
         ListView songs=new PressFeedback.Rows(a);songs.setDivider(null);
+        NativeScrollBars.vertical(a,songs,NativeScrollBars.COMPACT);
         TextView done=primary("");
         Runnable update=()->done.setText((p==null?"创建歌单":"保存")+"  ·  "+chosen.size()+" 首");
         update.run();

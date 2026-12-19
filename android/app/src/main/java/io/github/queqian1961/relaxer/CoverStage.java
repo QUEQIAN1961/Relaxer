@@ -24,7 +24,9 @@ final class CoverStage extends FrameLayout {
                 width=art.getWidth();height=art.getHeight();
                 shadow=shadow(width,height,pad);
             }
-            bounds.set(art.getLeft()-pad,art.getTop()-pad,art.getRight()+pad,art.getBottom()+pad);
+            bounds.set(-pad,-pad,width+pad,height+pad);
+            art.getMatrix().mapRect(bounds);
+            bounds.offset(art.getLeft(),art.getTop());
             canvas.drawBitmap(shadow,null,bounds,brush);
         }
         super.dispatchDraw(canvas);

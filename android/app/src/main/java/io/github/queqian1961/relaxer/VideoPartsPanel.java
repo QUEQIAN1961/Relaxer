@@ -28,6 +28,7 @@ final class VideoPartsPanel extends BaseAdapter {
         a=owner;this.video=video;this.parts=parts;
         rows=parts;
         list=new PressFeedback.Rows(a);
+        NativeScrollBars.vertical(a,list,NativeScrollBars.COMPACT);
         list.setDivider(null);list.setSelector(android.R.color.transparent);
         list.setAdapter(this);
         list.setOnItemClickListener((p,v,position,id)->{

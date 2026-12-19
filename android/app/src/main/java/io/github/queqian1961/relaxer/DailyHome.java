@@ -16,6 +16,14 @@ import static io.github.queqian1961.relaxer.MainActivity.*;
 /** A single local date, a bilingual line, and two independently refreshed listening choices. */
 final class DailyHome extends PressFeedback.Scroll {
     private static final int FILL=-1,WRAP=-2;
+    private static final int START=0, STORY=1, SONGS=2, PICKS=3, RECENT=4;
+    private static final class Viewport {
+        final int section,offset;
+        Viewport(int section,int offset){this.section=section;this.offset=offset;}
+    }
+    private final View[] sections=new View[5];
+    private final int[] lastSectionTops={0,-1,-1,-1,-1};
+    private Viewport pendingViewport;
     private final MainActivity a;
     private final TextView date,weekday,zh,en,songAction,listAction,songHint,listHint,source;
     private final LinearLayout songRows,cards;
@@ -23,6 +31,8 @@ final class DailyHome extends PressFeedback.Scroll {
     private LinearLayout recent,recentCards;
     private long recentVersion=-1;
     private final HorizontalScrollView rail;
+    private final int picksBleed;
+    int picksBleedPx(){return picksBleed;}
     private final View play,selectSongs;
     private final int songSlots,landscapeCardWidth;
     private final ImageView landscape;
@@ -101,11 +111,12 @@ final class DailyHome extends PressFeedback.Scroll {
 
     DailyHome(MainActivity owner,Bundle state){
         super(owner);a=owner;
-        setVerticalScrollBarEnabled(false);setFillViewport(true);
+        NativeScrollBars.vertical(a,this,NativeScrollBars.PRIMARY);setFillViewport(true);
         LinearLayout content=a.column();addView(content,new ScrollView.LayoutParams(FILL,WRAP));
         int width=getResources().getConfiguration().screenWidthDp;
         boolean split=!a.tablet()&&a.landscape() && width>=620;
         boolean paired=a.sideRail()&&a.twinPane();
+        picksBleed=paired?a.dp(a.gutter()):0;
         lanes=new LinearLayout[a.tablet()&&a.contentWidth()>=680?2:1];
         int rows=4;
         if(a.tablet()&&!a.landscape()){
@@ -121,16 +132,21 @@ final class DailyHome extends PressFeedback.Scroll {
             if(paired){
                 lead.setGravity(Gravity.TOP);
                 a.add(content,lead,FILL,WRAP,0);
+                // Extend just the real horizontal viewport through the tablet gutter.
+                // The base width below puts the extra pixels on the right, not into the split weights.
+                ((LinearLayout.LayoutParams)lead.getLayoutParams()).rightMargin=-picksBleed;
+                content.setClipToPadding(false);
             }
             a.add(lead,left,paired?0:FILL,WRAP,paired?42:0);
             a.add(lead,picks,paired?0:FILL,WRAP,paired?58:0);
+            if(paired)((LinearLayout.LayoutParams)picks.getLayoutParams()).width=picksBleed;
             a.add(content,right,FILL,WRAP,0);
         }else if(split){
             LinearLayout columns=a.row();columns.setGravity(Gravity.TOP);
             a.add(content,columns,FILL,WRAP,0);
             a.add(columns,left,0,WRAP,1);a.add(columns,right,0,WRAP,1);
         }else{a.add(content,left,FILL,WRAP,0);a.add(content,right,FILL,WRAP,0);}
-        content.setPadding(0,0,0,a.dp(16));
+        content.setPadding(0,0,picksBleed,a.dp(16));
         LinearLayout story=a.column();
         landscape=new ImageView(a);
         landscape.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -146,6 +162,7 @@ final class DailyHome extends PressFeedback.Scroll {
         };
         page.setBackground(a.rounded(SOFT,24));page.setClipToOutline(true);
         a.add(left,page,FILL,WRAP,0);a.margin(page,16,5,16,6);
+        sections[STORY]=page;
         landscape.setImageDrawable(MusicArtwork.panorama(a.palette,0));
         page.addView(landscape,new FrameLayout.LayoutParams(FILL,FILL));
         boolean compact=getResources().getConfiguration().screenWidthDp<360
@@ -189,6 +206,7 @@ final class DailyHome extends PressFeedback.Scroll {
         }
         bindDate();
         LinearLayout heading=section(right,"今日随听");
+        sections[SONGS]=heading;
         play=a.icon(R.drawable.play,"播放今日随听",v->startMix());
         a.palette.icon((ImageButton)play,ACCENT);
         a.add(heading,play,46,48,0);
@@ -214,8 +232,10 @@ final class DailyHome extends PressFeedback.Scroll {
         });
         LinearLayout collections=a.tablet()?picks:split?left:right;
         LinearLayout heading2=section(collections,"推荐歌单");
+        sections[PICKS]=heading2;
+        if(paired)((LinearLayout.LayoutParams)heading2.getLayoutParams()).rightMargin=picksBleed;
         a.add(heading2,new View(a),0,1,1);
-        rail=new PressFeedback.Horizontal(a);rail.setHorizontalScrollBarEnabled(false);
+        rail=new PressFeedback.Horizontal(a);
         cards=a.row();cards.setPadding(a.dp(16),0,a.dp(6),0);
         listAction=change(heading2,()->{
             listBatch++;bindLists();rail.scrollTo(0,0);a.enter(cards,18,0);
@@ -227,17 +247,100 @@ final class DailyHome extends PressFeedback.Scroll {
             else if(bili() && !MusicAccount.saved(a.platform()))a.platforms().show();
             else if(!listLoad.loading){listLoad.reset();bind();}
         });
+        if(paired)((LinearLayout.LayoutParams)listHint.getLayoutParams()).rightMargin+=picksBleed;
         if(!a.landscape()||a.tablet()){
             recent=a.column();a.add(content,recent,FILL,WRAP,0);
+            sections[RECENT]=recent;
             LinearLayout title=section(recent,"最近播放");
             a.add(title,new View(a),0,1,1);
             TextView more=a.label("查看全部  ›",14,ACCENT,true);
             a.pad(more,8,0);more.setOnClickListener(v->a.showHistory());a.touchFeedback(more,12);
             a.add(title,more,WRAP,46,0);
-            HorizontalScrollView history=new PressFeedback.Horizontal(a);history.setHorizontalScrollBarEnabled(false);
+            HorizontalScrollView history=new PressFeedback.Horizontal(a);
             recentCards=a.row();a.pad(recentCards,16,0);history.addView(recentCards);
             a.add(recent,history,FILL,WRAP,0);
         }
+        if(state!=null && a.platform().name().equals(state.getString("homeViewportPlatform"))){
+            int section=state.getInt("homeViewportSection",START);
+            float offset=state.getFloat("homeViewportOffsetDp",0);
+            if(section>=START && section<=RECENT && Float.isFinite(offset) && offset>=0)
+                pendingViewport=new Viewport(section,Math.round(offset*getResources().getDisplayMetrics().density));
+        }
+    }
+    void resetViewport(){
+        // A zero-velocity fling still schedules a native scroll offset that can
+        // overwrite this reset on the next frame. Apply top directly and retain
+        // it through the next layout in case closing another layer moves focus.
+        pendingViewport=new Viewport(START,0);
+        scrollTo(0,0);
+        requestLayout();
+    }
+    private Viewport currentViewport(){
+        int y=getScrollY(),section=START,top=0;
+        for(int i=1;i<lastSectionTops.length;i++){
+            int start=lastSectionTops[i];
+            // Prefer the last section starting above the viewport, but keep a
+            // stable primary section when a two-column layout gives both the same top.
+            if(start>=0 && start<=y && (start>top || section==START)){section=i;top=start;}
+        }
+        return new Viewport(section,Math.max(0,y-top));
+    }
+    private int sectionTop(View view){
+        int y=0;
+        for(View node=view;node!=this;){
+            if(node==null || node.getVisibility()!=VISIBLE || node.getHeight()==0
+                    || !(node.getParent() instanceof View))return -1;
+            y+=node.getTop();
+            node=(View)node.getParent();
+        }
+        return y;
+    }
+    @Override protected void onLayout(boolean changed,int left,int top,int right,int bottom){
+        // Capture coordinates from the preceding layout since children may have just
+        // become GONE or changed their height. Correct after layout, before display.
+        Viewport previous=pendingViewport!=null?pendingViewport:currentViewport();
+        super.onLayout(changed,left,top,right,bottom);
+        for(int i=1;i<sections.length;i++)lastSectionTops[i]=sectionTop(sections[i]);
+        int target=lastSectionTops[previous.section];
+        if(target<0){
+            // Recent playback is absent in compact landscape, or temporarily
+            // missing until the service attaches. Show the nearest available section.
+            for(int i=1;i<previous.section;i++)target=Math.max(target,lastSectionTops[i]);
+            scrollTo(0,Math.max(0,target));
+            pendingViewport=previous; // Restore if this section reappears after loading or rotation.
+            return;
+        }
+        int maxOffset=previous.offset;
+        for(int mark:lastSectionTops)if(mark>target)maxOffset=Math.min(maxOffset,mark-target-1);
+        int y=target+maxOffset;
+        scrollTo(0,y);
+        // Do not lose an anchor just because a placeholder or an IME leaves the
+        // current viewport with less room to scroll. User scroll always wins.
+        pendingViewport=getScrollY()!=y||maxOffset!=previous.offset||currentViewport().section!=previous.section?previous:null;
+    }
+    @Override public boolean onInterceptTouchEvent(MotionEvent event){
+        boolean intercepted=super.onInterceptTouchEvent(event);
+        if(intercepted && event.getActionMasked()==MotionEvent.ACTION_MOVE)pendingViewport=null;
+        return intercepted;
+    }
+    @Override public boolean onTouchEvent(MotionEvent event){
+        if(event.getActionMasked()==MotionEvent.ACTION_MOVE)pendingViewport=null;
+        return super.onTouchEvent(event);
+    }
+    @Override public boolean onGenericMotionEvent(MotionEvent event){
+        if(event.getActionMasked()==MotionEvent.ACTION_SCROLL)pendingViewport=null;
+        return super.onGenericMotionEvent(event);
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent event){
+        if(event.getAction()==KeyEvent.ACTION_DOWN){
+            switch(event.getKeyCode()){
+                case KeyEvent.KEYCODE_DPAD_UP:case KeyEvent.KEYCODE_DPAD_DOWN:
+                case KeyEvent.KEYCODE_PAGE_UP:case KeyEvent.KEYCODE_PAGE_DOWN:
+                case KeyEvent.KEYCODE_MOVE_HOME:case KeyEvent.KEYCODE_MOVE_END:
+                    pendingViewport=null;break;
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
     private void bindHistory(PlayerService player){
         if(recent==null||recentVersion==player.libraryVersion)return;
@@ -263,6 +366,10 @@ final class DailyHome extends PressFeedback.Scroll {
     }
     void save(Bundle state){
         state.putLong("day",day.toEpochDay());state.putInt("songBatch",songBatch);state.putInt("listBatch",listBatch);
+        Viewport viewport=pendingViewport!=null?pendingViewport:currentViewport();
+        state.putString("homeViewportPlatform",a.platform().name());
+        state.putInt("homeViewportSection",viewport.section);
+        state.putFloat("homeViewportOffsetDp",viewport.offset/getResources().getDisplayMetrics().density);
     }
     private LinearLayout section(LinearLayout parent,String text){
         LinearLayout row=a.row();

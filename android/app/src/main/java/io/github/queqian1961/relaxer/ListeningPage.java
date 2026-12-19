@@ -31,7 +31,7 @@ final class ListeningPage extends FrameLayout {
         if(state!=null){
             type=state.getInt("listen.type");scope=state.getInt("listen.scope");order=state.getInt("listen.order");
         }
-        list=new PressFeedback.Rows(a);list.setDivider(null);list.setVerticalScrollBarEnabled(false);
+        list=new PressFeedback.Rows(a);list.setDivider(null);
         list.setSelector(android.R.color.transparent);a.watchCovers(list);
         addView(list,new LayoutParams(FILL,FILL));
         LinearLayout head=a.column();a.pad(head,16,0);
@@ -80,6 +80,7 @@ final class ListeningPage extends FrameLayout {
         list.setOnItemClickListener((parent,v,pos,id)->open(pos-list.getHeaderViewsCount()));
         render();
     }
+    ListView scrollList(){return list;}
     void save(Bundle b){
         b.putInt("listen.type",type);b.putInt("listen.scope",scope);b.putInt("listen.order",order);
     }

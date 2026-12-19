@@ -26,6 +26,11 @@ public final class PlaybackProbe extends Instrumentation {
             if ("mixWrite".equals(phase)) mixWrite();
             else if ("mixRestore".equals(phase)) mixRestore();
             else if ("localPriority".equals(phase)) localPriority();
+            else if ("searchDock72".equals(phase)) {searchDock72=true; restoredCover72(result);}
+            else if ("restoredCover72".equals(phase)) restoredCover72(result);
+            else if ("pausedCover64".equals(phase)) pausedCover64(result,false);
+            else if ("pausedCoverTablet64".equals(phase)) pausedCover64(result,true);
+            else if ("pausedCoverRestart64".equals(phase)) pausedCoverRestart64(result);
             else if ("mixCleanup".equals(phase)) mixCleanup();
             else if ("onlineWrite".equals(phase)) onlineWrite();
             else if ("onlineRestore".equals(phase)) onlineRestore();
@@ -33,6 +38,7 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("recent41".equals(phase)) recent41(result);
             else if ("playlistBackdrop".equals(phase)) playlistBackdrop(result);
             else if ("ambientFlow".equals(phase)) ambientFlow(result);
+            else if ("dockMarks70".equals(phase)) dockMarks70(result);
             else if ("badgeModes".equals(phase)) badgeModes(result);
             else if ("feature37".equals(phase)) feature37(result);
             else if ("memory47".equals(phase)) memory47(result);
@@ -42,6 +48,58 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("pinned39".equals(phase)) pinned39(result);
             else if ("search39".equals(phase)) search39(result);
             else if ("morph39".equals(phase)) morph39(result);
+            else if (Arrays.asList("dock57","cloudStart57","localStart57","dock57Land").contains(phase)) dock57(result,phase);
+            else if ("dock59".equals(phase)) dock59(result);
+            else if ("seam61".equals(phase)) { seamRun61=true; dock59(result); }
+            else if ("frostAreas62".equals(phase)) frostAreas62(result);
+            else if ("profileCorner67".equals(phase)) profileCorner67(result);
+            else if ("scrollBarsModal68".equals(phase)) scrollBarsModal68(result);
+            else if ("scrollBarsMotion68".equals(phase)) scrollBarsMotion68(result);
+            else if ("scrollBarsLyric68".equals(phase)) scrollBarsLyric68(result,false);
+            else if ("thumbLyric69".equals(phase)) scrollBarsLyric68(result,true);
+            else if ("scrollIndicatorsSetOff69".equals(phase)) scrollIndicatorsSetOff69(result);
+            else if ("scrollIndicatorsAfterRestart69".equals(phase)) scrollIndicatorsAfterRestart69(result);
+            else if ("frostScroll62".equals(phase)) frostScroll62(result);
+            else if ("homeViewport65".equals(phase)) homeViewport65(result);
+            else if ("scrollBars68".equals(phase) || "scrollBarsDark68".equals(phase) || "scrollBarsTablet68".equals(phase)) scrollBars68(result,phase);
+            else if ("homeEdge68".equals(phase)) homeEdge68(result);
+            else if ("thumbDrag69".equals(phase) || "thumbList69".equals(phase) || "thumbTablet69".equals(phase)) thumbDrag69(result,phase);
+            else if ("homeAutoTopSetOff67".equals(phase)) homeAutoTopSetOff67(result);
+            else if ("homeAutoTopAfterRestart67".equals(phase)) homeAutoTopAfterRestart67(result);
+            else if ("frostCatalog62".equals(phase)) frostCatalog62(result,true);
+            else if ("frostDetail63".equals(phase)) frostDetail63(result);
+            else if ("songCover64".equals(phase)) songCover64(result);
+            else if ("migrationSeed57".equals(phase)) migrationSeed57(result);
+            else if ("migrationRead64".equals(phase)) migrationRead64(result);
+            else if ("discoverPortraitSeam64".equals(phase)) discoverPortraitSeam64(result);
+            else if ("discoverRetire65".equals(phase)) { discoverRetireRun65=true; discoverPortraitSeam64(result); }
+            else if ("discoverFling65".equals(phase)) { discoverFlingRun65=true; discoverRetireRun65=true; discoverPortraitSeam64(result); }
+            else if ("discoverGesture66".equals(phase)) { discoverGestureRun66=true; discoverRetireRun65=true; discoverPortraitSeam64(result); }
+            else if ("discoverColdGesture66".equals(phase)) { discoverColdGestureRun66=true; discoverGestureRun66=true; discoverRetireRun65=true; discoverPortraitSeam64(result); }
+            else if ("discoverCorner67".equals(phase)) { discoverCornerRun67=true; discoverColdGestureRun66=true; discoverGestureRun66=true; discoverRetireRun65=true; discoverPortraitSeam64(result); }
+            else if ("wideThumb67".equals(phase)) wideThumb67(result);
+            else if ("discoverReturnMotion67".equals(phase)) { discoverReturnMotionRun67=true; discoverColdGestureRun66=true; discoverGestureRun66=true; discoverRetireRun65=true; discoverPortraitSeam64(result); }
+            else if ("discoverHeldCorner67".equals(phase)) { discoverHeldCornerRun67=true; discoverColdGestureRun66=true; discoverGestureRun66=true; discoverRetireRun65=true; discoverPortraitSeam64(result); }
+            else if ("discoverTopGesture66".equals(phase)) { discoverTopGestureRun66=true; discoverRetireRun65=true; discoverPortraitSeam64(result); }
+            else if ("discoverMotion64".equals(phase)) { discoverMotionRun64=true; discoverPortraitSeam64(result); }
+            else if ("frostGeometry62".equals(phase)) frostCatalog62(result,false);
+            else if ("frostTablet62".equals(phase)) frostTablet62(result);
+            else if ("feedEdges70".equals(phase)) { feedEdges70=tabletEdges65=true; frostDetail63(result); }
+            else if ("frostTabletEdges65".equals(phase)) { tabletEdges65=true; frostDetail63(result); }
+            else if ("frostQaReset62".equals(phase)){
+                SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+                SharedPreferences.Editor e=prefs.edit();
+                for(String key:new String[]{"hideDockLand","hideDockPort"})if(prefs.getAll().get(key) instanceof Boolean)e.remove(key);
+                e.commit();
+                result.putBoolean("removedOnlyMistypedInstrumentationPreferences",true);
+            }
+            else if ("frostRestartMark62".equals(phase)) frostRestart62(result,false);
+            else if ("frostRestartRead62".equals(phase)) frostRestart62(result,true);
+            else if ("dock59Rotate".equals(phase)) rotateDock59(result);
+            else if ("frostGradient60".equals(phase)) frostGradient60(result);
+            else if ("settingsReturn59".equals(phase)) settingsReturn59(result);
+            else if ("dock58System".equals(phase)) systemDockMotion58(result);
+            else if (Arrays.asList("coldLocal59","coldCloud59").contains(phase)) coldDock59(result,"coldCloud59".equals(phase));
             else if ("selection55".equals(phase)) selection55(result);
             else if ("miniSwipe".equals(phase)) miniSwipe(result);
             else if ("interaction".equals(phase)) interaction(result);
@@ -56,6 +114,7 @@ public final class PlaybackProbe extends Instrumentation {
             else if ("localVideo".equals(phase)) localVideo(result);
             else if ("excerptRestore".equals(phase)) excerptRestore(result);
             else if ("kgProfileFixture".equals(phase)) kugouProfileFixture();
+            else if ("tabletProfile65".equals(phase)) tabletProfile65(result);
             else if ("qsCatalog".equals(phase)) qishuiCatalog(result);
             else if ("entryRows".equals(phase)) entryRows(result);
             else if (phase.startsWith("kg") || phase.startsWith("qs")) publicTrack(phase,result);
@@ -572,10 +631,12 @@ public final class PlaybackProbe extends Instrumentation {
         Constructor<?> rc=songRow.getDeclaredConstructor(m);rc.setAccessible(true);
         final SharedPreferences prefs=context.getSharedPreferences("sound",0);
         final Map<String,?> initial=prefs.getAll();
-        final String[] keys={"songMark","playlistMark","songAreas","playlistAreas"};
+        final String[] keys={"songMark","playlistMark","songAreas","playlistAreas","recommend"};
         try{
             ui(()->{
+                prefs.edit().putBoolean("recommend",true).commit();
                 method(platforms.getClass(),"select",platform).invoke(platforms,net);
+                method(home.getClass(),"resetOnline").invoke(home);
                 method(m,"restoreDailyHome").invoke(activity);
                 method(discovery.getClass(),"cancelHome").invoke(discovery);
                 method(home.getClass(),"onlineSongs",List.class,boolean.class).invoke(home,Collections.singletonList(t),false);
@@ -619,9 +680,7 @@ public final class PlaybackProbe extends Instrumentation {
             result.putBoolean("noBadgeOnlyLineOrProviderSeparator",true);
         }finally{
             ui(()->{
-                SharedPreferences.Editor restore=prefs.edit();
-                for(String key:keys){Object value=initial.get(key);if(value instanceof Integer)restore.putInt(key,(Integer)value);else restore.remove(key);}
-                restore.commit();
+                putBack(prefs,initial,keys);
                 method(platforms.getClass(),"select",platform).invoke(platforms,previous);
                 method(m,"refreshMarks").invoke(activity);
                 return null;
@@ -1694,6 +1753,3434 @@ public final class PlaybackProbe extends Instrumentation {
     private android.view.View sheetRoot()throws Exception{
         return ((android.app.Dialog)field(activity,"sheet")).getWindow().getDecorView();
     }
+    @SuppressWarnings("unchecked")
+    private void dock57(Bundle result,String phase)throws Exception{
+        boolean cloudStart="cloudStart57".equals(phase),localStart="localStart57".equals(phase);
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> old=prefs.getAll();
+        String[] keys={"dockPlaylist","dockOrder","dockTarget","dockTitle","launchTab","hideDockLand","hideDockPort"};
+        prefs.edit().putBoolean("dockPlaylist",true).putString("dockOrder","3012").putInt("launchTab",3)
+                .putString("dockTarget","local:0").putString("dockTitle","我喜欢")
+                .putInt("hideDockLand",4).putInt("hideDockPort",4).commit();
+        SharedPreferences saved=getTargetContext().getSharedPreferences("catalog",0);
+        String prior=saved.getString("bookmarks",null);
+        String name="晚风来信";
+        long id=-1;
+        android.database.sqlite.SQLiteOpenHelper seed=null;
+        try{
+            if(localStart){
+                Context ctx=getTargetContext();
+                Constructor<?> ctor=ctx.getClassLoader().loadClass(ctx.getPackageName()+".MusicLibrary")
+                        .getDeclaredConstructor(Context.class);
+                ctor.setAccessible(true);seed=(android.database.sqlite.SQLiteOpenHelper)ctor.newInstance(ctx);
+                id=(Long)method(seed.getClass(),"writePlaylist",long.class,String.class,List.class,boolean.class)
+                        .invoke(seed,-1L,name,null,false);
+                require(id>0,"seed distinct local playlist");
+                prefs.edit().putString("dockTarget","local:"+id).putString("dockTitle",name).commit();
+            }
+            if(cloudStart){
+                org.json.JSONObject fixture=new org.json.JSONObject().put("id",8899570L).put("name","云端夜曲").put("platform","QQ");
+                saved.edit().putString("bookmarks",new org.json.JSONArray().put(fixture).toString()).commit();
+                prefs.edit().putString("dockTarget","cloud:QQ:8899570").putString("dockTitle","云端夜曲").commit();
+            }
+            bindAndLaunch();
+            if("dock57Land".equals(phase) && activity.getResources().getConfiguration().orientation!=2)turn38(true);
+            result.putInt("observedOrientation",activity.getResources().getConfiguration().orientation);
+            result.putInt("observedWidthDp",activity.getResources().getConfiguration().screenWidthDp);
+            Class<?> cls=activity.getClass();
+            Object lists=field(activity,"playlists");
+            android.view.ViewGroup dock=(android.view.ViewGroup)field(activity,"dock");
+            boolean rail=(boolean)method(cls,"sideRail").invoke(activity);
+            android.view.ViewGroup tabs=rail?(android.view.ViewGroup)field(dock,"primary"):dock;
+            android.view.View settings=(android.view.View)field(activity,"settings");
+            Method style=method(cls,"drawerSettings",int.class),close=method(cls,"closeSettings");
+            if(localStart){
+                final long target=id;
+                await(()->tabs.getChildCount()==4 && tabs.getChildAt(0).isSelected() && tabs.isShown()
+                        && (long)field(lists,"selected")==target && field(lists,"current")!=null && named(tabs,name)!=null,
+                        "cold start to specific non-favorite local playlist");
+                result.putBoolean("customLocalColdStart",true);return;
+            }
+            if(cloudStart){
+                Object catalog=field(activity,"discover");
+                await(()->tabs.getChildCount()==4 && tabs.getChildAt(0).isSelected() && tabs.isShown()
+                        && (int)field(activity,"page")==1 && (long)field(catalog,"collection")==8899570L
+                        && field(catalog,"collectionSource").toString().equals("QQ"),"cold start to pinned playlist");
+                result.putBoolean("cloudColdStart",true);
+                return;
+            }
+            await(()->tabs.getChildCount()==4 && tabs.getChildAt(0).isSelected() && tabs.isShown()
+                    && (long)field(lists,"selected")==0L && field(lists,"current")!=null,"launch to favorites");
+            Thread.sleep(420);
+            snapshot51("dock57-start");
+            tapNamed(tabs,"首页");
+            ui(()->{style.invoke(activity,4);return null;});
+            Thread.sleep(480);
+            tapNamed(settings,"固定自定义歌单");
+            await(()->tabs.getChildCount()==3 && prefs.getInt("launchTab",-1)==0 && !named(settings,"自定义歌单").isShown(),
+                    "switch off keeps all mandatory tabs and resets startup");
+            tapNamed(settings,"固定自定义歌单");
+            await(()->named(settings,"自定义歌单").isEnabled(),"custom launch choice settles");
+            tapNamed(settings,"自定义歌单");
+            require(prefs.getInt("launchTab",-1)==3,"startup choice enabled");
+            tapNamed(settings,"Dock栏排序");
+            tapNamed(sheetRoot(),"下移我喜欢");Thread.sleep(320);snapshot51("dock57-sort");tapNamed(sheetRoot(),"保存");
+            require("0312".equals(prefs.getString("dockOrder","")) && tabs.getChildAt(1)==named(tabs,"我喜欢"),"reordered");
+            Object db=field(service,"db");
+            id=(Long)method(db.getClass(),"writePlaylist",long.class,String.class,List.class,boolean.class)
+                    .invoke(db,-1L,name,null,false);
+            final long target=id;
+            method(service.getClass(),"refresh",Runnable.class).invoke(service,(Runnable)null);
+            await(()->method(service.getClass(),"playlist",long.class).invoke(service,target)!=null,"list available");
+            tapNamed(settings,"选择歌单");tapNamed(sheetRoot(),name);
+            Thread.sleep(400);
+            snapshot51("dock57-style");
+            ui(()->{close.invoke(activity);return null;});
+            Thread.sleep(550);
+            tapNamed(tabs,name);
+            await(()->(long)field(lists,"selected")==target && tabs.getChildAt(1).isSelected() && tabs.isShown(),"custom local opens");
+            Thread.sleep(400);
+            snapshot51("dock57-local");
+            Method change=method(service.getClass(),"changeList",long.class,String.class,List.class,boolean.class,String.class);
+            ui(()->{change.invoke(service,target,"月光来信",null,false,"改名");return null;});
+            await(()->named(tabs,"月光来信")!=null,"rename tracks stable id");
+            ui(()->{change.invoke(service,target,null,null,false,"删除");return null;});
+            await(()->tabs.getChildCount()==3 && prefs.getInt("launchTab",-1)==0 && (int)field(activity,"page")==0,"deleted target resets");
+            id=-1;
+            result.putBoolean("startupReorderRenameDelete",true);
+            Object catalog=field(activity,"discover");
+            Object platform=method(cls,"platform").invoke(activity);
+            Object source=platform.getClass().getEnumConstants()[platform.toString().equals("NETEASE")?1:0];
+            Class<?> info=loader.loadClass(context.getPackageName()+".CloudMusic$Playlist");
+            Constructor<?> ctor=info.getDeclaredConstructor(platform.getClass(),long.class,String.class,String.class);
+            ctor.setAccessible(true);
+            Object entry=ctor.newInstance(source,8899570L,"云端夜曲","");
+            List<Object> bookmarks=(List<Object>)field(lists,"bookmarks");
+            ui(()->{
+                int duplicates=0;
+                for(Object item:bookmarks)if((long)field(item,"id")==8899570L && field(item,"platform")==source)duplicates++;
+                result.putInt("previousFixtureCount",duplicates);
+                if(duplicates==0)bookmarks.add(entry);
+                ((android.util.LruCache<String,List<?>>)field(catalog,"pages")).put("list:"+source+":8899570",Collections.emptyList());
+                style.invoke(activity,4);return null;
+            });
+            Thread.sleep(450);
+            tapNamed(settings,"固定自定义歌单");
+            await(()->named(settings,"自定义歌单").isEnabled(),"cloud choice reveal settles");
+            tapNamed(settings,"选择歌单");tapNamed(sheetRoot(),"云端夜曲");
+            ui(()->{close.invoke(activity);return null;});
+            Thread.sleep(500);tapNamed(tabs,"云端夜曲");
+            await(()->tabs.getChildAt(1).isSelected() && (long)field(catalog,"collection")==8899570L
+                    && field(catalog,"collectionSource")==source && method(cls,"platform").invoke(activity)==platform,"cloud source independent");
+            Thread.sleep(350);snapshot51("dock57-cloud");
+            tapNamed(tabs,"我的");
+            require((int)field(activity,"page")==3 && (long)field(lists,"selected")==-1L,"mine remains accessible");
+            tapNamed(tabs,"发现");require((int)field(activity,"page")==1,"discover remains accessible");
+            tapNamed(tabs,"首页");require((int)field(activity,"page")==0,"home remains accessible");
+            ui(()->{method(cls,"bookmark",info).invoke(activity,entry);return null;});
+            require(tabs.getChildCount()==3,"unpin removes shortcut");
+            result.putBoolean("independentCloudAndRequiredTabs",true);
+        }finally{
+            if(id>0)(seed==null?qaDb():seed.getWritableDatabase()).delete("playlists","id=?",new String[]{Long.toString(id)});
+            if(seed!=null)seed.close();
+            saved.edit().putString("bookmarks",prior).commit();
+            SharedPreferences.Editor restore=prefs.edit();
+            for(String key:keys){
+                Object value=old.get(key);
+                if(value instanceof Integer)restore.putInt(key,(Integer)value);
+                else if(value instanceof String)restore.putString(key,(String)value);
+                else if(value instanceof Boolean)restore.putBoolean(key,(Boolean)value);
+                else restore.remove(key);
+            }
+            restore.commit();
+        }
+    }
+    private void putBack(SharedPreferences prefs,Map<String,?> prior,String... keys){
+        SharedPreferences.Editor e=prefs.edit();
+        for(String key:keys){
+            Object value=prior.get(key);
+            if(value instanceof String)e.putString(key,(String)value);
+            else if(value instanceof Boolean)e.putBoolean(key,(Boolean)value);
+            else if(value instanceof Integer)e.putInt(key,(Integer)value);
+            else e.remove(key);
+        }
+        e.commit();
+    }
+    private void checkDockChrome(boolean cloud,boolean logo,boolean navigation)throws Exception{
+        Class<?> cls=activity.getClass();
+        Object toolbar=cloud?field(activity,"discover"):activity;
+        android.view.View back=(android.view.View)field(toolbar,cloud?"back":"goBack");
+        android.view.View platform=(android.view.View)field(toolbar,cloud?"topPlatform":"homePlatform");
+        android.view.View menu=(android.view.View)field(toolbar,cloud?"menu":"menuButton");
+        android.view.View dock=(android.view.View)field(activity,"dock");
+        boolean rail=(Boolean)method(cls,"sideRail").invoke(activity);
+        await(()->(boolean)method(cls,"onDockPlaylist").invoke(activity) && !back.isShown() &&
+                platform.isShown()==logo && dock.isShown()==navigation && menu.isShown()==(!rail||!navigation),"dedicated toolbar and navigation "+cloud+"/"+logo+"/"+navigation);
+        ui(()->{
+            require((int)method(cls,"visibleRailWidth").invoke(activity)==(rail&&navigation?(int)method(cls,"railWidth").invoke(activity):0),"rail spacing");
+            require((cloud?(android.view.View)((android.view.ViewGroup)field(toolbar,"header")).getChildAt(((android.view.ViewGroup)field(toolbar,"header")).getChildCount()-1)
+                    :(android.view.View)field(activity,"headerSearch")).isShown(),"search retained while platform icon is hidden");
+            return null;
+        });
+    }
+    private void coldDock59(Bundle result,boolean cloud)throws Exception{
+        Context ctx=getTargetContext();
+        SharedPreferences prefs=ctx.getSharedPreferences("sound",0), catalog=ctx.getSharedPreferences("catalog",0);
+        Map<String,?> before=prefs.getAll(),cloudBefore=catalog.getAll();
+        if(cloud)catalog.edit().putString("bookmarks","[{\"id\":8899570,\"name\":\"QA58 online\",\"platform\":\"QQ\"}]").commit();
+        prefs.edit().putBoolean("dockPlaylist",true).putInt("launchTab",3)
+                .putString("dockTarget",cloud?"cloud:QQ:8899570":"local:0")
+                .putString("dockTitle",cloud?"QA58 online":"我喜欢")
+                .putBoolean("dockPlaylistLogo",false).putBoolean("dockPlaylistNavigation",false).commit();
+        try{
+            bindAndLaunch();
+            checkDockChrome(cloud,false,true);
+            Object tray=field(activity,"dock");
+            android.view.View tabs=(boolean)method(activity.getClass(),"sideRail").invoke(activity)?
+                    (android.view.View)field(tray,"primary"):(android.view.View)tray;
+            tapNamed(tabs,"发现");
+            await(()->(int)field(activity,"page")==1 && !(boolean)method(activity.getClass(),"onDockPlaylist").invoke(activity),"Discovery reachable from cold custom root");
+            tapNamed(tabs,"我的");
+            await(()->(int)field(activity,"page")==3,"My reachable");
+            tapNamed(tabs,"首页");
+            await(()->(int)field(activity,"page")==0,"Home reachable");
+            tapNamed(tabs,cloud?"QA58 online":"我喜欢");
+            checkDockChrome(cloud,false,true);
+            ui(()->{activity.onBackPressed();return null;});
+            await(()->(int)field(activity,"page")==0 && tabs.isShown(),"system back still takes custom root Home");
+            require(!prefs.getBoolean("dockPlaylistLogo",true) && !prefs.getBoolean("dockPlaylistNavigation",true),"chrome prefs retained");
+            result.putBoolean("coldAndSafeExit",true);
+        }finally{
+            putBack(prefs,before,"dockPlaylist","launchTab","dockTarget","dockTitle","dockPlaylistLogo","dockPlaylistNavigation");
+            putBack(catalog,cloudBefore,"bookmarks");
+        }
+    }
+    private void dockMarks70(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> before=prefs.getAll();
+        prefs.edit().putBoolean("dockPlaylist",true).putInt("launchTab",0).putString("dockTarget","local:0")
+                .putInt("animationMode",2).putInt("songAreas",8).putInt("playlistAreas",16)
+                .putInt("songMark",2).putInt("playlistMark",1).remove("songDockMark").remove("playlistDockMark").commit();
+        try{
+            bindAndLaunch();
+            Class<?> cls=activity.getClass(),track=loader.loadClass(context.getPackageName()+".Track");
+            Object playlists=field(activity,"playlists"),catalog=field(activity,"discover"),dock=field(activity,"dockPrefs");
+            Object song=savedFixture(track,8964570073L),source=field(song,"platform"),library=field(service,"db");
+            String name="QA70 标记 "+System.nanoTime();
+            long key=8964570074L;
+            Object cache=field(catalog,"pinnedCache");
+            android.database.sqlite.SQLiteDatabase db=qaDb();
+            long id=(long)method(library.getClass(),"writePlaylist",long.class,String.class,List.class,boolean.class)
+                    .invoke(library,-1L,name,Collections.emptyList(),false);
+            try{
+                method(library.getClass(),"appendSongs",long.class,String.class,List.class).invoke(library,id,null,Collections.singletonList(song));
+                method(service.getClass(),"refresh",Runnable.class).invoke(service,(Runnable)null);
+                await(()->method(service.getClass(),"playlist",long.class).invoke(service,id)!=null,"indexed saved online song");
+                for(boolean cloud:new boolean[]{false,true}){
+                    if(cloud){
+                        Class<?> type=loader.loadClass(context.getPackageName()+".PinnedCache$Scope");
+                        Constructor<?> sc=type.getDeclaredConstructor(source.getClass(),long.class);
+                        sc.setAccessible(true);
+                        Object scope=sc.newInstance(source,key);
+                        int epoch=(int)method(cache.getClass(),"epoch",type).invoke(cache,scope);
+                        require((boolean)method(cache.getClass(),"write",type,int.class,List.class)
+                                .invoke(cache,scope,epoch,Collections.singletonList(song)),"cached cloud fixture");
+                    }
+                    ui(()->{
+                        if(cloud){
+                            method(cls,"openDiscover").invoke(activity);
+                            Constructor<?> pc=loader.loadClass(context.getPackageName()+".CloudMusic$Playlist")
+                                    .getDeclaredConstructor(source.getClass(),long.class,String.class,String.class);
+                            pc.setAccessible(true);
+                            ((List<Object>)field(playlists,"bookmarks")).add(pc.newInstance(source,key,name,""));
+                            Class<?> pin=loader.loadClass(context.getPackageName()+".DiscoverView$PinnedSource");
+                            setField(catalog,"pinSource",java.lang.reflect.Proxy.newProxyInstance(loader,new Class[]{pin},(obj,m,args)->Collections.singletonList(song)));
+                        }
+                        method(dock.getClass(),"target",String.class,String.class).invoke(dock,cloud?"cloud:"+source+":"+key:"local:"+id,name);
+                        method(cls,"refreshDock").invoke(activity);
+                        method(cls,"openDockPlaylist").invoke(activity);
+                        return null;
+                    });
+                    android.widget.ListView list=(android.widget.ListView)field(cloud?catalog:activity,cloud?"list":"songs");
+                    await(()->list.isShown() && list.getChildCount()>list.getHeaderViewsCount() && (boolean)method(cls,"onDockPlaylist").invoke(activity),"Dock music rows "+cloud);
+                    Object summary=field(cloud?catalog:activity,cloud?"collectionInfo":"playlistSummary");
+                    android.widget.TextView title=(android.widget.TextView)(summary==null?field(cloud?catalog:activity,cloud?"section":"heading"):field(summary,"credit"));
+                    android.view.View settings=(android.view.View)field(activity,"settings");
+                    String[] labels={"跟随","无","云朵","平台标志","平台名"};
+                    for(int i=0;i<=5;i++){
+                        final int sm=i%5,pm=(i==0||i==5)?0:5-i;
+                        if(i!=0){
+                            ui(()->{method(cls,"drawerSettings",int.class).invoke(activity,5);return null;});
+                            await(()->settings.isShown() && named(settings,"Dock歌曲标记跟随").getWidth()>0,"new settings panel");
+                            waitForIdleSync();
+                            ui(()->{
+                                android.widget.ScrollView panel=(android.widget.ScrollView)field(settings,"scroll");
+                                panel.scrollTo(0,panel.getChildAt(0).getHeight());return null;
+                            });
+                            await(()->named(settings,"Dock歌曲标记"+labels[sm]).getGlobalVisibleRect(new android.graphics.Rect())
+                                    && named(settings,"Dock歌单标记"+labels[pm]).getGlobalVisibleRect(new android.graphics.Rect()),
+                                    "both Dock controls reachable in settings");
+                            if(i==1){
+                                Thread.sleep(240);
+                                android.graphics.Bitmap shot=getUiAutomation().takeScreenshot();
+                                BitmapSave(shot,shot.getWidth(),shot.getHeight(),"marks70-"+(int)activity.getResources().getConfiguration().screenWidthDp);
+                                shot.recycle();
+                            }
+                            tapNamed(settings,"Dock歌曲标记"+labels[sm]);
+                            require(prefs.getInt("playlistDockMark",0)==(i==1?0:6-i),"song setting independent");
+                            tapNamed(settings,"Dock歌单标记"+labels[pm]);
+                            require(prefs.getInt("songDockMark",0)==sm && prefs.getInt("playlistDockMark",0)==pm,"settings persist");
+                            ui(()->{method(cls,"closeSettings").invoke(activity);return null;});
+                        }
+                        int songMode=sm==0?(cloud?2:0):sm-1,playlistMode=pm==0?(cloud?0:1):pm-1;
+                        waitForIdleSync();
+                        ui(()->{
+                            Object row=list.getChildAt(list.getHeaderViewsCount()-list.getFirstVisiblePosition());
+                            android.widget.TextView by=(android.widget.TextView)field(cloud?row:field(row,"face"),"by");
+                            require(by.isShown() && title.isShown(),"visible song and playlist labels");
+                            for(android.widget.TextView label:new android.widget.TextView[]{by,title}){
+                                String body=label.getText().toString();
+                                int mode=label==by?songMode:playlistMode;
+                                if(mode==3)body=body.replaceFirst("^网易云音乐 · ","");
+                                require(!body.startsWith("网易云音乐") && !body.isEmpty(),"single provider prefix");
+                                badge(label,mode,"网易云音乐",body,label==title);
+                            }
+                            return null;
+                        });
+                    }
+                    result.putString("dockMarks70-"+(cloud?"cloud":"local"),"5 modes, independent, inherited and restored");
+                }
+                require(prefs.getInt("songAreas",0)==8 && prefs.getInt("playlistAreas",0)==16,"ordinary regions unchanged");
+            }finally{
+                db.delete("playlists","id=?",new String[]{Long.toString(id)});
+                db.delete("cloud_tracks","id=?",new String[]{String.valueOf(field(song,"id"))});
+                method(cache.getClass(),"remove",source.getClass(),long.class).invoke(cache,source,key);
+            }
+        }finally{
+            putBack(prefs,before,"dockPlaylist","launchTab","dockTarget","dockTitle","animationMode","songAreas","playlistAreas",
+                    "songMark","playlistMark","songDockMark","playlistDockMark");
+        }
+    }
+    private void dock59(Bundle result)throws Exception{
+        Context ctx=getTargetContext();
+        SharedPreferences prefs=ctx.getSharedPreferences("sound",0),catalog=ctx.getSharedPreferences("catalog",0);
+        Map<String,?> before=prefs.getAll(),oldLists=catalog.getAll();
+        prefs.edit().putBoolean("dockPlaylist",false).putInt("launchTab",0).putString("dockOrder","0123")
+                .putString("dockTarget","local:0").putString("dockTitle","我喜欢").putInt("animationMode",0)
+                .remove("dockPlaylistLogo").remove("dockPlaylistNavigation").commit();
+        try{
+            bindAndLaunch();
+            Class<?> cls=activity.getClass();
+            android.view.View settings=(android.view.View)field(activity,"settings");
+            android.widget.ScrollView scroll=(android.widget.ScrollView)field(settings,"scroll");
+            ui(()->{method(cls,"drawerSettings",int.class).invoke(activity,4);return null;});
+            Thread.sleep(540);
+            android.view.View launch=(android.view.View)field(settings,"dockLaunchRow"),extras=(android.view.View)field(settings,"dockExtras");
+            android.view.View custom=named(launch,"自定义歌单"),choice=named(extras,"选择歌单");
+            android.view.View deckSwitch=(android.view.View)named(settings,"固定自定义歌单").getParent();
+            require(!choice.isShown() && !custom.isShown(),"closed controls are not visible");
+            final int[] initial=new int[1];
+            ui(()->{scroll.scrollTo(0,18);initial[0]=scroll.getScrollY();return null;});
+            final StringBuilder phases=new StringBuilder();
+            final boolean[] reversed={false},middle={false},jump={false};
+            final int[] base={0};
+            final android.view.View sorting=(android.view.View)named(settings,"Dock栏排序").getParent();
+            final android.view.ViewTreeObserver.OnPreDrawListener frame=()->{
+                float f;
+                try{f=(float)field(settings,"dockFraction");}catch(Exception e){throw new IllegalStateException(e);}
+                int visibleHeight=extras.getVisibility()==android.view.View.GONE?0:extras.getHeight();
+                if(phases.length()<240)phases.append(String.format(Locale.ROOT," %.2f/%d",f,visibleHeight));
+                if(f>.06f && f<.98f && extras.getHeight()>0 && custom.getWidth()>0){
+                    middle[0]=true;
+                    if(extras.getImportantForAccessibility()!=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
+                        jump[0]=true;
+                    if(!reversed[0] && f>.22f){
+                        reversed[0]=true;
+                        deckSwitch.performClick();
+                        try{if(Math.abs((float)field(settings,"dockFraction")-f)>.01f)jump[0]=true;}
+                        catch(Exception e){throw new IllegalStateException(e);}
+                    }
+                }
+                if(Math.abs(sorting.getTop()-base[0]-visibleHeight)>1)jump[0]=true;
+                return true;
+            };
+            ui(()->{base[0]=sorting.getTop();settings.getViewTreeObserver().addOnPreDrawListener(frame);
+                require(deckSwitch.performClick(),"enable from actual switch");return null;});
+            try{
+                await(()->reversed[0] && !choice.isShown() && !custom.isShown(),"mid-flight reversal and collapsed layout");
+                require(middle[0] && !jump[0],"shared frame geometry and accessible hidden descendants");
+            }finally{
+                ui(()->{settings.getViewTreeObserver().removeOnPreDrawListener(frame);return null;});
+                result.putString("motionFrames",phases.toString());
+            }
+            require(scroll.getScrollY()==initial[0],"setting scroll held steady");
+            tapNamed(settings,"固定自定义歌单");
+            await(()->choice.isShown() && custom.isEnabled() && extras.getImportantForAccessibility()==android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO,"open rows interactive");
+            ui(()->{
+                for(String title:new String[]{"选择歌单"}){
+                    android.widget.TextView label=(android.widget.TextView)named(extras,title);
+                    require(label.getLayout()!=null && label.getLayout().getEllipsisCount(0)==0,"full label at available width: "+title);
+                }
+                return null;
+            });
+            result.putBoolean("labelsFitWithoutEllipsis",true);
+            snapshot51("dock59-style");
+            tapNamed(settings,"选择歌单");tapNamed(sheetRoot(),"✓  我喜欢");
+            require(named(settings,"歌单页平台标志")==null && named(settings,"歌单页 Dock 栏")==null,
+                    "UI no longer includes either old row");
+            boolean rail=(boolean)method(cls,"sideRail").invoke(activity);
+            android.view.ViewGroup dock=(android.view.ViewGroup)field(activity,"dock");
+            android.view.View tabs=rail?(android.view.View)field(dock,"primary"):dock;
+            String logo="歌单页平台标志";
+            ui(()->{
+                prefs.edit().putBoolean("dockPlaylistNavigation",false).putBoolean("dockPlaylistLogo",false)
+                    .putInt("hideDockPort",4).putInt("hideDockLand",4).putBoolean("flowingHeader",false).commit();
+                method(cls,"drawerSettings",int.class).invoke(activity,5);return null;
+            });
+            await(()->named(settings,logo)!=null && named(settings,logo).isShown(),"moved option visible in Cloud & badges");
+            ui(()->{
+                scroll.scrollTo(0,((android.view.ViewGroup)scroll.getChildAt(0)).getHeight());
+                return null;
+            });
+            Thread.sleep(300);
+            snapshot51("dock59-cloud-setting");
+            ui(()->{method(cls,"closeSettings").invoke(activity);return null;});
+            await(()->tabs.isShown(),"browse dock available");
+            tapNamed(tabs,"我喜欢");checkDockChrome(false,false,true);
+            tapNamed(tabs,"发现");
+            await(()->(int)field(activity,"page")==1 && !(boolean)method(cls,"onDockPlaylist").invoke(activity),
+                    "old false preference does not block direct switching");
+            tapNamed(tabs,"我的");
+            ui(()->{method(cls,"openList",long.class,boolean.class).invoke(activity,0L,false);return null;});
+            await(()->((android.view.View)field(activity,"goBack")).isShown() && !dock.isShown(),"ordinary playlist retains its navigation preference");
+            long code=getTargetContext().getPackageManager().getPackageInfo(getTargetContext().getPackageName(),0).getLongVersionCode();
+            boolean ordinaryEnabled=code>=20762 && (prefs.getInt("frostAreas",511)&128)!=0;
+            require((boolean)field(field(activity,"header"),"frosted")==ordinaryEnabled,"ordinary playlist honors its independent scope");
+            ui(()->{activity.onBackPressed();method(cls,"drawerSettings",int.class).invoke(activity,5);return null;});
+            tapNamed(settings,logo);
+            require(prefs.getBoolean("dockPlaylistLogo",false),"stored Logo toggle updated by relocated row");
+            require(Objects.equals(before.get("songMark"),prefs.getAll().get("songMark"))
+                    && Objects.equals(before.get("playlistMark"),prefs.getAll().get("playlistMark")),"badge preferences independent");
+            ui(()->{method(cls,"closeSettings").invoke(activity);return null;});
+            await(()->tabs.isShown(),"dock after cloud settings");
+            tapNamed(tabs,"我喜欢");checkDockChrome(false,true,true);
+            Object finder=field(activity,"finder");
+            ui(()->{((android.view.View)field(activity,"headerSearch")).performClick();return null;});
+            await(()->(boolean)method(finder.getClass(),"open").invoke(finder),"custom search opens");
+            ui(()->{activity.onBackPressed();return null;});
+            await(()->!(boolean)method(finder.getClass(),"open").invoke(finder),"search closes without leaving custom root");
+            checkDockChrome(false,true,true);
+            tapNamed(tabs,"首页");
+            checkFrostFixtures59(result,tabs);
+            result.putBoolean("migratedAndSwitchable",true);
+            result.putBoolean("relocatedAndIndependent",true);
+        }finally{
+            putBack(prefs,before,"dockPlaylist","dockTarget","dockTitle","dockOrder","launchTab","animationMode","dockPlaylistLogo","dockPlaylistNavigation",
+                    "flowingHeader","hideDockPort","hideDockLand","appearance");
+            putBack(catalog,oldLists,"bookmarks");
+        }
+    }
+    @SuppressWarnings("unchecked")
+    private void checkFrostFixtures59(Bundle result,android.view.View tabs)throws Exception{
+        Class<?> cls=activity.getClass();
+        Object playlists=field(activity,"playlists"), catalog=field(activity,"discover");
+        Class<?> track=loader.loadClass(context.getPackageName()+".Track");
+        Object first=fixture(track,8_999_759_001L,"QA 59 High contrast artwork",3000);
+        String uri=field(first,"uri").toString();
+        android.database.sqlite.SQLiteDatabase db=qaDb();
+        ArrayList<Long> ids=new ArrayList<>();
+        ArrayList<Object> cloud=new ArrayList<>();
+        final long base=8_999_759_001L;
+        Object library=field(service,"db");
+        long list=-1;
+        try{
+            db.beginTransaction();
+            try{
+                for(int i=0;i<24;i++){
+                    long id=base+i;ids.add(id);
+                    db.execSQL("INSERT INTO tracks(id, uri, title, artist, album, duration) VALUES (?, ?, ?, ?, ?, ?)",
+                            new Object[]{id,uri+"#"+i,"边缘模糊测试  ◉  "+i,"QA high contrast","",3000});
+                    Object online=savedFixture(track,8_959_100L+i);
+                    if(seamRun61)method(track,"membership",boolean.class).invoke(online,true);
+                    cloud.add(online);
+                }
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+            list=(long)method(library.getClass(),"writePlaylist",long.class,String.class,List.class,boolean.class)
+                    .invoke(library,-1L,"QA59 扫屏歌单",ids,false);
+            final long localId=list;
+            method(service.getClass(),"refresh",Runnable.class).invoke(service,(Runnable)null);
+            await(()->method(service.getClass(),"playlist",long.class).invoke(service,localId)!=null,"local Frost fixture indexed");
+            Object dockPrefs=field(activity,"dockPrefs");
+            Method target=method(dockPrefs.getClass(),"target",String.class,String.class), refresh=method(cls,"refreshDock"),
+                   open=method(cls,"openDockPlaylist");
+            Class<?> mode=loader.loadClass(context.getPackageName()+".AppearanceMode");
+            Method appearance=method(cls,"appearance",mode);
+            Object old=field(activity,"appearance");
+            try{
+                ui(()->{
+                    target.invoke(dockPrefs,"local:"+localId,"QA59 扫屏歌单");
+                    refresh.invoke(activity);appearance.invoke(activity,mode.getEnumConstants()[1]);return null;
+                });
+                tapNamed(tabs,"QA59 扫屏歌单");
+                checkDockChrome(false,true,true);
+                checkFrost59((android.view.View)field(activity,"header"),(android.widget.ListView)field(activity,"songs"),"local-light",result);
+                ui(()->{appearance.invoke(activity,mode.getEnumConstants()[2]);return null;});
+                checkFrost59((android.view.View)field(activity,"header"),(android.widget.ListView)field(activity,"songs"),"local-dark",result);
+                Object p=method(cls,"platform").invoke(activity);
+                Object source=p.getClass().getEnumConstants()[0];
+                Class<?> info=loader.loadClass(context.getPackageName()+".CloudMusic$Playlist");
+                Constructor<?> ctor=info.getDeclaredConstructor(p.getClass(),long.class,String.class,String.class);
+                ctor.setAccessible(true);
+                final long fixtureCloudId=seamRun61?8_899_956_121L:8_995_959L;
+                Object entry=ctor.newInstance(source,fixtureCloudId,"QA59 云端扫屏","");
+                if(seamRun61){
+                    Class<?> type=loader.loadClass(context.getPackageName()+".PinnedCache$Scope");
+                    Constructor<?> scopeCtor=type.getDeclaredConstructor(p.getClass(),long.class);
+                    scopeCtor.setAccessible(true);
+                    Object scope=scopeCtor.newInstance(source,fixtureCloudId);
+                    Object cache=field(catalog,"pinnedCache");
+                    int revision=(int)method(cache.getClass(),"epoch",type).invoke(cache,scope);
+                    require((boolean)method(cache.getClass(),"write",type,int.class,List.class)
+                            .invoke(cache,scope,revision,cloud),"deterministic pinned cache");
+                    Class<?> pin=loader.loadClass(context.getPackageName()+".DiscoverView$PinnedSource");
+                    Object fixtureSource=java.lang.reflect.Proxy.newProxyInstance(loader,new Class[]{pin},(obj,m,args)->cloud);
+                    ui(()->{setField(catalog,"pinSource",fixtureSource);return null;});
+                }
+                ui(()->{
+                    ((List<Object>)field(playlists,"bookmarks")).add(entry);
+                    ((android.util.LruCache<String,List<?>>)field(catalog,"pages")).put("list:"+source+":"+fixtureCloudId,cloud);
+                    target.invoke(dockPrefs,"cloud:"+source+":"+fixtureCloudId,"QA59 云端扫屏");refresh.invoke(activity);return null;
+                });
+                tapNamed(tabs,"QA59 云端扫屏");
+                checkDockChrome(true,true,true);
+                checkFrost59((android.view.View)field(catalog,"header"),(android.widget.ListView)field(catalog,"list"),"cloud-dark",result);
+                if(seamRun61){
+                    ui(()->{appearance.invoke(activity,mode.getEnumConstants()[1]);return null;});
+                    checkFrost59((android.view.View)field(catalog,"header"),(android.widget.ListView)field(catalog,"list"),"cloud-light",result);
+                }
+                tapNamed(tabs,"首页");
+            }finally{ui(()->{appearance.invoke(activity,old);return null;});}
+        }finally{
+            if(list>0)db.delete("playlists","id=?",new String[]{Long.toString(list)});
+            db.delete("tracks","id BETWEEN ? AND ?",new String[]{Long.toString(base),Long.toString(base+23)});
+            new File(((Uri)field(first,"uri")).getPath()).delete();
+        }
+    }
+    private boolean seamRun61;
+    private void seam61(android.view.View header,android.widget.ListView list,String label,Bundle result)throws Exception{
+        await(()->list.isShown() && list.getCount()>=15 && (boolean)field(header,"frosted"),"fixture loaded");
+        float dp=header.getResources().getDisplayMetrics().density;
+        int[] positions={25,42,25};
+        for(int i=0;i<3;i++){
+            int offset=Math.round(positions[i]*dp);
+            if(i>0){
+                int delta=offset-Math.round(positions[i-1]*dp);
+                int from=ui(()->list.getChildAt(0).getTop());
+                ui(()->{list.smoothScrollBy(delta,180);return null;});
+                Thread.sleep(270);
+                int moved=ui(()->list.getChildAt(0).getTop())-from;
+                require(delta*moved<0,"live scroll changed in the expected direction");
+                result.putString(label+"-motion-"+i,delta+"/"+moved);
+            }
+            // Allow exact sub-pixel registration across different APKs even
+            // when the live scroll animation rounds by one device pixel.
+            ui(()->{list.setVerticalScrollBarEnabled(false);list.setSelectionFromTop(4,-offset);return null;});
+            await(()->list.getFirstVisiblePosition()==4 && list.getChildAt(0).getTop()<-5,"fixture scrolled");
+            Thread.sleep(450);
+            final boolean cloud=label.startsWith("cloud");
+            final int size=144;
+            final android.graphics.Bitmap synth=android.graphics.Bitmap.createBitmap(size,size,android.graphics.Bitmap.Config.ARGB_8888);
+            final int[] pixels=new int[size*size];
+            for(int y=0;y<size;y++)for(int x=0;x<size;x++){
+                int ray=((x*7/size)&1)*45;
+                int hill=y>(92+8*Math.sin(x*.057))?35:0;
+                pixels[y*size+x]=android.graphics.Color.rgb(196+(x*52/size)-hill,28+ray+(y*30/size),105+(x*85/size)-hill);
+            }
+            synth.setPixels(pixels,0,size,0,0,size,size);
+            final android.graphics.drawable.BitmapDrawable paint=new android.graphics.drawable.BitmapDrawable(list.getResources(),synth);
+            final int[] g=new int[6];
+            final java.util.IdentityHashMap<android.widget.ImageView,android.graphics.drawable.Drawable> savedInk=new java.util.IdentityHashMap<>();
+            final java.util.IdentityHashMap<android.widget.ImageView,android.graphics.drawable.Drawable> savedImage=new java.util.IdentityHashMap<>();
+            final java.util.IdentityHashMap<android.widget.ImageView,android.graphics.drawable.BitmapDrawable> testImage=new java.util.IdentityHashMap<>();
+            final android.view.ViewTreeObserver.OnPreDrawListener fixture=()->{
+                if(list.getFirstVisiblePosition()!=4 || list.getChildCount()==0)return true;
+                try{
+                    android.view.View row=list.getChildAt(0);
+                    if(!cloud)row=(android.view.View)field(row,"face");
+                    android.widget.ImageView art=(android.widget.ImageView)field(row,cloud?"art":"artView");
+                    if(!savedInk.containsKey(art)){
+                        savedInk.put(art,art.getForeground());
+                        savedImage.put(art,art.getDrawable());
+                        testImage.put(art,new android.graphics.drawable.BitmapDrawable(list.getResources(),synth));
+                    }
+                    if(art.getDrawable()!=testImage.get(art)){art.setImageDrawable(testImage.get(art));header.invalidate();}
+                    if(art.getForeground()!=paint){art.setForeground(paint);header.invalidate();}
+                    android.widget.TextView name=(android.widget.TextView)field(row,"name");
+                    if(!"Glimmer / Seam reference".contentEquals(name.getText()))name.setText("Glimmer / Seam reference");
+                    int[] a=new int[2],h=new int[2],v=new int[2];
+                    art.getLocationOnScreen(a);header.getLocationOnScreen(h);list.getLocationOnScreen(v);
+                    g[0]=a[0];g[1]=a[1];g[2]=art.getWidth();g[3]=art.getHeight();
+                    g[4]=h[1]+header.getHeight();g[5]=v[1]+list.getListPaddingTop();
+                }catch(Exception e){throw new IllegalStateException("native seam fixture",e);}
+                return true;
+            };
+            ui(()->{list.getViewTreeObserver().addOnPreDrawListener(fixture);fixture.onPreDraw();header.invalidate();return null;});
+            android.graphics.Bitmap img;
+            try{
+                Thread.sleep(280);
+                img=getUiAutomation().takeScreenshot();
+                // Rendering may lag the UI thread after changing route or appearance.
+                // Accept only a frame whose physical pixels show the intended artwork.
+                for(int draw=0;cloud && draw<12;draw++){
+                    int rgb=img.getPixel(g[0]+g[2]/2,Math.max(g[1]+g[3]/3,g[5]+4));
+                    if((rgb>>16&255)>170 && (rgb&255)>100 && (rgb>>8&255)<125)break;
+                    img.recycle();
+                    Thread.sleep(100);
+                    ui(()->{fixture.onPreDraw();header.invalidate();return null;});
+                    img=getUiAutomation().takeScreenshot();
+                }
+            }finally{
+                ui(()->{
+                    list.getViewTreeObserver().removeOnPreDrawListener(fixture);
+                    for(Map.Entry<android.widget.ImageView,android.graphics.drawable.Drawable> e:savedInk.entrySet()){
+                        e.getKey().setForeground(e.getValue());
+                        e.getKey().setImageDrawable(savedImage.get(e.getKey()));
+                    }
+                    return null;
+                });
+            }
+            try{
+                int x0=g[0]+g[2]/4,x1=g[0]+3*g[2]/4,edge=g[4];
+                int sum=0,n=0;
+                for(int x=x0;x<x1;x++)for(int d=1;d<=3;d++){
+                    int up=img.getPixel(x,edge-d),down=img.getPixel(x,edge+d-1);
+                    sum+=Math.abs((up>>16&255)-(down>>16&255))+Math.abs((up>>8&255)-(down>>8&255))+Math.abs((up&255)-(down&255));n+=3;
+                }
+                int mad=sum*100/Math.max(1,n);
+                int actual=img.getPixel(g[0]+g[2]/2,Math.max(g[1]+g[3]/3,g[5]+4));
+                long code=context.getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();
+                result.putString(label+"-"+i,Arrays.toString(g)+" MADx100="+mad);
+                BitmapSave(img,img.getWidth(),img.getHeight(),"seam61-"+code+"-"+label+"-"+i);
+                if(cloud)require((actual>>16&255)>170 && (actual&255)>100 && (actual>>8&255)<125,
+                        "the real sharp row contains intended magenta artwork "+label+" "+Arrays.toString(g)
+                        +" rgb="+Integer.toHexString(actual));
+                if(code>=20761){
+                    if(label.startsWith("cloud")){
+                        require(g[4]==g[5] && g[1]+5<edge && g[1]+g[3]>edge+5,
+                                "cover really crosses the shared boundary "+label+" "+Arrays.toString(g));
+                        require(mad<1200,"continuous native artwork at boundary "+label+" "+Arrays.toString(g)+" "+mad);
+                    }else{
+                        require(g[5]>g[4] && g[1]>g[4] && mad<1200,
+                                "separate controls keep their real gap "+label+" "+Arrays.toString(g)+" "+mad);
+                    }
+                }
+            }finally{img.recycle();}
+        }
+    }
+    private void checkFrost59(android.view.View header,android.widget.ListView list,String label,Bundle result)throws Exception{
+        if(seamRun61){seam61(header,list,label,result);return;}
+        await(()->list.isShown() && list.getCount()>=15 && (boolean)field(header,"frosted"),"long test playlist and enabled frost "+label);
+        int clip=Math.min(header.getHeight()-6,Math.round(43*header.getResources().getDisplayMetrics().density));
+        Method set=method(header.getClass(),"setFrosted",boolean.class);
+        boolean scrollbar=list.isVerticalScrollBarEnabled();
+        ui(()->{list.setVerticalScrollBarEnabled(false);list.setSelectionFromTop(4,-clip);return null;});
+        await(()->list.getFirstVisiblePosition()==4 && list.getChildCount()>0 && list.getChildAt(0).getTop()<-8,
+                "partly clipped song "+label);
+        // Let synthetic cover artwork and themed cover tint settle on both axes.
+        Thread.sleep(1400);
+        final int[] loc=new int[2];
+        ui(()->{header.getLocationOnScreen(loc);set.invoke(header,false);return null;});
+        Thread.sleep(220);
+        android.graphics.Bitmap clear=getUiAutomation().takeScreenshot();
+        ui(()->{set.invoke(header,true);return null;});
+        Thread.sleep(330);
+        android.graphics.Bitmap blur=getUiAutomation().takeScreenshot();
+        try{
+            require(clear!=null && blur!=null,"compositor images available");
+            Object hw=field(header,"hardware");
+            require(hw!=null && !((boolean)field(header,"hardwareUnavailable")) && field(hw,"progressive")!=null,
+                    "hardware progressive blur used on Android 15 "+label);
+            int width=clear.getWidth(),height=clear.getHeight(),changed=0,out=0,maxDiff=0;
+            int[] neutral=new int[width],effect=new int[width];
+            for(int y=Math.max(0,loc[1]-6);y<height-48;y++){
+                clear.getPixels(neutral,0,width,0,y,width,1);
+                blur.getPixels(effect,0,width,0,y,width,1);
+                for(int x=0;x<width;x++){
+                    int n=neutral[x],v=effect[x];
+                    int d=Math.abs((n&255)-(v&255))+Math.abs((n>>8&255)-(v>>8&255))+Math.abs((n>>16&255)-(v>>16&255));
+                    if(d<=5)continue;
+                    if(y>=loc[1] && y<loc[1]+header.getHeight() && x>=loc[0] && x<loc[0]+header.getWidth()){
+                        changed++;maxDiff=Math.max(maxDiff,d);
+                    }else out++;
+                }
+            }
+            result.putString(label+"Bounds",Arrays.toString(loc)+" "+header.getWidth()+"x"+header.getHeight()
+                    +" inside="+changed+" outside="+out+" maxDiff="+maxDiff);
+            BitmapSave(clear,clear.getWidth(),clear.getHeight(),"dock59-"+label+"-clear");
+            BitmapSave(blur,blur.getWidth(),blur.getHeight(),"dock59-"+label+"-frost");
+            require(changed>15 && maxDiff>12 && out==0,"frost visible only inside original toolbar "+label);
+        }finally{
+            if(clear!=null)clear.recycle();if(blur!=null)blur.recycle();
+            ui(()->{list.setVerticalScrollBarEnabled(scrollbar);return null;});
+        }
+    }
+    private void checkFrostArea62(Object owner,String barName,Object viewport,boolean enabled)throws Exception{
+        await(()->{
+            Object bar=field(owner,barName);
+            return field(bar,"viewport")==viewport && ((boolean)field(bar,"frosted"))==enabled;
+        },"right frost viewport/mask "+barName+" "+enabled);
+    }
+    private void checkBrowseFrost62(String entry,int bit,Object owner,String barName,Object viewport,
+                                   SharedPreferences prefs,int mask)throws Exception{
+        Class<?> cls=activity.getClass();
+        ui(()->{method(cls,entry).invoke(activity);return null;});
+        checkFrostArea62(owner,barName,viewport,(mask&bit)!=0);
+        ui(()->{
+            prefs.edit().putInt("frostAreas",mask^bit).commit();
+            method(cls,"refreshFrostedHeaders").invoke(activity);return null;
+        });
+        checkFrostArea62(owner,barName,viewport,(mask&bit)==0);
+        ui(()->{prefs.edit().putInt("frostAreas",mask).commit();method(cls,"refreshFrostedHeaders").invoke(activity);return null;});
+    }
+    private void frostAreas62(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> prior=prefs.getAll();
+        prefs.edit().remove("frostAreas").putInt("launchTab",0).putBoolean("dockPlaylist",true)
+                .putString("dockTarget","local:0").putString("dockTitle","我喜欢").commit();
+        try{
+            bindAndLaunch();
+            Class<?> cls=activity.getClass();
+            android.view.View settings=(android.view.View)field(activity,"settings");
+            android.widget.ScrollView scroll=(android.widget.ScrollView)field(settings,"scroll");
+            android.view.ViewGroup content=(android.view.ViewGroup)field(settings,"content");
+            ui(()->{method(cls,"drawerSettings",int.class).invoke(activity,4);return null;});
+            await(()->named(content,"顶栏渐进模糊 · 可多选")!=null,"settings frost section rendered");
+            android.view.View heading=named(content,"顶栏渐进模糊 · 可多选");
+            android.view.View group=content.getChildAt(content.indexOfChild(heading)+1);
+            String[] labels={"设置","首页","发现","个人","固定","搜索","普通歌单","曲库与历史","下载记录"};
+            int mask=511;
+            for(String name:labels)require(named(group,name).isSelected(),"all scopes default selected");
+            checkFrostArea62(settings,"header",scroll,true);
+            for(int i=0;i<labels.length;i++){
+                tapNamed(group,labels[i]);mask^=1<<i;
+                require(prefs.getInt("frostAreas",-1)==mask,"independent disable "+labels[i]);
+                for(int j=0;j<labels.length;j++)require(named(group,labels[j]).isSelected()==((mask&(1<<j))!=0),"check state follows bit");
+            }
+            checkFrostArea62(settings,"header",scroll,false);
+            for(int i:new int[]{0,1,3,4,5,7,8}){
+                tapNamed(group,labels[i]);mask|=1<<i;
+                require(prefs.getInt("frostAreas",-1)==mask,"independent enable "+labels[i]);
+            }
+            checkFrostArea62(settings,"header",scroll,true);
+            ui(()->{method(cls,"closeSettings").invoke(activity);return null;});
+            Object discover=field(activity,"discover"),songs=field(activity,"songs");
+            Object dl=field(activity,"downloadPage");
+            checkBrowseFrost62("restoreDailyHome",2,activity,"header",field(activity,"home"),prefs,mask);
+            checkBrowseFrost62("openPlaylists",8,activity,"header",field(activity,"playlists"),prefs,mask);
+            checkBrowseFrost62("openDiscover",4,discover,"header",field(discover,"list"),prefs,mask);
+            checkBrowseFrost62("openLibrary",128,activity,"header",songs,prefs,mask);
+            checkBrowseFrost62("downloadHistory",256,activity,"header",method(dl.getClass(),"scrollList").invoke(dl),prefs,mask);
+            checkBrowseFrost62("openDockPlaylist",16,activity,"header",songs,prefs,mask);
+            ui(()->{method(cls,"openList",long.class,boolean.class).invoke(activity,0L,false);return null;});
+            checkFrostArea62(activity,"header",songs,(mask&128)!=0); // ordinary favourites use library, not Dock policy
+            ui(()->{
+                prefs.edit().putInt("frostAreas",maskForLibraryOff62(prefs)).commit();
+                method(cls,"refreshFrostedHeaders").invoke(activity);return null;
+            });
+            checkFrostArea62(activity,"header",songs,false);
+            final int saved=mask;
+            ui(()->{
+                prefs.edit().putInt("frostAreas",saved).commit();
+                method(cls,"restoreDailyHome").invoke(activity);
+                ((android.view.View)field(activity,"headerSearch")).performClick();return null;
+            });
+            Object finder=field(activity,"finder");
+            await(()->(boolean)method(finder.getClass(),"open").invoke(finder),"real search overlay opens");
+            checkFrostArea62(activity,"header",field(activity,"home"),false);
+            ui(()->{activity.onBackPressed();return null;});
+            await(()->!(boolean)method(finder.getClass(),"open").invoke(finder),"overlay closes");
+            checkFrostArea62(activity,"header",field(activity,"home"),true);
+            ui(()->{method(cls,"runSearch",String.class,boolean.class).invoke(activity,"QA seam",true);return null;});
+            checkFrostArea62(activity,"searchBar",songs,true);
+            checkBrowseFrost62("restoreDailyHome",2,activity,"header",field(activity,"home"),prefs,saved);
+            boolean landscape=activity.getResources().getConfiguration().orientation==2;
+            turn38(!landscape);
+            require(prefs.getInt("frostAreas",-1)==saved,"scope bits persist through activity recreation");
+            turn38(landscape);
+            require(prefs.getInt("frostAreas",-1)==saved,"scope bits persist on reverse rotation");
+            result.putInt("areasToggled",9);
+            result.putBoolean("independentRouting",true);
+            result.putBoolean("searchOverlayRecovery",true);
+            result.putBoolean("preservedAfterRotation",true);
+        }finally{putBack(prefs,prior,"frostAreas","launchTab","dockPlaylist","dockTarget","dockTitle");}
+    }
+    private void frostTablet62(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> old=prefs.getAll();
+        prefs.edit().putInt("launchTab",0).putInt("animationMode",0).putInt("frostAreas",511)
+                .putBoolean("dockPlaylist",true).putBoolean("dockPlaylistLogo",true)
+                .putInt("hideDockLand",0).putInt("hideDockPort",0)
+                .putBoolean("flowingHeader",false).putBoolean("playlistBackground",false)
+                .putString("dockTarget","local:0").putString("dockTitle","我喜欢").commit();
+        try{
+            bindAndLaunch();
+            android.content.res.Configuration c=activity.getResources().getConfiguration();
+            require(c.smallestScreenWidthDp>=600,"actual tablet-side application configuration");
+            result.putString("tabletLayout",c.screenWidthDp+"x"+c.screenHeightDp+"dp");
+            Object tray=field(activity,"dock");
+            android.view.View tabs=(boolean)method(activity.getClass(),"sideRail").invoke(activity)?
+                    (android.view.View)field(tray,"primary"):(android.view.View)tray;
+            seamRun61=true;
+            checkFrostFixtures59(result,tabs);
+            result.putBoolean("pinnedTabletChromeAndSeams",true);
+        }finally{
+            seamRun61=false;
+            putBack(prefs,old,"launchTab","animationMode","frostAreas","dockPlaylist","dockPlaylistLogo",
+                    "dockTarget","dockTitle","flowingHeader","playlistBackground","hideDockPort","hideDockLand","appearance");
+        }
+    }
+    private static final String[] MIGRATION_KEYS64={"launchTab","dockPlaylist","dockTarget","dockTitle","dockPlaylistNavigation","shrinkPausedCover"};
+    private static final long MIGRATION_TRACK64=8_999_765_764L;
+    private static final String MIGRATION_NAME64="QA signed upgrade 57-64";
+    private void migrationSeed57(Bundle result)throws Exception{
+        bindAndLaunch();
+        long code=context.getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();
+        require(code==20757,"seed must run on signed .57");
+        SharedPreferences sound=context.getSharedPreferences("sound",0), guard=context.getSharedPreferences("qa_signed_migration_57_64",0);
+        require(!guard.contains("state"),"previous migration fixture must be cleaned first");
+        Map<String,?> prior=sound.getAll();
+        org.json.JSONObject state=new org.json.JSONObject();
+        for(String key:MIGRATION_KEYS64)if(prior.containsKey(key))state.put(key,prior.get(key));
+        android.database.sqlite.SQLiteDatabase d=qaDb();
+        Class<?> track=loader.loadClass(context.getPackageName()+".Track");
+        Uri uri=(Uri)field(fixture(track,MIGRATION_TRACK64,MIGRATION_NAME64,2300),"uri");
+        long playlist=-1;
+        boolean seeded=false;
+        try{
+            d.execSQL("INSERT INTO tracks(id,uri,title,artist,album,duration) VALUES(?,?,?,?,?,?)",
+                    new Object[]{MIGRATION_TRACK64,uri.toString(),MIGRATION_NAME64,"QA signed upgrade","",2300});
+            Object source=field(service,"db");
+            playlist=(long)method(source.getClass(),"writePlaylist",long.class,String.class,List.class,boolean.class)
+                    .invoke(source,-1L,MIGRATION_NAME64,Collections.singletonList(MIGRATION_TRACK64),false);
+            require(playlist>0,"native fixture playlist persisted");
+            require(guard.edit().putString("state",state.toString()).putLong("playlist",playlist)
+                    .putString("uri",uri.toString()).commit(),"restoration checkpoint persisted");
+            require(sound.edit().putInt("launchTab",3).putBoolean("dockPlaylist",true)
+                    .putString("dockTarget","local:"+playlist).putString("dockTitle",MIGRATION_NAME64).commit(),"native startup preferences seeded");
+            seeded=true;
+            result.putLong("migrationPlaylist",playlist);
+            result.putLong("migrationTrack",MIGRATION_TRACK64);
+            result.putBoolean("migrationPausePrefOriginallyAbsent",!prior.containsKey("shrinkPausedCover"));
+        }finally{
+            if(!seeded){
+                if(playlist>0)d.delete("playlists","id=?",new String[]{Long.toString(playlist)});
+                d.delete("tracks","id=?",new String[]{Long.toString(MIGRATION_TRACK64)});
+                new File(uri.getPath()).delete();
+                putBack(sound,prior,MIGRATION_KEYS64);guard.edit().clear().commit();
+            }
+        }
+    }
+    private void migrationRead64(Bundle result)throws Exception{
+        bindAndLaunch();
+        long code=context.getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();
+        require(code==20764,"read must run on signed .64");
+        SharedPreferences sound=context.getSharedPreferences("sound",0), guard=context.getSharedPreferences("qa_signed_migration_57_64",0);
+        String saved=guard.getString("state",null), path=guard.getString("uri",null);
+        long id=guard.getLong("playlist",-1);
+        require(saved!=null && path!=null && id>0 && "file".equals(Uri.parse(path).getScheme()),"matching .57 migration checkpoint exists");
+        org.json.JSONObject prior=new org.json.JSONObject(saved);
+        android.database.sqlite.SQLiteDatabase d=qaDb();
+        boolean owned=false;
+        try(android.database.Cursor row=d.rawQuery("SELECT title,uri,duration FROM tracks WHERE id=?",new String[]{Long.toString(MIGRATION_TRACK64)})){
+            require(row.moveToFirst() && MIGRATION_NAME64.equals(row.getString(0)) && path.equals(row.getString(1))
+                    && row.getLong(2)==2300 && new File(Uri.parse(path).getPath()).isFile(),"same native .57 track row and private WAV preserved");
+            owned=true;
+        }finally{
+            if(!owned)result.putBoolean("migrationGuardRetained",true);
+        }
+        try{
+            require(sound.getInt("launchTab",-1)==3 && sound.getBoolean("dockPlaylist",false)
+                    && ("local:"+id).equals(sound.getString("dockTarget",""))
+                    && MIGRATION_NAME64.equals(sound.getString("dockTitle","")),"original .57 startup route preserved");
+            require(prior.has("dockPlaylistNavigation")==sound.contains("dockPlaylistNavigation")
+                    && (!prior.has("dockPlaylistNavigation") || prior.getBoolean("dockPlaylistNavigation")
+                        ==sound.getBoolean("dockPlaylistNavigation",true)),"legacy navigation preference not manufactured by QA");
+            if(!prior.has("shrinkPausedCover")){
+                require(!sound.contains("shrinkPausedCover") && !sound.getBoolean("shrinkPausedCover",false),"new pause-cover preference defaults off without a migrated setting");
+                result.putBoolean("migrationPauseDefaultOff",true);
+            }
+            checkDockChrome(false,sound.getBoolean("dockPlaylistLogo",true),true);
+            Object playlist=method(service.getClass(),"playlist",long.class).invoke(service,id);
+            require(playlist!=null && ((List<?>)field(playlist,"ids")).contains(MIGRATION_TRACK64),"same native playlist membership survived upgrade");
+            android.widget.ListView list=(android.widget.ListView)field(activity,"songs");
+            await(()->list.isShown() && list.getCount()==1,"same fixture opened via fixed startup route");
+            result.putLong("migrationPlaylist",id);result.putLong("migrationTrack",MIGRATION_TRACK64);
+            result.putBoolean("migrationSigned57To64DataAndStartup",true);
+        }finally{
+            d.delete("playlists","id=? AND name=?",new String[]{Long.toString(id),MIGRATION_NAME64});
+            d.delete("tracks","id=? AND title=? AND uri=?",new String[]{Long.toString(MIGRATION_TRACK64),MIGRATION_NAME64,path});
+            new File(Uri.parse(path).getPath()).delete();
+            Map<String,Object> restore=new HashMap<>();
+            for(String key:MIGRATION_KEYS64)if(prior.has(key))restore.put(key,prior.get(key));
+            putBack(sound,restore,MIGRATION_KEYS64);
+            guard.edit().clear().commit();
+        }
+    }
+    private void songCover64(Bundle result)throws Exception{
+        bindAndLaunch();
+        String pkg=context.getPackageName();
+        Class<?> cls=loader.loadClass(pkg+".SongCovers");
+        Class<?> type=loader.loadClass(pkg+".Track");
+        Constructor<?> ctor=cls.getDeclaredConstructor(activity.getClass());ctor.setAccessible(true);
+        Object covers=ctor.newInstance(activity);
+        Object a=fixture(type,8_999_764_003L,"cover race A",1800),
+               b=fixture(type,8_999_764_003L,"cover race B",1800);
+        ExecutorService disk=(ExecutorService)field(covers,"disk");
+        CountDownLatch holding=new CountDownLatch(1),blocked=new CountDownLatch(1);
+        disk.execute(()->{blocked.countDown();try{holding.await();}catch(InterruptedException e){Thread.currentThread().interrupt();}});
+        require(blocked.await(3,TimeUnit.SECONDS),"no real disk/network completion can race the controlled fixture");
+        final android.graphics.Bitmap[] images={android.graphics.Bitmap.createBitmap(12,12,android.graphics.Bitmap.Config.ARGB_8888),
+                               android.graphics.Bitmap.createBitmap(12,12,android.graphics.Bitmap.Config.ARGB_8888)};
+        images[0].eraseColor(0xffed247a);images[1].eraseColor(0xff00839c);
+        try{
+            ui(()->{
+                Method bind=method(cls,"bind",android.widget.ImageView.class,type);
+                android.widget.ImageView recycled=new android.widget.ImageView(activity),
+                        keeper=new android.widget.ImageView(activity), second=new android.widget.ImageView(activity);
+                recycled.setImageBitmap(images[1]);
+                Map<?,?> pending=(Map<?,?>)field(covers,"pending"),bindings=(Map<?,?>)field(covers,"bindings");
+                bind.invoke(covers,recycled,a);
+                require(recycled.getDrawable()!=null && !(recycled.getDrawable() instanceof android.graphics.drawable.BitmapDrawable),
+                        "recycled first row immediately gets its placeholder");
+                bind.invoke(covers,keeper,a);
+                Object keyA=bindings.get(recycled),jobA=pending.get(keyA);
+                require(keyA.equals(bindings.get(keeper)) && pending.size()==1 && jobA!=null
+                        && ((Set<?>)field(jobA,"targets")).size()==2,"same key deduplicates two live image views");
+                bind.invoke(covers,recycled,b);
+                bind.invoke(covers,second,b);
+                Object keyB=bindings.get(recycled),jobB=pending.get(keyB);
+                require(!keyA.equals(keyB)&&keyB.equals(bindings.get(second))&&pending.size()==2
+                        && ((Set<?>)field(jobA,"targets")).size()==1 && ((Set<?>)field(jobB,"targets")).size()==2
+                        && !(recycled.getDrawable() instanceof android.graphics.drawable.BitmapDrawable),
+                        "same id with different underlying URI is newly placeholder bound and isolated");
+                Method finish=method(jobA.getClass(),"finish",android.graphics.Bitmap.class,boolean.class);
+                finish.invoke(jobA,images[0],false);
+                require(((android.graphics.drawable.BitmapDrawable)keeper.getDrawable()).getBitmap()==images[0]
+                        && !(recycled.getDrawable() instanceof android.graphics.drawable.BitmapDrawable),
+                        "late A reaches only the interested row, never the recycled B row");
+                finish.invoke(jobB,images[1],false);
+                require(((android.graphics.drawable.BitmapDrawable)recycled.getDrawable()).getBitmap()==images[1]
+                        && ((android.graphics.drawable.BitmapDrawable)second.getDrawable()).getBitmap()==images[1]
+                        && pending.isEmpty(),"current B draws on both views and clears jobs");
+                return null;
+            });
+            result.putBoolean("cover64PlaceholderDifferentSourceLateReplyAndDedup",true);
+        }finally{
+            ui(()->{method(cls,"close").invoke(covers);return null;});
+            holding.countDown();
+            for(Object t:new Object[]{a,b})new File(((Uri)field(t,"uri")).getPath()).delete();
+        }
+    }
+    private boolean discoverMotionRun64;
+    private boolean discoverRetireRun65;
+    private boolean discoverFlingRun65;
+    private boolean discoverGestureRun66;
+    private boolean discoverColdGestureRun66;
+    private boolean discoverCornerRun67;
+    private boolean discoverReturnMotionRun67;
+    private boolean discoverHeldCornerRun67;
+    private boolean discoverTopGestureRun66;
+    @SuppressWarnings("unchecked")
+    private void discoverPortraitSeam64(Bundle result)throws Exception{
+        SharedPreferences p=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> old=p.getAll();
+        p.edit().putInt("launchTab",0).putInt("animationMode",0).putInt("frostAreas",511)
+                .putBoolean("flowingHeader",false).putBoolean("recommend",false).putBoolean("playlistBackground",false).commit();
+        try{
+            bindAndLaunch();
+            if(activity.getResources().getConfiguration().orientation!=1)turn38(false);
+            android.content.res.Configuration cfg=activity.getResources().getConfiguration();
+            require(discoverGestureRun66 || cfg.orientation==1 && cfg.screenWidthDp>=312 && cfg.screenWidthDp<=430,"compact portrait geometry");
+            long code=context.getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();
+            result.putString("seam64Viewport",cfg.screenWidthDp+"x"+cfg.screenHeightDp+"dp code="+code);
+            Class<?> cls=activity.getClass(), track=loader.loadClass(context.getPackageName()+".Track");
+            Object discover=field(activity,"discover");
+            android.widget.ListView list=(android.widget.ListView)field(discover,"list");
+            android.view.View toolbar=(android.view.View)field(discover,"header");
+            ArrayList<Object> tracks=new ArrayList<>();
+            for(int i=0;i<26;i++){
+                Object t=savedFixture(track,7_649_800L+i);
+                if(discoverColdGestureRun66){
+                    String url="https://qa.invalid/discover-cold-v66/"+i;
+                    setField(t,"artworkUrl",url);setField(t,"title","冷启动 Cold "+i);
+                    Class<?> store=loader.loadClass(context.getPackageName()+".CoverStore");
+                    Field memory=store.getDeclaredField("MEMORY");memory.setAccessible(true);
+                    android.util.LruCache<String,android.graphics.Bitmap> covers=(android.util.LruCache<String,android.graphics.Bitmap>)memory.get(null);
+                    android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(64,64,android.graphics.Bitmap.Config.ARGB_8888);
+                    int[] colors={0xfff01981,0xff43cdb9,0xff633bea,0xfffe9a2b};
+                    int[] pixels=new int[4096];
+                    int color=colors[i%4];
+                    for(int y=0;y<64;y++)for(int x=0;x<64;x++){
+                        int line=(x/8+y/13)%2==0?0:0x00101010;
+                        pixels[y*64+x]=(x>9&&x<13)?0xfffafeee:color^line;
+                    }
+                    image.setPixels(pixels,0,64,0,0,64,64);
+                    covers.put("768:"+url,image);covers.put("256:"+url,image);
+                }
+                method(track,"membership",boolean.class).invoke(t,true);tracks.add(t);
+            }
+            ui(()->{
+                ((android.util.LruCache<String,List<?>>)field(discover,"pages")).put("feed:0",tracks);
+                method(cls,"openDiscover").invoke(activity);
+                method(discover.getClass(),"reload",boolean.class).invoke(discover,false);
+                list.setVerticalScrollBarEnabled(false);return null;
+            });
+            await(()->toolbar.isShown() && list.isShown() && list.getCount()>=25 && (boolean)field(toolbar,"frosted"),"native portrait Discover feed");
+            if(discoverTopGestureRun66){discoverTopGesture66(toolbar,list,code,result);return;}
+            if(discoverReturnMotionRun67){discoverReturnMotion67(toolbar,list,code,result);return;}
+            if(discoverHeldCornerRun67){discoverHeldCorner67(toolbar,list,code,result);return;}
+            if(discoverRetireRun65){discoverRetire65(toolbar,list,code,result);return;}
+            int[] indices=discoverMotionRun64?new int[]{4}:new int[]{4,4,5,4};
+            int[] clips={25,42,25,25};
+            for(int i=0;i<indices.length;i++){
+                int row=indices[i],clip=Math.round(clips[i]*list.getResources().getDisplayMetrics().density);
+                ui(()->{list.setSelectionFromTop(row,-clip);return null;});
+                await(()->list.getFirstVisiblePosition()==row && Math.abs(list.getChildAt(0).getTop()+clip)<=2,"exact held join position");
+                discoverFrame64(toolbar,list,code,i,row,result);
+            }
+        }finally{putBack(p,old,"frostAreas","launchTab","animationMode","flowingHeader","recommend","playlistBackground");}
+    }
+    private void discoverRetire65(android.view.View bar,android.widget.ListView list,long code,Bundle result)throws Exception{
+        float density=list.getResources().getDisplayMetrics().density;
+        final Map<Integer,android.graphics.drawable.BitmapDrawable> artByPosition=new HashMap<>();
+        final Map<android.widget.ImageView,android.graphics.drawable.Drawable> originals=new java.util.IdentityHashMap<>();
+        final int[] colors={0xfff01981,0xff43cdb9,0xff633bea,0xfffe9a2b};
+        android.view.ViewTreeObserver.OnPreDrawListener decorate=()->{
+            for(int i=0;i<list.getChildCount();i++){
+                android.view.View row=list.getChildAt(i);
+                if(!row.getClass().getSimpleName().equals("SongRow"))continue;
+                int index=list.getFirstVisiblePosition()+i;
+                try{
+                    android.widget.ImageView art=(android.widget.ImageView)field(row,"art");
+                    if(!originals.containsKey(art))originals.put(art,art.getForeground());
+                    android.graphics.drawable.BitmapDrawable overlay=artByPosition.get(index);
+                    if(overlay==null){
+                        android.graphics.Bitmap b=android.graphics.Bitmap.createBitmap(64,64,android.graphics.Bitmap.Config.ARGB_8888);
+                        int base=colors[index%4];
+                        int[] pixels=new int[4096];
+                        for(int y=0;y<64;y++)for(int x=0;x<64;x++){
+                            int d=(int)(12*Math.sin(x*.31)+9*Math.cos(y*.28)) + ((x/7+y/11)%2)*12-10;
+                            pixels[y*64+x]=android.graphics.Color.rgb(
+                                    Math.max(0,Math.min(255,(base>>16&255)+d)),Math.max(0,Math.min(255,(base>>8&255)+d)),
+                                    Math.max(0,Math.min(255,(base&255)+d)));
+                        }
+                        b.setPixels(pixels,0,64,0,0,64,64);
+                        overlay=new android.graphics.drawable.BitmapDrawable(list.getResources(),b);
+                        artByPosition.put(index,overlay);
+                    }
+                    if(art.getForeground()!=overlay){art.setForeground(overlay);bar.invalidate();}
+                }catch(Exception e){throw new IllegalStateException("decorate native Discover SongRow",e);}
+            }
+            return true;
+        };
+        int[] approach={22,10,6,4,3,3,3,3,4,5,3,4,4,4,6,18,54,0,0,-6,-6,-12,-28,-44,-6,0};
+        List<String> trajectory=new ArrayList<>();
+        boolean crossover=false,reentry=false;
+        int lostAt=-1,predecessor=-1,previous=-1;
+        boolean beforeVisible=false;
+        ui(()->{
+            list.setSelectionFromTop(4,discoverColdGestureRun66?-Math.round(30*density):0);
+            if(!discoverColdGestureRun66)list.getViewTreeObserver().addOnPreDrawListener(decorate);
+            return null;
+        });
+        try{
+            await(()->list.getFirstVisiblePosition()==4 && list.getChildCount()>0,"native Discover runway");
+            Thread.sleep(370);
+            if(discoverFlingRun65){discoverFling65(list,code,result);return;}
+            if(discoverGestureRun66){discoverGesture66(bar,list,code,result);return;}
+            for(int i=0;i<approach.length;i++){
+                int step=Math.round(approach[i]*density);
+                if(step!=0)ui(()->{list.scrollListBy(step);return null;});
+                Thread.sleep(i==13||i==14?150:45);
+                int[] q=ui(()->{
+                    int[] h=new int[2],a=new int[2];bar.getLocationOnScreen(h);
+                    android.view.View first=list.getChildAt(0);
+                    android.widget.ImageView art=(android.widget.ImageView)field(first,"art");
+                    art.getLocationOnScreen(a);
+                    android.widget.ImageView next=(android.widget.ImageView)field(list.getChildAt(1),"art");
+                    int[] witness=new int[2];next.getLocationOnScreen(witness);
+                    return new int[]{list.getFirstVisiblePosition(),first.getTop(),h[0],h[1],bar.getWidth(),
+                            bar.getHeight(),a[0],a[1],art.getWidth(),art.getHeight(),witness[0]+next.getWidth()/2,witness[1]};
+                });
+                int retired=q[0]-1;
+                android.graphics.Bitmap frame=null;
+                int seenY=-1,attempts=0,expected=colors[(q[0]+1)%4];
+                long sampledAt=android.os.SystemClock.uptimeMillis();
+                for(;attempts<9;attempts++){
+                    if(frame!=null)frame.recycle();
+                    frame=getUiAutomation().takeScreenshot();
+                    if(frame!=null){
+                        seenY=retireWitness65(frame,q[10],q[11],expected);
+                        if(seenY>=0 && Math.abs(seenY-q[11])<=2)break;
+                    }
+                    Thread.sleep(65);
+                }
+                if(frame==null || seenY<0 || Math.abs(seenY-q[11])>2){
+                    if(frame!=null)frame.recycle();
+                    throw new AssertionError("compositor did not show expected native second row at "+Arrays.toString(q)+" seen="+seenY);
+                }
+                int[] area=new int[4];
+                try{
+                    int start=q[6]+q[8]/5,end=q[6]+q[8]*4/5;
+                    for(int y=q[3]+Math.round(.28f*q[5]);y<q[3]+q[5]-3;y++)for(int x=start;x<end;x++){
+                        int c=frame.getPixel(x,y),r=c>>16&255,g=c>>8&255,b=c&255;
+                        if(r-g>40 && b-g>25 && r-b>20)area[0]++;
+                        else if(g-r>27 && b-r>21)area[1]++;
+                        else if(b-r>32 && b-g>37)area[2]++;
+                        else if(r-b>64 && r-g>33)area[3]++;
+                    }
+                    BitmapSave(frame,frame.getWidth(),frame.getHeight(),"discover-retire65-"+code+"-"+i);
+                }finally{frame.recycle();}
+                if(previous>=0 && q[0]>previous)crossover=true;
+                boolean inMatchedRun=step>=0 && q[0]==previous && retired==predecessor;
+                int hits=area[Math.floorMod(retired,4)];
+                if(!inMatchedRun){lostAt=-1;beforeVisible=false;}
+                if(inMatchedRun && beforeVisible && hits<12 && lostAt<0)lostAt=i;
+                if(inMatchedRun && lostAt>=0 && hits>45)reentry=true;
+                if(hits>45)beforeVisible=true;
+                String state="step="+step+" geom="+Arrays.toString(q)+" retired="+retired+
+                        " paletteHits="+Arrays.toString(area)+" predecessorHits="+hits
+                        +" witnessY="+seenY+" attempts="+(attempts+1)+" sampleMs="+(android.os.SystemClock.uptimeMillis()-sampledAt);
+                result.putString(String.format(Locale.ROOT,"retire65-%02d",i),state);
+                trajectory.add(state);
+                previous=q[0];predecessor=retired;
+            }
+            result.putInt("retire65Frames",approach.length);
+            result.putBoolean("retire65FirstRowAdvanced",crossover);
+            result.putBoolean("retire65PossibleAbruptReentry",reentry);
+            result.putString("retire65Method","ListView.scrollListBy incremental forward, fast advance, held frames and reverse / physical compositor captures");
+            require(crossover,"native row retirement actually crossed firstVisiblePosition");
+        }finally{
+            ui(()->{
+                list.getViewTreeObserver().removeOnPreDrawListener(decorate);
+                for(Map.Entry<android.widget.ImageView,android.graphics.drawable.Drawable> item:originals.entrySet())
+                    item.getKey().setForeground(item.getValue());
+                return null;
+            });
+        }
+    }
+    private void discoverTopGesture66(android.view.View bar,android.widget.ListView list,long code,Bundle result)throws Exception{
+        final float density=list.getResources().getDisplayMetrics().density;
+        final int count=ui(list::getCount);
+        final Object firstSong=ui(()->list.getItemAtPosition(list.getHeaderViewsCount()));
+        require(firstSong!=null,"native top first song identity");
+        ui(()->{list.setSelectionFromTop(0,0);return null;});
+        await(()->list.getChildCount()>0 && list.getFirstVisiblePosition()==0 && list.getChildAt(0).getTop()==0,
+                "exact Discover top before gesture");
+        Thread.sleep(360);
+        final int[] box=ui(()->{int[] v=new int[2],h=new int[2];list.getLocationOnScreen(v);bar.getLocationOnScreen(h);
+            return new int[]{v[0],v[1],list.getWidth(),list.getHeight(),h[0],h[1],bar.getWidth(),bar.getHeight()};});
+        String prefix="gesture66-"+code+"-top-";
+        snapshot51(prefix+"anchor");
+        final float x=box[0]+box[2]*.55f, y=box[1]+box[3]*.65f;
+        final long down=android.os.SystemClock.uptimeMillis();
+        int mid;
+        sendMotion66(down,x,y,MotionEvent.ACTION_DOWN,false);
+        try{
+            sendMotion66(down,x,y-10*density,MotionEvent.ACTION_MOVE,false);
+            for(int d=14;d<=30;d+=4){
+                Thread.sleep(23);sendMotion66(down,x,y-d*density,MotionEvent.ACTION_MOVE);
+            }
+            await(()->list.getFirstVisiblePosition()==0 && list.getChildAt(0).getTop()<0,"actual small upward scroll, header still first");
+            mid=ui(()->list.getChildAt(0).getTop());
+            require(mid>=-Math.round(34*density),"small gesture stays near top");
+            snapshot51(prefix+"up");
+            for(int d=26;d>=0;d=Math.max(-1,d-4)){
+                Thread.sleep(23);sendMotion66(down,x,y-d*density,MotionEvent.ACTION_MOVE);
+            }
+            sendMotion66(down,x,y,MotionEvent.ACTION_MOVE);
+        }finally{sendMotion66(down,x,y,MotionEvent.ACTION_UP);}
+        await(()->list.getChildCount()>0 && list.getFirstVisiblePosition()==0 && list.getChildAt(0).getTop()==0,
+                "same real drag reversed to exact top");
+        Thread.sleep(450);
+        require(ui(()->list.isShown() && bar.isShown() && list.getCount()==count
+                && list.getItemAtPosition(list.getHeaderViewsCount())==firstSong
+                && list.getFirstVisiblePosition()==0 && list.getChildAt(0).getTop()==0),
+                "reversal keeps original feed, first song and top position; no selection/replacement");
+        snapshot51(prefix+"settled");
+        java.io.File captures=context.getExternalFilesDir("accept38");
+        android.graphics.Bitmap before=android.graphics.BitmapFactory.decodeFile(new java.io.File(captures,prefix+"anchor.png").getPath());
+        android.graphics.Bitmap after=android.graphics.BitmapFactory.decodeFile(new java.io.File(captures,prefix+"settled.png").getPath());
+        require(before!=null && after!=null,"physical top frames readable");
+        int changed=0, checked=0;
+        try{
+            // Keep status and system bars out; sample only the real header footprint.
+            for(int yy=box[5]+Math.max(0,box[7]/6);yy<box[5]+box[7];yy+=2)
+                for(int xx=box[4];xx<box[4]+box[6];xx+=3){
+                    int a=before.getPixel(xx,yy), b=after.getPixel(xx,yy);
+                    if(Math.max(Math.abs((a>>16&255)-(b>>16&255)),
+                        Math.max(Math.abs((a>>8&255)-(b>>8&255)),Math.abs((a&255)-(b&255))))>12)changed++;
+                    checked++;
+                }
+        }finally{before.recycle();after.recycle();}
+        result.putString("gesture66Top","0/0>0/"+mid+">0/0 same-first-song=true headerChanged="+changed+"/"+checked);
+        require(checked>0 && changed*200<checked,"returned header has no material stale artwork or text");
+    }
+    private void discoverHeldCorner67(android.view.View bar,android.widget.ListView list,long code,Bundle result)throws Exception{
+        float dp=list.getResources().getDisplayMetrics().density;
+        int anchor=-Math.round(30*dp);
+        ui(()->{list.setSelectionFromTop(4,anchor);return null;});
+        await(()->list.getChildCount()>1 && list.getFirstVisiblePosition()==4 && list.getChildAt(0).getTop()==anchor
+                && list.getAlpha()>.999f,"native held-gesture anchor");
+        Thread.sleep(370);
+        int[] vp=ui(()->{
+            int[] l=new int[2],b=new int[2];list.getLocationOnScreen(l);bar.getLocationOnScreen(b);
+            return new int[]{l[0],l[1],list.getWidth(),list.getHeight(),b[0],b[1],bar.getWidth(),bar.getHeight()};
+        });
+        final String prefix="heldCorner67-"+code+"-";
+        float x=vp[0]+vp[2]*.55f,y=vp[1]+vp[3]*.35f;
+        int moved=Math.round(10*dp);
+        long down=android.os.SystemClock.uptimeMillis();
+        sendMotion66(down,x,y,MotionEvent.ACTION_DOWN,false);
+        try{
+            sendMotion66(down,x,y+moved,MotionEvent.ACTION_MOVE,false);
+            int[] q=heldCornerState67(list,vp);
+            for(int i=0;i<44 && q[0]==4 && q[1]<-2;i++){
+                // While far from the seam, take a bounded step; near it use single physical pixels.
+                int step=Math.max(1,Math.min(Math.round(5*dp),(-q[1]-2)/2));
+                moved+=step;
+                sendMotion66(down,x,y+moved,MotionEvent.ACTION_MOVE);
+                Thread.sleep(45);
+                q=heldCornerState67(list,vp);
+            }
+            require(q[0]==4&&q[1]>=-2&&q[1]<=0,"same touch remains at last pre-attachment native pixel "+Arrays.toString(q));
+            Thread.sleep(270);
+            int[] before=heldCornerState67(list,vp);
+            snapshot51(prefix+"late-unmounted");
+            require(Arrays.equals(before,heldCornerState67(list,vp)),"physical pre-attachment screenshot position held during capture");
+            for(int i=0;i<4;i++){
+                moved+=Math.round(4*dp);
+                sendMotion66(down,x,y+moved,MotionEvent.ACTION_MOVE);
+                Thread.sleep(65);
+            }
+            await(()->list.getFirstVisiblePosition()==3,"same real finger advances and native predecessor attaches");
+            Thread.sleep(190);
+            int[] just=heldCornerState67(list,vp);
+            snapshot51(prefix+"near-mounted");
+            require(Arrays.equals(just,heldCornerState67(list,vp)),"physical early attached screenshot bracket fixed");
+            for(int i=0;i<5;i++){
+                moved+=Math.round(8*dp);
+                sendMotion66(down,x,y+moved,MotionEvent.ACTION_MOVE);
+                Thread.sleep(45);
+            }
+            Thread.sleep(290);
+            int[] nativeArt=heldCornerState67(list,vp);
+            snapshot51(prefix+"mounted");
+            require(nativeArt[0]==3&&Arrays.equals(nativeArt,heldCornerState67(list,vp)),
+                    "same native mounted row and position through capture");
+            result.putString("heldCorner67Viewport",Arrays.toString(vp));
+            result.putString("heldCorner67Before",Arrays.toString(before));
+            result.putString("heldCorner67Near",Arrays.toString(just));
+            result.putString("heldCorner67Mounted",Arrays.toString(nativeArt));
+            result.putString("heldCorner67Method","one actual DOWN and incremental MOVEs then UP, separate physical held screenshot brackets, initial synthetic scroll anchor only");
+        }finally{sendMotion66(down,x,y+moved,MotionEvent.ACTION_UP);}
+    }
+    private int[] heldCornerState67(android.widget.ListView list,int[] viewport)throws Exception{
+        return ui(()->{
+            int p=list.getFirstVisiblePosition();
+            android.view.View row=list.getChildAt(0);
+            int[] at=new int[2];android.view.View thumb=(android.view.View)field(row,"art");thumb.getLocationOnScreen(at);
+            // If p3 is not yet attached, derive its bottom from its successor's exact y and
+            // verified gapless equal-height native row pitch; art remains at the matching x.
+            return new int[]{p,row.getTop(),at[0],at[1]-(p==4?row.getHeight():0),thumb.getWidth(),thumb.getHeight(),row.getHeight()};
+        });
+    }
+    private void discoverReturnMotion67(android.view.View bar,android.widget.ListView list,long code,Bundle result)throws Exception{
+        final float dp=list.getResources().getDisplayMetrics().density;
+        final int offset=-Math.round(4*dp);
+        final android.view.View[] tabs=(android.view.View[])field(activity,"destinations");
+        final android.view.View title=(android.view.View)method(field(activity,"discover").getClass(),"heading")
+                .invoke(field(activity,"discover"));
+        ui(()->{list.setSelectionFromTop(4,offset);return null;});
+        await(()->list.getChildCount()>0&&list.getFirstVisiblePosition()==4&&list.getChildAt(0).getTop()==offset
+                &&list.getAlpha()>.999f&&tabs[0].isShown()&&tabs[1].isSelected(),"settled cold p4 anchor with visible Dock");
+        Thread.sleep(380);
+        final String prefix="return67-"+code+"-";
+        snapshot51(prefix+"anchor");
+        tapDock67(tabs[0]);
+        await(()->tabs[0].isSelected()&&!list.isShown(),"go Home through actual touchscreen Dock");
+        Thread.sleep(420);
+        final List<String> trace=new ArrayList<>();
+        final long t0=android.os.SystemClock.uptimeMillis();
+        android.view.ViewTreeObserver.OnPreDrawListener listener=()->{
+            if(list.isShown() && trace.size()<400)
+                trace.add((android.os.SystemClock.uptimeMillis()-t0)+":"+returnGeometry67(bar,list,title));
+            return true;
+        };
+        ui(()->{bar.getViewTreeObserver().addOnPreDrawListener(listener);return null;});
+        final List<android.graphics.Bitmap> shots=new ArrayList<>();
+        final List<String> stamps=new ArrayList<>();
+        try{
+            tapDock67(tabs[1]);
+            await(()->list.isShown()&&tabs[1].isSelected(),"return via actual Discover Dock item");
+            for(int f=0;f<5;f++){
+                String before=ui(()->returnGeometry67(bar,list,title));
+                long t=android.os.SystemClock.uptimeMillis()-t0;
+                android.graphics.Bitmap shot=getUiAutomation().takeScreenshot();
+                shots.add(shot);
+                stamps.add(t+":"+before+">"+ui(()->returnGeometry67(bar,list,title)));
+                if(list.getAlpha()>.999f && f>=2)break;
+            }
+            await(()->list.getAlpha()>.999f&&Math.abs(list.getTranslationX())<.01f&&Math.abs(list.getTranslationY())<.01f
+                    &&list.getChildCount()>0&&list.getFirstVisiblePosition()==4&&list.getChildAt(0).getTop()==offset,
+                    "Discover return preserves exact native p4 offset through real Dock");
+            Thread.sleep(190);
+            snapshot51(prefix+"settled");
+            result.putString("return67Anchor","position=4 offset="+offset+" final="+ui(()->returnGeometry67(bar,list,title)));
+            result.putString("return67Predraw",ui(()->String.join(";",trace)));
+            result.putString("return67CompositorBrackets",String.join(";",stamps));
+            for(int i=0;i<shots.size();i++){
+                android.graphics.Bitmap shot=shots.get(i);
+                if(shot!=null)BitmapSave(shot,shot.getWidth(),shot.getHeight(),prefix+"frame-"+i);
+            }
+            require(ui(()->trace.stream().anyMatch(line->!line.contains("alpha=1.000,"))),
+                    "genuine native Dock transition had transformed rendered frames");
+        }finally{
+            for(android.graphics.Bitmap shot:shots)if(shot!=null)shot.recycle();
+            ui(()->{bar.getViewTreeObserver().removeOnPreDrawListener(listener);return null;});
+        }
+    }
+    private void tapDock67(android.view.View button)throws Exception{
+        int[] xy=ui(()->{int[] at=new int[2];button.getLocationOnScreen(at);
+            return new int[]{at[0]+button.getWidth()/2,at[1]+button.getHeight()/2};});
+        long down=android.os.SystemClock.uptimeMillis();
+        sendMotion66(down,xy[0],xy[1],MotionEvent.ACTION_DOWN,false);
+        sendMotion66(down,xy[0],xy[1],MotionEvent.ACTION_UP,false);
+    }
+    private String returnGeometry67(android.view.View bar,android.widget.ListView list,android.view.View title){
+        int[] b=new int[2],v=new int[2],h=new int[2];
+        bar.getLocationOnScreen(b);list.getLocationOnScreen(v);title.getLocationOnScreen(h);
+        return String.format(Locale.ROOT,"p=%d/y=%d,alpha=%.3f,tx=%.2f,ty=%.2f,list=%d/%d,bar=%d/%d/%d/%d,title=%d/%d",
+                list.getFirstVisiblePosition(),list.getChildCount()>0?list.getChildAt(0).getTop():0,list.getAlpha(),
+                list.getTranslationX(),list.getTranslationY(),v[0],v[1],b[0],b[1],bar.getWidth(),bar.getHeight(),h[0],h[1]);
+    }
+    private void discoverGesture66(android.view.View bar,android.widget.ListView list,long code,Bundle result)throws Exception{
+        final float density=list.getResources().getDisplayMetrics().density;
+        int[] viewport=ui(()->{
+            int[] v=new int[2],h=new int[2];list.getLocationOnScreen(v);bar.getLocationOnScreen(h);
+            return new int[]{v[0],v[1],list.getWidth(),list.getHeight(),h[0],h[1],bar.getWidth(),bar.getHeight()};
+        });
+        result.putString("gesture66Geometry",Arrays.toString(viewport));
+        final List<String> trace=new ArrayList<>();
+        final long begin=android.os.SystemClock.uptimeMillis();
+        int[] last={-1,Integer.MIN_VALUE};
+        android.view.ViewTreeObserver.OnPreDrawListener listener=()->{
+            if(list.getChildCount()==0)return true;
+            int first=list.getFirstVisiblePosition(),top=list.getChildAt(0).getTop();
+            if(trace.size()<1100&&(last[0]!=first||last[1]!=top)){
+                trace.add((android.os.SystemClock.uptimeMillis()-begin)+":"+first+"/"+top);
+                last[0]=first;last[1]=top;
+            }
+            return true;
+        };
+        ui(()->{list.getViewTreeObserver().addOnPreDrawListener(listener);return null;});
+        try{
+            if(discoverColdGestureRun66){
+                int startY=ui(()->list.getChildAt(0).getTop());
+                require(startY<0 && ui(list::getFirstVisiblePosition)==4,"restored cold anchor");
+                snapshot51("gesture66-"+code+"-cold-anchor");
+                if(discoverCornerRun67)cornerPreview67(bar,list,code,viewport,result);
+                gestureLeg66(list,viewport,code,"cold-reverse",-Math.min((int)(83*density),viewport[3]/4),1150,8,result);
+                require(ui(list::getFirstVisiblePosition)<=3,"first real drag exposes previously unattached predecessor");
+                snapshot51("gesture66-"+code+"-cold-settled");
+                if(discoverCornerRun67)cornerMounted67(list,code,viewport,result);
+                result.putString("gesture66ColdAnchor","row=4 startY="+startY+" final="+ui(list::getFirstVisiblePosition));
+                result.putString("gesture66ColdArtwork","native CoverStore memory slots seeded before navigation; no mounted overlay");
+                result.putString("gesture66Predraw",ui(()->String.join(",",trace)));
+                return;
+            }
+            gestureLeg66(list,viewport,code,"out",Math.min((int)(310*density),viewport[3]/2),950,7,result);
+            int out=ui(list::getFirstVisiblePosition);
+            gestureLeg66(list,viewport,code,"slow-reverse",-Math.min((int)(180*density),viewport[3]/3),1250,10,result);
+            int slow=ui(list::getFirstVisiblePosition);
+            gestureLeg66(list,viewport,code,"fast-reverse",-Math.min((int)(125*density),viewport[3]/4),225,5,result);
+            gestureLeg66(list,viewport,code,"micro-out",Math.round(18*density),400,4,result);
+            gestureLeg66(list,viewport,code,"micro-back",-Math.round(18*density),390,4,result);
+            result.putString("gesture66NativeRows","out="+out+" slow="+slow+" final="+ui(list::getFirstVisiblePosition));
+            result.putString("gesture66Predraw",ui(()->String.join(",",trace)));
+            require(out>=7 && slow<out && ui(()->trace.size())>=16,"actual attached native rows advance and reverse");
+        }finally{ui(()->{list.getViewTreeObserver().removeOnPreDrawListener(listener);return null;});}
+    }
+    private void cornerPreview67(android.view.View bar,android.widget.ListView list,long code,int[] viewport,Bundle result)throws Exception{
+        int[] art=ui(()->{
+            android.view.View first=list.getChildAt(0);
+            android.view.View thumb=(android.view.View)field(first,"art");
+            return new int[]{first.getTop(),first.getHeight(),thumb.getLeft(),thumb.getTop(),thumb.getWidth(),thumb.getHeight()};
+        });
+        result.putString("corner67PreviewGeometry",Arrays.toString(art));
+        // Offscreen source ground truth, before any reverse touch could attach p3.
+        Object rec=ui(()->{
+            for(Object row:(Iterable<?>)field(bar,"previews"))
+                if(((Number)field(row,"position")).intValue()==3)return row;
+            return null;
+        });
+        require(rec!=null,"actual pre-attachment predecessor cached by frosted toolbar");
+        Object source;
+        try{source=field(rec,"picture");}catch(NoSuchFieldException e){source=null;}
+        if(source instanceof android.graphics.Picture){
+            android.graphics.Bitmap sample=android.graphics.Bitmap.createBitmap(viewport[2],art[1],android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas=new android.graphics.Canvas(sample);
+            canvas.drawPicture((android.graphics.Picture)source);
+            int[] corners=cornerPurples67(sample,art[2],art[3],art[4],art[5]);
+            try{BitmapSave(sample,sample.getWidth(),sample.getHeight(),"corner67-"+code+"-preview-source");}
+            finally{sample.recycle();}
+            result.putString("corner67PreviewSource",Arrays.toString(corners));
+        }else result.putString("corner67PreviewSource","not a software Picture");
+        snapshot51("corner67-"+code+"-pre-attachment");
+    }
+    private int[] cornerPurples67(android.graphics.Bitmap image,int x,int y,int w,int h){
+        int side=Math.max(2,Math.round(w*.07f)),left=0,right=0,body=0;
+        for(int yy=1;yy<=side;yy++)for(int xx=1;xx<=side;xx++){
+            if(purple67(image.getPixel(x+xx,y+h-1-yy)))left++;
+            if(purple67(image.getPixel(x+w-1-xx,y+h-1-yy)))right++;
+            if(purple67(image.getPixel(x+w/2+xx,y+h/2+yy)))body++;
+        }
+        return new int[]{left,right,body,side*side};
+    }
+    private void wideThumb67(Bundle result)throws Exception{
+        bindAndLaunch();
+        long code=context.getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();
+        Class<?> track=loader.loadClass(context.getPackageName()+".Track");
+        Class<?> toolbar=loader.loadClass(context.getPackageName()+".PlaylistHeader");
+        Object song=savedFixture(track,7_649_899L);
+        android.widget.FrameLayout root=(android.widget.FrameLayout)field(activity,"root");
+        float dp=root.getResources().getDisplayMetrics().density;
+        android.widget.ImageView thumb=ui(()->{
+            android.widget.ImageView iv=(android.widget.ImageView)method(activity.getClass(),"image",int.class).invoke(activity,9);
+            iv.setImageDrawable(new android.graphics.drawable.ColorDrawable(0xff633bea));
+            android.widget.FrameLayout.LayoutParams box=new android.widget.FrameLayout.LayoutParams(1,1);
+            box.leftMargin=Math.round(30*dp);box.topMargin=Math.round(176*dp);
+            root.addView(iv,box);
+            return iv;
+        });
+        try{
+            for(int i=0;i<3;i++){
+                boolean wide=i==1;
+                ui(()->{setField(song,"video",wide);
+                    method(activity.getClass(),"sizeThumbnail",android.widget.ImageView.class,track,int.class).invoke(activity,thumb,song,48);
+                    return null;});
+                int width=Math.round((wide?72:48)*dp),height=wide?Math.round(width*9f/16):width;
+                await(()->thumb.getWidth()==width&&thumb.getHeight()==height,"native reused thumbnail dimensions");
+                Thread.sleep(260);
+                android.graphics.Picture src=ui(()->(android.graphics.Picture)method(toolbar,"record",android.view.View.class,
+                        int.class,int.class).invoke(null,thumb,width,height));
+                require(src!=null,"native Picture recording from actual cover ImageView");
+                android.graphics.Bitmap pic=android.graphics.Bitmap.createBitmap(width,height,android.graphics.Bitmap.Config.ARGB_8888);
+                int[] xy=ui(()->{int[] at=new int[2];thumb.getLocationOnScreen(at);return at;});
+                android.graphics.Bitmap gpu=getUiAutomation().takeScreenshot();
+                try{
+                    new android.graphics.Canvas(pic).drawPicture(src);
+                    int[] a=cornerPurples67(pic,0,0,width,height),b=cornerPurples67(gpu,xy[0],xy[1],width,height);
+                    result.putString("wideThumb67-"+i,width+"x"+height+" source="+Arrays.toString(a)+" gpu="+Arrays.toString(b));
+                    require(a[2]*2>=a[3]&&b[2]*2>=b[3],"source and live GPU keep filled center");
+                    require((b[0]+b[1])*2<b[3]*3,"hardware reference is rounded after reuse");
+                    if(code>=20767)require((a[0]+a[1])*2<a[3]*3 &&
+                            Math.abs(a[0]+a[1]-b[0]-b[1])*3<=a[3],
+                            "software contour matches native hardware shape after reuse");
+                    BitmapSave(pic,width,height,"wideThumb67-"+code+"-"+i+"-picture");
+                    android.graphics.Bitmap crop=android.graphics.Bitmap.createBitmap(gpu,xy[0],xy[1],width,height);
+                    try{BitmapSave(crop,width,height,"wideThumb67-"+code+"-"+i+"-gpu");}
+                    finally{crop.recycle();}
+                }finally{gpu.recycle();pic.recycle();}
+            }
+        }finally{ui(()->{root.removeView(thumb);return null;});}
+    }
+    private boolean purple67(int c){
+        int r=c>>16&255,g=c>>8&255,b=c&255;
+        return (c>>>24)>128&&b-r>45&&b-g>52;
+    }
+    private void cornerMounted67(android.widget.ListView list,long code,int[] viewport,Bundle result)throws Exception{
+        int[] art=ui(()->{
+            int index=3-list.getFirstVisiblePosition();
+            require(index>=0&&index<list.getChildCount(),"native predecessor has attached");
+            android.view.View thumb=(android.view.View)field(list.getChildAt(index),"art");
+            int[] at=new int[2];thumb.getLocationOnScreen(at);
+            return new int[]{at[0],at[1],thumb.getWidth(),thumb.getHeight()};
+        });
+        require(art[1]+art[3]-Math.round(.07f*art[3])-1>viewport[1],"attached bottom corners clear toolbar");
+        android.graphics.Bitmap image=getUiAutomation().takeScreenshot();
+        try{
+            int[] corners=cornerPurples67(image,art[0],art[1],art[2],art[3]);
+            result.putString("corner67Mounted",Arrays.toString(corners)+" art="+Arrays.toString(art));
+            require(corners[2]*2>=corners[3] && (corners[0]+corners[1])*5<corners[3]*4,
+                    "same native purple cover has rounded bottom corners after mount");
+            BitmapSave(image,image.getWidth(),image.getHeight(),"corner67-"+code+"-mounted");
+        }finally{image.recycle();}
+    }
+    private void gestureLeg66(android.widget.ListView list,int[] box,long code,String name,int delta,int duration,int frames,Bundle result)throws Exception{
+        long down=android.os.SystemClock.uptimeMillis();
+        float x=box[0]+box[2]*.55f;
+        float y=box[1]+box[3]*(delta>0?.76f:.23f);
+        java.util.concurrent.atomic.AtomicReference<Throwable> error=new java.util.concurrent.atomic.AtomicReference<>();
+        Thread inject=new Thread(()->{
+            try{
+                sendMotion66(down,x,y,MotionEvent.ACTION_DOWN,!discoverColdGestureRun66);
+                if(discoverColdGestureRun66)
+                    sendMotion66(down,x,y-Math.copySign(9*list.getResources().getDisplayMetrics().density,delta),
+                            MotionEvent.ACTION_MOVE,false);
+                int steps=Math.max(9,duration/18);
+                for(int j=1;j<=steps;j++){
+                    long wait=down+(long)duration*j/steps-android.os.SystemClock.uptimeMillis();
+                    if(wait>0)Thread.sleep(wait);
+                    if(discoverColdGestureRun66 && Math.abs(delta*j/(float)steps)<9*list.getResources().getDisplayMetrics().density)continue;
+                    sendMotion66(down,x,y-delta*j/(float)steps,MotionEvent.ACTION_MOVE);
+                }
+                sendMotion66(down,x,y-delta,MotionEvent.ACTION_UP);
+            }catch(Throwable e){error.set(e);}
+        },"QA native Discover touch");
+        inject.start();
+        StringBuilder ticks=new StringBuilder();
+        for(int f=0;f<frames;f++){
+            long wait=down+(long)duration*(f+1)/(frames+1)-android.os.SystemClock.uptimeMillis();
+            if(wait>0)Thread.sleep(wait);
+            String before=ui(()->list.getFirstVisiblePosition()+"/"+(list.getChildCount()==0?0:list.getChildAt(0).getTop()));
+            android.graphics.Bitmap shot=getUiAutomation().takeScreenshot();
+            String after=ui(()->list.getFirstVisiblePosition()+"/"+(list.getChildCount()==0?0:list.getChildAt(0).getTop()));
+            require(shot!=null,"physical gesture screenshot");
+            try{BitmapSave(shot,shot.getWidth(),shot.getHeight(),"gesture66-"+code+"-"+name+"-"+f);}
+            finally{shot.recycle();}
+            if(ticks.length()>0)ticks.append(',');
+            ticks.append(android.os.SystemClock.uptimeMillis()-down).append(':').append(before).append('>').append(after);
+        }
+        inject.join(2500);
+        require(!inject.isAlive() && error.get()==null,"native touch injected: "+error.get());
+        Thread.sleep(280);
+        result.putString("gesture66-"+name,"deltaPx="+delta+" durationMs="+duration+" samples="+ticks);
+    }
+    private void sendMotion66(long down,float x,float y,int action){
+        sendMotion66(down,x,y,action,true);
+    }
+    private void sendMotion66(long down,float x,float y,int action,boolean sync){
+        MotionEvent e=MotionEvent.obtain(down,android.os.SystemClock.uptimeMillis(),action,x,y,0);
+        e.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        try{require(getUiAutomation().injectInputEvent(e,sync),"touch accepted "+action);}
+        finally{e.recycle();}
+    }
+    private void discoverFling65(android.widget.ListView list,long code,Bundle result)throws Exception{
+        int velocity=Math.round(2400*list.getResources().getDisplayMetrics().density);
+        long start=android.os.SystemClock.uptimeMillis();
+        List<String> positions=new ArrayList<>();
+        int[] last={-1,Integer.MIN_VALUE};
+        android.view.ViewTreeObserver.OnPreDrawListener trace=()->{
+            if(list.getChildCount()==0)return true;
+            int first=list.getFirstVisiblePosition(),top=list.getChildAt(0).getTop();
+            if(positions.size()<360 && (first!=last[0] || top!=last[1])){
+                positions.add((android.os.SystemClock.uptimeMillis()-start)+":"+first+"/"+top);
+                last[0]=first;last[1]=top;
+            }
+            return true;
+        };
+        try{
+            ui(()->{list.getViewTreeObserver().addOnPreDrawListener(trace);list.fling(velocity);return null;});
+            Thread.sleep(135);snapshot51("discover-fling65-"+code+"-forward");
+            await(()->list.getFirstVisiblePosition()>=7,"native positive fling advances more than two rows");
+            Thread.sleep(500);
+            int turn=ui(list::getFirstVisiblePosition);
+            ui(()->{list.fling(-velocity);return null;});
+            Thread.sleep(135);snapshot51("discover-fling65-"+code+"-reverse");
+            await(()->list.getFirstVisiblePosition()<=turn-3,"native reverse fling retreats more than two rows");
+            Thread.sleep(500);snapshot51("discover-fling65-"+code+"-settled");
+            result.putString("discover65Fling","velocityPxS="+velocity+" first=4 reverseAt="+turn+" final="+ui(list::getFirstVisiblePosition));
+            result.putString("discover65FlingPredrawTrace",ui(()->String.join(",",positions)));
+            require(ui(()->positions.size())>=8,"multiple actual native positions drawn");
+        }finally{ui(()->{list.getViewTreeObserver().removeOnPreDrawListener(trace);return null;});}
+    }
+    private static int retireWitness65(android.graphics.Bitmap image,int x,int expectedY,int color){
+        int red=color>>16&255,green=color>>8&255,blue=color&255;
+        for(int y=Math.max(0,expectedY-12);y<Math.min(image.getHeight()-2,expectedY+13);y++){
+            boolean matches=true;
+            for(int dy=0;dy<3;dy++){
+                int c=image.getPixel(x,y+dy),r=c>>16&255,g=c>>8&255,b=c&255;
+                if(Math.abs((r-g)-(red-green))>16 || Math.abs((b-g)-(blue-green))>16
+                        || Math.abs((r+g+b)-(red+green+blue))>90){matches=false;break;}
+            }
+            if(matches)return y;
+        }
+        return -1;
+    }
+    private void discoverFrame64(android.view.View bar,android.widget.ListView list,long code,int i,int index,Bundle result)throws Exception{
+        android.graphics.Bitmap fixture=android.graphics.Bitmap.createBitmap(96,96,android.graphics.Bitmap.Config.ARGB_8888);
+        int[] values=new int[96*96];
+        int boundary=43;
+        for(int y=0;y<96;y++)for(int x=0;x<96;x++){
+            int dy=y/4;
+            // One strong, fixed vertical edge and an independent smooth y signal.
+            values[y*96+x]=x<boundary?android.graphics.Color.rgb(25+dy,158+dy,176):
+                    android.graphics.Color.rgb(208+dy,(index==5?77:31)+dy,130+dy);
+        }
+        fixture.setPixels(values,0,96,0,0,96,96);
+        android.graphics.drawable.BitmapDrawable overlay=new android.graphics.drawable.BitmapDrawable(list.getResources(),fixture);
+        final android.view.View row=ui(()->list.getChildAt(0));
+        final android.widget.ImageView art=(android.widget.ImageView)field(row,"art");
+        final android.widget.TextView title=(android.widget.TextView)field(row,"name");
+        final android.view.View more=(android.view.View)field(row,"external");
+        final android.graphics.drawable.Drawable saved=ui(art::getForeground);
+        final CharSequence oldTitle=ui(title::getText);
+        int[] g=ui(()->{
+            int[] h=new int[2],r=new int[2],v=new int[2],t=new int[2],m=new int[2];
+            bar.getLocationOnScreen(h);art.getLocationOnScreen(r);list.getLocationOnScreen(v);
+            title.getLocationOnScreen(t);more.getLocationOnScreen(m);
+            require(h[1]+bar.getHeight()==v[1]+list.getListPaddingTop(),"Discover source touches original header");
+            require(more.isShown() && more.isClickable() && title.isShown(),"native title and more button retained");
+            art.setForeground(overlay);title.setText(index==5?"Aurora / 反向":"Glimmer / 封面边缘");
+            bar.invalidate();
+            return new int[]{h[0],h[1],bar.getWidth(),bar.getHeight(),r[0],r[1],art.getWidth(),art.getHeight(),t[0],t[1],m[0],m[1]};
+        });
+        android.graphics.Bitmap shot=null,clear=null,repeat=null;
+        Method set=method(bar.getClass(),"setFrosted",boolean.class);
+        try{
+            int join=g[1]+g[3], xExpected=g[4]+Math.round(g[6]*boundary/96f);
+            require(g[5]+6<join && g[5]+g[7]>join+7,"genuine art spanning toolbar and list");
+            if(discoverMotionRun64)motionFrames64(bar,list,set,code,g,result);
+            Thread.sleep(500);
+            shot=discoverStable64(join,xExpected,Math.max(8,g[6]/4));
+            Thread.sleep(140);
+            repeat=discoverStable64(join,xExpected,Math.max(8,g[6]/4));
+            ui(()->{set.invoke(bar,false);return null;});
+            Thread.sleep(350);
+            clear=discoverStable64(join,xExpected,Math.max(8,g[6]/4));
+            int[] upper=new int[4],lower=new int[4];
+            double rgb=0,expectedRgb=0;int n=0,stable=0,below=0;
+            for(int k=0;k<4;k++){
+                int yA=join-1-k,yB=join+k;
+                upper[k]=discoverArtEdge64(shot,xExpected,yA,Math.max(8,g[6]/4));
+                lower[k]=discoverArtEdge64(shot,xExpected,yB,Math.max(8,g[6]/4));
+                int ya=Math.max(0,Math.min(95,(yA-g[5])*96/g[7]));
+                int yb=Math.max(0,Math.min(95,(yB-g[5])*96/g[7]));
+                expectedRgb+=2*(yb/4-ya/4)/3.0;
+                for(int x=g[4]+g[6]/5;x<g[4]+4*g[6]/5;x++){
+                    int a=shot.getPixel(x,yA),b=shot.getPixel(x,yB);
+                    rgb+=rgb64(a,b);n++;
+                    if(rgb64(a,repeat.getPixel(x,yA))>5)stable++;
+                    if(rgb64(b,clear.getPixel(x,yB))>5)below++;
+                }
+            }
+            double widthError=0;for(int k=0;k<4;k++){widthError+=Math.abs(upper[k]-lower[k]);}
+            result.putString("discover64-"+i,String.format(Locale.ROOT,
+                "row=%d geometry=%s expectedX=%d upper=%s lower=%s avgXShift=%.2f yJoinMAD=%.2f expectedSourceMAD=%.2f unstable=%d lowerChanged=%d",
+                index,Arrays.toString(g),xExpected,Arrays.toString(upper),Arrays.toString(lower),widthError/4,rgb/n,expectedRgb/4,stable,below));
+            BitmapSave(shot,shot.getWidth(),shot.getHeight(),"discover64-"+code+"-"+i+"-frost");
+            BitmapSave(clear,clear.getWidth(),clear.getHeight(),"discover64-"+code+"-"+i+"-clear");
+            require(list.getFirstVisiblePosition()==index && list.getChildAt(0)==row,"same native row/registration held during capture");
+            for(int x:lower)require(Math.abs(x-xExpected)<=3,"actual sharp source edge matches deterministic artwork");
+            require(stable<n/10+2 && below==0,"settled seam and unaffected sharp list");
+            if(discoverMotionRun64 && code>=20764)
+                require(widthError<=4 && rgb/n<12,"translation rest must recapture the registered cover without a scroll");
+        }finally{
+            if(shot!=null)shot.recycle();if(clear!=null)clear.recycle();if(repeat!=null)repeat.recycle();
+            ui(()->{art.setForeground(saved);title.setText(oldTitle);set.invoke(bar,true);return null;});
+        }
+    }
+    private void motionFrames64(android.view.View bar,android.widget.ListView list,Method set,long code,int[] g,Bundle result)throws Exception{
+        float amount=26*list.getResources().getDisplayMetrics().density;
+        android.graphics.Bitmap clear=null,moving=null,settled=null;
+        try{
+            ui(()->{
+                list.animate().cancel();list.setTranslationX(amount);list.setAlpha(.65f);
+                set.invoke(bar,false);return null;
+            });
+            Thread.sleep(300);clear=getUiAutomation().takeScreenshot();
+            ui(()->{set.invoke(bar,true);bar.invalidate();return null;});
+            Thread.sleep(360);moving=getUiAutomation().takeScreenshot();
+            require(clear!=null && moving!=null,"actual translated compositor frames");
+            int toolbarChanged=0,belowChanged=0,coverHits=0,join=g[1]+g[3];
+            int x0=g[4]+Math.round(amount)+g[6]/4, x1=x0+g[6]/2;
+            for(int y=g[1];y<join+8;y++)for(int x=g[0];x<g[0]+g[2];x++){
+                int src=clear.getPixel(x,y),dst=moving.getPixel(x,y);
+                if(rgb64(src,dst)>4){
+                    if(y<join)toolbarChanged++;else belowChanged++;
+                }
+                if(y>=join && x>=x0 && x<x1){
+                    int r=dst>>16&255,b=dst&255,gc=dst>>8&255;
+                    if((r-gc>24 || gc-r>24) && b>65)coverHits++;
+                }
+            }
+            result.putString("discover64Motion","geometry="+Arrays.toString(g)+" shift="+amount+
+                    " alpha=.65 toolbarChanged="+toolbarChanged+" belowChanged="+belowChanged+" translatedSourceHits="+coverHits);
+            BitmapSave(clear,clear.getWidth(),clear.getHeight(),"discover-motion64-"+code+"-moving-clear");
+            BitmapSave(moving,moving.getWidth(),moving.getHeight(),"discover-motion64-"+code+"-moving-frost");
+            require(belowChanged==0 && coverHits>(x1-x0)*3,"sharp translated cover present and stable in moving shot");
+            if(code>=20764)require(toolbarChanged<24,"no stale painted row during movement");
+            // Only change the real transform. Calling bar.invalidate/requestLayout
+            // here would hide the exact exit bug, and no scrolling is involved.
+            ui(()->{list.setTranslationX(0f);list.setAlpha(1f);return null;});
+            Thread.sleep(350);settled=getUiAutomation().takeScreenshot();
+            require(settled!=null,"physical frame after transform settled");
+            BitmapSave(settled,settled.getWidth(),settled.getHeight(),"discover-motion64-"+code+"-settled");
+        }finally{
+            if(clear!=null)clear.recycle();if(moving!=null)moving.recycle();if(settled!=null)settled.recycle();
+        }
+    }
+    private android.graphics.Bitmap discoverStable64(int join,int x,int range)throws Exception{
+        for(int attempt=0;attempt<18;attempt++){
+            android.graphics.Bitmap b=getUiAutomation().takeScreenshot();
+            if(b!=null){
+                if(Math.abs(discoverArtEdge64(b,x,join,range)-x)<=3 &&
+                        Math.abs(discoverArtEdge64(b,x,join+2,range)-x)<=3){
+                    int left=b.getPixel(x-6,join+2),right=b.getPixel(x+6,join+2);
+                    if((left>>8&255)>(left>>16&255)+35 && (right>>16&255)>(right>>8&255)+35)return b;
+                }
+                b.recycle();
+            }
+            Thread.sleep(115);
+        }
+        throw new AssertionError("real sharp artwork was not present in the compositor capture");
+    }
+    private static int discoverArtEdge64(android.graphics.Bitmap b,int x,int y,int radius){
+        double peak=Double.NEGATIVE_INFINITY;int best=x-radius;
+        for(int c=x-radius;c<=x+radius;c++){
+            int a=b.getPixel(c-1,y),z=b.getPixel(c,y);
+            double score=((z>>16&255)-(a>>16&255))-((z>>8&255)-(a>>8&255));
+            if(score>peak){peak=score;best=c;}
+        }
+        return best;
+    }
+    private static double rgb64(int a,int b){
+        return (Math.abs((a>>16&255)-(b>>16&255))+Math.abs((a>>8&255)-(b>>8&255))+Math.abs((a&255)-(b&255)))/3.0;
+    }
+    @SuppressWarnings("unchecked")
+    private void frostDetail63(Bundle result)throws Exception{
+        SharedPreferences p=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> prior=p.getAll();
+        p.edit().putInt("launchTab",0).putInt("animationMode",0).putInt("frostAreas",511)
+                .putBoolean("flowingHeader",false).putBoolean("recommend",false).putBoolean("playlistBackground",false).commit();
+        try{
+            bindAndLaunch();
+            String preferred=tabletEdges65?"landscape":arguments==null?"":arguments.getString("detailOrientation","");
+            if(!preferred.isEmpty()){
+                boolean land=preferred.equals("landscape");
+                if((activity.getResources().getConfiguration().orientation==2)!=land)turn38(land);
+            }
+            Object d=field(activity,"discover");
+            android.widget.ListView list=(android.widget.ListView)field(d,"list");
+            android.view.View bar=(android.view.View)field(d,"header");
+            Class<?> cls=activity.getClass(), item=loader.loadClass(context.getPackageName()+".Track");
+            Object platform=method(cls,"platform").invoke(activity);
+            Class<?> info=loader.loadClass(context.getPackageName()+".CloudMusic$Playlist");
+            Constructor<?> ctor=info.getDeclaredConstructor(platform.getClass(),long.class,String.class,String.class);
+            ctor.setAccessible(true);
+            long id=7_639_031L;
+            Object entry=ctor.newInstance(platform,id,"Detail fixture","");
+            ArrayList<Object> fixtures=new ArrayList<>();
+            for(int i=0;i<26;i++){
+                Object t=savedFixture(item,7_639_100L+i);
+                method(item,"membership",boolean.class).invoke(t,true);fixtures.add(t);
+            }
+            Object original=field(activity,"appearance");
+            Method setMode=method(cls,"appearance",original.getClass());
+            Method toggle=method(bar.getClass(),"setFrosted",boolean.class);
+            long code=context.getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();
+            android.content.res.Configuration cfg=activity.getResources().getConfiguration();
+            result.putString("detailViewport",cfg.screenWidthDp+"x"+cfg.screenHeightDp+"dp orientation="+cfg.orientation+" code="+code);
+            if(tabletEdges65)require(cfg.smallestScreenWidthDp>=600&&cfg.screenWidthDp>=1100,"wide true tablet profile for viewport edge probe");
+            try{
+                ui(()->{
+                    android.util.LruCache<String,List<?>> pages=(android.util.LruCache<String,List<?>>)field(d,"pages");
+                    if(feedEdges70){
+                        pages.put("feed:"+field(d,"feed"),fixtures);
+                        method(cls,"openDiscover").invoke(activity);
+                    }else{
+                        pages.put("list:"+platform+":"+id,fixtures);
+                        method(cls,"openCollection",info).invoke(activity,entry);
+                    }
+                    list.setVerticalScrollBarEnabled(false);
+                    return null;
+                });
+                await(()->bar.isShown() && list.getCount()>=25 && (boolean)field(bar,"frosted"),"native cloud playlist ready");
+                for(int theme:new int[]{1,2}){
+                    String label=theme==1?"light":"dark";
+                    ui(()->{setMode.invoke(activity,original.getClass().getEnumConstants()[theme]);list.setSelectionFromTop(4,0);return null;});
+                    await(()->list.getFirstVisiblePosition()==4 && list.getChildCount()>0 && list.getChildAt(0).getHeight()>20,"native song row laid out");
+                    // Leave enough actual native row source behind the full toolbar
+                    // even when desktop density makes the stock song row shorter.
+                    int targetHeight=bar.getHeight()+16;
+                    ui(()->{
+                        android.view.View first=list.getChildAt(0);
+                        if(first.getHeight()<targetHeight){
+                            android.view.ViewGroup.LayoutParams params=first.getLayoutParams();
+                            params.height=targetHeight;first.setLayoutParams(params);
+                        }
+                        return null;
+                    });
+                    await(()->list.getFirstVisiblePosition()==4 && list.getChildAt(0).getHeight()>=targetHeight,"native source covers upper band");
+                    int rowh=ui(()->list.getChildAt(0).getHeight());
+                    for(int i=0;i<3;i++){
+                        int local=i==1?9:3;
+                        int offset=-rowh+local;
+                        ui(()->{list.setSelectionFromTop(4,offset);return null;});
+                        await(()->list.getFirstVisiblePosition()==4 && Math.abs(list.getChildAt(0).getTop()-offset)<=2,"stable clipped row");
+                        if(tabletEdges65){compareTabletEdges65(bar,list,toggle,label,result);break;}
+                        detailFrame63(bar,list,toggle,code,label,i,result);
+                    }
+                }
+            }finally{ui(()->{setMode.invoke(activity,original);return null;});}
+        }finally{putBack(p,prior,"frostAreas","launchTab","animationMode","flowingHeader","recommend","playlistBackground","appearance");}
+    }
+    private boolean tabletEdges65,feedEdges70;
+    private void compareTabletEdges65(android.view.View bar,android.widget.ListView list,Method toggle,
+                                      String theme,Bundle result)throws Exception {
+        final android.view.View row=ui(()->list.getChildAt(0));
+        final android.graphics.drawable.Drawable previous=ui(row::getForeground);
+        final int[] geo=ui(()->{
+            int[] h=new int[2],v=new int[2],r=new int[2];
+            bar.getLocationOnScreen(h);list.getLocationOnScreen(v);row.getLocationOnScreen(r);
+            int left=Math.max(h[0],v[0]),right=Math.min(h[0]+bar.getWidth(),v[0]+list.getWidth());
+            require(r[0]==left&&r[0]+row.getWidth()==right,"actual full-width native row is in shot");
+            int rail=Math.round((int)method(activity.getClass(),"visibleRailWidth").invoke(activity)*bar.getResources().getDisplayMetrics().density);
+            require(h[0]==rail && h[0]+bar.getWidth()==bar.getRootView().getWidth(),
+                    "toolbar reaches rail and right edge "+Arrays.toString(h)+" width="+bar.getWidth()+" rail="+rail);
+            require(h[0]<left && h[1]+bar.getHeight()==v[1],"toolbar vertically adjacent to list");
+            require((left-h[0]>h[0]+bar.getWidth()-right+4)!=feedEdges70,"real inspector geometry");
+            return new int[]{h[0],h[1],h[0]+bar.getWidth(),h[1]+bar.getHeight(),left,right};
+        });
+        android.graphics.Bitmap off=null,on=null;
+        try{
+            ui(()->{row.setForeground(new android.graphics.drawable.ColorDrawable(0xffff28c9));
+                toggle.invoke(bar,false);bar.invalidate();return null;});
+            Thread.sleep(430);
+            off=getUiAutomation().takeScreenshot();
+            ui(()->{toggle.invoke(bar,true);bar.invalidate();return null;});
+            Thread.sleep(430);
+            on=getUiAutomation().takeScreenshot();
+            require(off!=null&&on!=null,"live GPU tablet compositor captures");
+            int left=feedEdges70?geo[0]:geo[4],right=geo[2],mid=(left+right)/2;
+            int sampleY=geo[1]+Math.round(.32f*(geo[3]-geo[1]));
+            double dl=0,dr=0,dc=0;
+            for(int y=sampleY-4;y<=sampleY+4;y++)for(int i=0;i<5;i++){
+                dl+=rgb64(off.getPixel(left+1+i,y),on.getPixel(left+1+i,y));
+                dr+=rgb64(off.getPixel(right-2-i,y),on.getPixel(right-2-i,y));
+                dc+=rgb64(off.getPixel(mid-2+i,y),on.getPixel(mid-2+i,y));
+            }
+            require(dc/45>15,"opaque native row influences toolbar center");
+            // Compare pure fixture contrast against the toolbar center at the same Y,
+            // so theme contrast and vertical opacity gradients cancel out.
+            double ratioL=dl/dc,ratioR=dr/dc;
+            int outside=0,below=0;
+            for(int y=geo[1];y<geo[3];y++)for(int x=0;x<off.getWidth();x++)
+                if((x<left||x>=right)&&rgb64(off.getPixel(x,y),on.getPixel(x,y))>3)outside++;
+            for(int y=geo[3];y<Math.min(geo[3]+4,off.getHeight());y++)for(int x=left;x<right;x++)
+                if(rgb64(off.getPixel(x,y),on.getPixel(x,y))>3)below++;
+            result.putString("tabletEdges65-"+theme,Arrays.toString(geo)+" near edges/center="+ratioL+","+ratioR+
+                    " outside="+outside+" below="+below);
+            BitmapSave(off,off.getWidth(),off.getHeight(),(feedEdges70?"feed-edges70-":"tablet-edges70-")+theme+"-off");
+            BitmapSave(on,on.getWidth(),on.getHeight(),(feedEdges70?"feed-edges70-":"tablet-edges70-")+theme+"-on");
+            require(ratioL>=.78&&ratioR>=.78,"frost must not visibly weaken at either edge of the actual pane");
+            require(outside<16&&below<16,"rail, adjacent inspector and sharp list remain unchanged");
+        }finally{
+            ui(()->{row.setForeground(previous);bar.invalidate();return null;});
+            if(off!=null)off.recycle();
+            if(on!=null)on.recycle();
+        }
+    }
+    private void detailFrame63(android.view.View bar,android.widget.ListView list,Method toggle,long code,String theme,int step,Bundle result)throws Exception{
+        final boolean identity=arguments!=null && "true".equals(arguments.getString("identity63",""));
+        final android.view.View row=ui(()->list.getChildAt(0));
+        final android.graphics.drawable.Drawable saved=ui(row::getForeground);
+        final int[] area=ui(()->{
+            int[] h=new int[2],r=new int[2],v=new int[2];
+            bar.getLocationOnScreen(h);row.getLocationOnScreen(r);list.getLocationOnScreen(v);
+            int bottom=h[1]+bar.getHeight();
+            require(bottom==v[1]+list.getListPaddingTop(),"real adjacent toolbar geometry");
+            int start=Math.max(h[0]+bar.getWidth()/3,r[0]+row.getWidth()/3);
+            int end=Math.min(h[0]+bar.getWidth()*2/3,r[0]+row.getWidth()*2/3);
+            require(end-start>32,"measurement lane clear of left title and right icons");
+            row.setForeground(new android.graphics.drawable.Drawable(){
+                final android.graphics.Paint ink=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                @Override public void draw(android.graphics.Canvas c){
+                    int a=start-r[0],b=end-r[0];
+                    float density=row.getResources().getDisplayMetrics().density;
+                    if(identity){
+                        paintIdentity63(c,a,b,row.getHeight(),h[1]-r[1]+bar.getHeight()*.115f,density);
+                        return;
+                    }
+                    int size=Math.max(2,Math.round(density*2)),line=Math.max(7,Math.round(density*7));
+                    for(int y=0;y<row.getHeight();y+=size){
+                        for(int x=a;x<b;x+=size){
+                            ink.setColor(((x-a)/size+y/size)%2==0?0xfffc76ba:0xff25345c);
+                            c.drawRect(x,y,Math.min(x+size,b),y+size,ink);
+                        }
+                    }
+                    ink.setTextSize(line);ink.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);ink.setColor(0xfffaffff);
+                    for(int y=line;y<row.getHeight();y+=line+size)c.drawText("标志 GLIMMER ◉ 细节",a+size,y,ink);
+                }
+                @Override public void setAlpha(int a){}
+                @Override public void setColorFilter(android.graphics.ColorFilter f){}
+                @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
+            });
+            toggle.invoke(bar,false);return new int[]{h[0],h[1],bar.getWidth(),bar.getHeight(),start,end,r[1],bottom};
+        });
+        Thread.sleep(identity?740:320);
+        android.graphics.Bitmap clear=getUiAutomation().takeScreenshot(),frost=null,again=null;
+        try{
+            ui(()->{toggle.invoke(bar,true);bar.invalidate();return null;});Thread.sleep(identity?590:420);
+            frost=getUiAutomation().takeScreenshot();Thread.sleep(180);again=getUiAutomation().takeScreenshot();
+            require(clear!=null && frost!=null && again!=null,"physical screenshots");
+            int y0=Math.max(area[1]+2,area[6]+2), y1=area[1]+Math.round(area[3]*.23f)-1;
+            if(identity){
+                // UiAutomation can initially return the previous compositor buffer.
+                // Qualify a pair of adjacent physical frames with a moved signal,
+                // not a false absence of detail in the unblurred frame.
+                for(int n=0;n<12;n++){
+                    int delta=0,change=0,m=0;
+                    for(int y=y0;y<y1;y+=4)for(int x=area[4]+4;x<area[5]-4;x+=5){
+                        delta+=Math.abs(deltaPixel63(clear,frost,x,y));
+                        if(Math.abs(deltaPixel63(frost,again,x,y))>3)change++;
+                        m++;
+                    }
+                    if(delta>2*m && change<Math.max(1,m/30))break;
+                    frost.recycle();frost=again;
+                    Thread.sleep(190);again=getUiAutomation().takeScreenshot();
+                    require(again!=null,"fresh settled physical frame");
+                }
+            }
+            int signal=0,unstable=0,points=0,edgeChanges=0;
+            double derivative=0, lowerDerivative=0;
+            for(int y=y0;y<y1;y++)for(int x=area[4]+3;x<area[5]-3;x++){
+                int a=deltaPixel63(clear,frost,x,y), b=deltaPixel63(clear,frost,x+1,y);
+                signal+=Math.abs(a);derivative+=Math.abs(a-b);points++;
+                if(Math.abs(luma60(frost.getPixel(x,y))-luma60(again.getPixel(x,y)))>3)unstable++;
+            }
+            for(int y=area[7]-2;y<area[7];y++)for(int x=area[4]+3;x<area[5]-3;x++)
+                lowerDerivative+=Math.abs(luma60(frost.getPixel(x,y))-luma60(frost.getPixel(x,y+1)));
+            for(int y=area[7];y<area[7]+5;y++)for(int x=area[4]+3;x<area[5]-3;x++)
+                if(Math.abs(deltaPixel63(clear,frost,x,y))>3)edgeChanges++;
+            String name=theme+"-"+step;
+            result.putString((identity?"identity-":"detail-")+name,String.format(Locale.ROOT,
+                "geometry=%s topY=%d..%d points=%d contrast=%.4f topHF=%.5f seamMAD=%.3f unstable=%d belowChanged=%d",
+                Arrays.toString(area),y0,y1,points,signal/(double)Math.max(1,points),
+                derivative/Math.max(1,signal),lowerDerivative/(2*Math.max(1,area[5]-area[4]-6)),unstable,edgeChanges));
+            String stem=(identity?"identity63-":"detail63-")+code+"-"+name;
+            BitmapSave(clear,clear.getWidth(),clear.getHeight(),stem+"-clear");
+            BitmapSave(frost,frost.getWidth(),frost.getHeight(),stem+"-frost");
+            if(identity){
+                android.graphics.Bitmap raw=android.graphics.Bitmap.createBitmap(area[5]-area[4],area[3],android.graphics.Bitmap.Config.ARGB_8888);
+                try{
+                    android.graphics.Canvas c=new android.graphics.Canvas(raw);
+                    c.translate(0,area[6]-area[1]);
+                    int sourceHeight=ui(row::getHeight);
+                    paintIdentity63(c,0,raw.getWidth(),sourceHeight,area[1]-area[6]+area[3]*.115f,row.getResources().getDisplayMetrics().density);
+                    BitmapSave(raw,raw.getWidth(),raw.getHeight(),stem+"-source");
+                }finally{raw.recycle();}
+            }
+            require(points>100 && (!identity || signal>2*points) && list.getChildAt(0)==row,"top band's actual source held throughout exposure");
+            require(unstable<points/20+2 && edgeChanges==0,"stable exposure and untouched lower pixels");
+        }finally{
+            if(clear!=null)clear.recycle();if(frost!=null)frost.recycle();if(again!=null)again.recycle();
+            ui(()->{row.setForeground(saved);return null;});
+        }
+    }
+    private static void paintIdentity63(android.graphics.Canvas c,int left,int right,int height,float y,float density){
+        android.graphics.Paint p=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        int width=right-left;
+        p.setShader(new android.graphics.LinearGradient(left,0,right,height*.2f,
+                new int[]{0xff412855,0xff7b416a,0xff313e58},new float[]{0,.53f,1},android.graphics.Shader.TileMode.CLAMP));
+        c.drawRect(left,0,right,height,p);p.setShader(null);
+        float scale=Math.min(density,width/142f);
+        float side=9.5f*scale,cx=left+width*.19f;
+        android.graphics.RectF cover=new android.graphics.RectF(cx-side/2,y-side/2,cx+side/2,y+side/2);
+        p.setColor(0xffe19bee);c.drawRoundRect(cover,scale,scale,p);
+        p.setColor(0xff53439d);c.drawCircle(cx+side*.21f,y-side*.21f,side*.115f,p);
+        android.graphics.Path crest=new android.graphics.Path();
+        crest.moveTo(cx-side*.44f,y+side*.29f);
+        crest.lineTo(cx-side*.13f,y-side*.15f);
+        crest.lineTo(cx+side*.05f,y+side*.06f);
+        crest.lineTo(cx+side*.23f,y-side*.05f);
+        crest.lineTo(cx+side*.43f,y+side*.29f);crest.close();
+        p.setColor(0xff160f46);c.drawPath(crest,p);
+        p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);p.setTextSize(7.7f*scale);
+        float base=y-(p.ascent()+p.descent())*.5f;
+        p.setColor(0xfffffbf5);
+        c.drawText("灯塔  GLIMMER",left+width*.28f,base,p);
+        float bx=left+width*.77f;
+        p.setColor(0xffdc293e);
+        c.drawRoundRect(bx-7*scale,y-3.6f*scale,bx+7*scale,y+3.6f*scale,2*scale,2*scale,p);
+        p.setColor(0xfffff5f6);p.setTextSize(5.6f*scale);p.setTextAlign(android.graphics.Paint.Align.CENTER);
+        c.drawText("VIP",bx,y-(p.ascent()+p.descent())*.5f,p);
+    }
+    private static int deltaPixel63(android.graphics.Bitmap a,android.graphics.Bitmap b,int x,int y){
+        return luma60(b.getPixel(x,y))-luma60(a.getPixel(x,y));
+    }
+    @SuppressWarnings("unchecked")
+    private void frostCatalog62(Bundle result,boolean live)throws Exception{
+        SharedPreferences p=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> prior=p.getAll();
+        p.edit().putInt("launchTab",0).putInt("animationMode",0).putInt("frostAreas",511)
+                .putBoolean("flowingHeader",false).putBoolean("recommend",false).putBoolean("playlistBackground",false).commit();
+        try{
+            bindAndLaunch();
+            if(activity.getResources().getConfiguration().orientation!=android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+                turn38(true);
+            android.content.res.Configuration window=activity.getResources().getConfiguration();
+            result.putString("activityViewport",window.screenWidthDp+"x"+window.screenHeightDp+"dp orientation="+window.orientation);
+            Class<?> cls=activity.getClass();
+            Object d=field(activity,"discover");
+            android.widget.ListView list=(android.widget.ListView)field(d,"list");
+            final android.view.View header=(android.view.View)field(d,"header");
+            final android.view.View search=(android.view.View)field(d,"search");
+            final android.view.View featured=(android.view.View)field(d,"featured");
+            Class<?> item=loader.loadClass(context.getPackageName()+".Track");
+            ArrayList<Object> fixtures=new ArrayList<>();
+            for(int i=0;i<25;i++){
+                Object t=savedFixture(item,7_621_000L+i);
+                method(item,"membership",boolean.class).invoke(t,true);fixtures.add(t);
+            }
+            String term="QA catalogue frost fixture";
+            android.util.LruCache<String,List<?>> cache=(android.util.LruCache<String,List<?>>)field(d,"pages");
+            ui(()->{
+                cache.put("feed:0",fixtures);
+                method(cls,"openDiscover").invoke(activity);
+                method(d.getClass(),"reload",boolean.class).invoke(d,false);return null;
+            });
+            await(()->list.isShown() && list.getCount()>=25 && featured.isShown(),"actual Discover split/rows bound");
+            require((boolean)field(d,"sideBySide"),"actual split layout at "+window.screenWidthDp+"x"+window.screenHeightDp+"dp");
+            if(live)seam61(header,list,"cloud-tablet-discover",result);
+            ui(()->{list.setSelectionFromTop(4,-30);return null;});
+            await(()->list.getFirstVisiblePosition()==4 && list.getChildAt(0).getTop()<-5,"split source stays scrolled");
+            // The discover slide starts the right list at a transient X position.
+            // Register pane edges after that real translation has completed.
+            await(()->Math.abs(list.getTranslationX())<.02f && Math.abs(list.getTranslationY())<.02f,"settled Discover pane geometry");
+            final int[] area=ui(()->{
+                int[] h=new int[2],v=new int[2],f=new int[2];
+                header.getLocationOnScreen(h);list.getLocationOnScreen(v);featured.getLocationOnScreen(f);
+                require(f[0]+featured.getWidth()<=v[0] && h[0]<v[0] && v[1]==h[1]+header.getHeight(),
+                        "right ScrollView is adjacent and left pane lies outside its aperture");
+                return new int[]{h[0],h[1],v[0],v[1],h[0]+header.getWidth(),f[0]+featured.getWidth()};
+            });
+            result.putString("splitGeometry",Arrays.toString(area));
+            final Method toggle=method(header.getClass(),"setFrosted",boolean.class);
+            ui(()->{toggle.invoke(header,false);return null;});
+            Thread.sleep(500);
+            android.graphics.Bitmap before=live?getUiAutomation().takeScreenshot():ui(()->drawToolbar62(header));
+            ui(()->{toggle.invoke(header,true);return null;});
+            Thread.sleep(500);
+            android.graphics.Bitmap after=live?getUiAutomation().takeScreenshot():ui(()->drawToolbar62(header));
+            require(before!=null && after!=null,"physical compositor screenshot is accessible");
+            try{
+                ui(()->{
+                    int[] lpos=new int[2],fpos=new int[2];
+                    list.getLocationOnScreen(lpos);featured.getLocationOnScreen(fpos);
+                    require(lpos[0]==area[2] && lpos[1]==area[3] && fpos[0]+featured.getWidth()==area[5],
+                            "both pane edges remained registered through the capture");
+                    return null;
+                });
+                int l=0,r=0;
+                for(int y=area[1];y<area[3];y++)for(int x=area[0];x<area[4];x++){
+                    int px=live?x:x-area[0],py=live?y:y-area[1];
+                    if(before.getPixel(px,py)!=after.getPixel(px,py)){
+                        if(x<area[2])l++;else r++;
+                    }
+                }
+                result.putString("splitHeaderPixels","left="+l+" right="+r);
+                result.putString("splitCapture",live?"live screen / GPU":"current native toolbar / software Canvas shared clip path");
+                String origin=live?"frost62-wide-discover":"frost62-canvas-discover";
+                BitmapSave(before,before.getWidth(),before.getHeight(),origin+"-clear");
+                BitmapSave(after,after.getWidth(),after.getHeight(),origin+"-frost");
+                require(l==0 && r>100,"only right data pane can change the adjacent toolbar");
+            }finally{before.recycle();after.recycle();}
+            ui(()->{
+                cache.put("search:"+field(d,"searchType")+":"+term,fixtures);
+                method(cls,"runSearch",String.class,boolean.class).invoke(activity,term,false);return null;
+            });
+            await(()->search.isShown() && !header.isShown() && list.getCount()>=25,"submitted online search uses real rows and rounded bar");
+            checkFrostArea62(d,"search",list,true);
+            ui(()->{
+                p.edit().putInt("frostAreas",511&~32).commit();
+                method(cls,"refreshFrostedHeaders").invoke(activity);return null;
+            });
+            checkFrostArea62(d,"search",list,false);
+            Object platform=method(cls,"platform").invoke(activity);
+            Class<?> info=loader.loadClass(context.getPackageName()+".CloudMusic$Playlist");
+            Constructor<?> ctor=info.getDeclaredConstructor(platform.getClass(),long.class,String.class,String.class);
+            ctor.setAccessible(true);
+            long id=7_629_347L;
+            Object entry=ctor.newInstance(platform,id,"QA ordinary playlist","");
+            ui(()->{
+                cache.put("list:"+platform+":"+id,fixtures);
+                method(cls,"openCollection",info).invoke(activity,entry);return null;
+            });
+            await(()->header.isShown() && list.getCount()>=25,"ordinary online playlist with real rows");
+            checkFrostArea62(d,"header",list,true);
+            ui(()->{
+                p.edit().putInt("frostAreas",511&~64).commit();
+                method(cls,"refreshFrostedHeaders").invoke(activity);return null;
+            });
+            checkFrostArea62(d,"header",list,false);
+            result.putBoolean("searchAndOrdinaryScopesIndependent",true);
+        }finally{putBack(p,prior,"frostAreas","launchTab","animationMode","flowingHeader","recommend","playlistBackground");}
+    }
+    private static android.graphics.Bitmap drawToolbar62(android.view.View toolbar){
+        android.graphics.Bitmap b=android.graphics.Bitmap.createBitmap(toolbar.getWidth(),toolbar.getHeight(),android.graphics.Bitmap.Config.ARGB_8888);
+        toolbar.draw(new android.graphics.Canvas(b));
+        return b;
+    }
+    private android.widget.CompoundButton homeAutoTopSwitch67()throws Exception{
+        return ui(()->{
+            method(activity.getClass(),"drawerSettings",int.class).invoke(activity,4);
+            android.view.View settings=(android.view.View)field(activity,"settings");
+            android.view.View title=named(settings,"首页自动回正");
+            require(title!=null && title.isShown(),"Home auto-top setting shown");
+            if(title instanceof android.widget.CompoundButton)return (android.widget.CompoundButton)title;
+            android.view.ViewGroup row=(android.view.ViewGroup)title.getParent();
+            for(int i=0;i<row.getChildCount();i++){
+                android.view.View child=row.getChildAt(i);
+                if(child instanceof android.widget.CompoundButton)return (android.widget.CompoundButton)child;
+            }
+            throw new AssertionError("Home auto-top switch missing");
+        });
+    }
+    private void restoreHomeAutoTop67(SharedPreferences prefs,SharedPreferences marker){
+        SharedPreferences.Editor edit=prefs.edit();
+        if(marker.getBoolean("existed",false))edit.putBoolean("homeAutoTop",marker.getBoolean("original",true));
+        else edit.remove("homeAutoTop");
+        require(edit.commit(),"original Home auto-top restored");
+        require(marker.edit().clear().commit(),"restart test marker cleared");
+    }
+    private void homeAutoTopSetOff67(Bundle result)throws Exception{
+        Context c=getTargetContext();
+        SharedPreferences prefs=c.getSharedPreferences("sound",0);
+        SharedPreferences marker=c.getSharedPreferences("qa_home_auto_top_restart_67",0);
+        require(!marker.contains("process"),"previous Home persistence test must be cleaned first");
+        int pid=android.os.Process.myPid();
+        require(marker.edit().putInt("process",pid).putBoolean("existed",prefs.contains("homeAutoTop"))
+                .putBoolean("original",prefs.getBoolean("homeAutoTop",true)).commit(),"restart test marker saved");
+        boolean success=false;
+        try{
+            bindAndLaunch();
+            android.widget.CompoundButton toggle=homeAutoTopSwitch67();
+            android.view.View settings=(android.view.View)field(activity,"settings");
+            if(!ui(toggle::isChecked)){
+                tapNamed(settings,"首页自动回正");
+                await(toggle::isChecked,"UI switch turns ON first");
+            }
+            tapNamed(settings,"首页自动回正");
+            await(()->!toggle.isChecked(),"UI switch turns OFF");
+            require(!prefs.getBoolean("homeAutoTop",true) && prefs.edit().commit(),"OFF persisted before stopping process");
+            result.putInt("settingWriteProcess",pid);
+            success=true;
+        }finally{if(!success)restoreHomeAutoTop67(prefs,marker);}
+    }
+    private void homeAutoTopAfterRestart67(Bundle result)throws Exception{
+        Context c=getTargetContext();
+        SharedPreferences prefs=c.getSharedPreferences("sound",0);
+        SharedPreferences marker=c.getSharedPreferences("qa_home_auto_top_restart_67",0);
+        require(marker.contains("process"),"first phase saved its marker");
+        try{
+            int current=android.os.Process.myPid();
+            require(current!=marker.getInt("process",current),"different app process after force-stop");
+            require(prefs.contains("homeAutoTop") && !prefs.getBoolean("homeAutoTop",true),"OFF loaded from disk");
+            bindAndLaunch();
+            android.widget.CompoundButton toggle=homeAutoTopSwitch67();
+            require(ui(()->toggle.isShown() && !toggle.isChecked()),"fresh settings UI shows OFF");
+            result.putInt("settingReadProcess",current);
+            result.putBoolean("offSurvivesAppRestart",true);
+        }finally{restoreHomeAutoTop67(prefs,marker);}
+    }
+    @SuppressWarnings({"unchecked","rawtypes"})
+    private void homeEdge68(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> prior=prefs.getAll();
+        prefs.edit().putString("appearance","LIGHT").putInt("animationMode",0).putInt("launchTab",0)
+                .putInt("frostAreas",0).putBoolean("flowingHeader",false).putBoolean("recommend",false).commit();
+        try{
+            bindAndLaunch();
+            if(activity.getResources().getConfiguration().orientation!=2)turn38(true);
+            android.content.res.Configuration cfg=activity.getResources().getConfiguration();
+            require(cfg.orientation==2&&cfg.smallestScreenWidthDp>=750&&cfg.screenWidthDp>=1200,
+                    "true 1280x800-class tablet Home landscape");
+            Class<?> cls=activity.getClass();
+            android.widget.ScrollView home=(android.widget.ScrollView)field(activity,"home");
+            android.view.View bar=(android.view.View)field(activity,"header");
+            android.widget.HorizontalScrollView rail=(android.widget.HorizontalScrollView)field(home,"rail");
+            android.view.ViewGroup cards=(android.view.ViewGroup)field(home,"cards");
+            Class<?> playlist=loader.loadClass(context.getPackageName()+".Playlist");
+            Constructor<?> draft=playlist.getDeclaredConstructor(long.class,String.class,List.class);draft.setAccessible(true);
+            List<Object> data=new ArrayList<>();
+            for(int i=0;i<9;i++)data.add(draft.newInstance(765981L+i,"QA Edge Mix "+(i+1),Arrays.asList(765980L+i)));
+            ui(()->{setField(home,"personal",data);method(home.getClass(),"bindLists").invoke(home);return null;});
+            await(()->home.isShown()&&rail.isShown()&&rail.canScrollHorizontally(1)&&cards.getChildCount()>=7,
+                    "actual upper-right native playlist carousel with offline cards");
+            final float dp=home.getResources().getDisplayMetrics().density;
+            android.graphics.Bitmap[] art=new android.graphics.Bitmap[cards.getChildCount()];
+            final int[] hues={0xffee1a81,0xff05beda,0xffffaa17,0xff6748df,0xff3dcb82};
+            for(int i=0;i<art.length;i++){
+                android.graphics.Bitmap b=android.graphics.Bitmap.createBitmap(144,144,android.graphics.Bitmap.Config.ARGB_8888);
+                int[] pixels=new int[144*144];int hue=hues[i%hues.length];
+                for(int y=0;y<144;y++)for(int x=0;x<144;x++)
+                    pixels[144*y+x]=(x/9+y/10)%2==0?hue:hue^0x00222618;
+                b.setPixels(pixels,0,144,0,0,144,144);art[i]=b;
+            }
+            ui(()->{
+                for(int i=0;i<art.length;i++)
+                    ((android.widget.ImageView)field(cards.getChildAt(i),"art")).setImageBitmap(art[i]);
+                return null;
+            });
+            final int[] geom=ui(()->{
+                android.graphics.Rect rh=new android.graphics.Rect(),rr=new android.graphics.Rect();
+                home.getGlobalVisibleRect(rh);rail.getGlobalVisibleRect(rr);
+                android.view.View first=cards.getChildAt(0), second=cards.getChildAt(1), last=cards.getChildAt(cards.getChildCount()-1);
+                return new int[]{rh.left,rh.top,rh.right,rh.bottom,rr.left,rr.top,rr.right,rr.bottom,
+                    second.getLeft()-first.getRight(),cards.getWidth()-last.getRight(), first.getWidth(),cards.getWidth()};
+            });
+            result.putString("homeEdge68Geometry",Arrays.toString(geom));
+            require(geom[4]>geom[0]+120 && geom[6]==geom[2] && geom[6]-geom[4]>=350,
+                    "actual upper-right rail clips at native right content boundary, not a parent gutter");
+            require(Math.abs(geom[8]-Math.round(12*dp))<=2 && geom[9]>=Math.round(5*dp)&&geom[9]<=Math.round(24*dp),
+                    "12dp inter-card spacing and small terminal tail remain");
+            barTouch68(rail,true,2,"homeEdge68-rail",result);
+            final int moved=ui(rail::getScrollX);
+            require(moved>0&&ui(home::getScrollY)==0,"real horizontal rail touch leaves native vertical Home unchanged");
+            ui(()->{
+                // Show a real partial card at the original physical edge rather than a
+                // cherry-picked inter-card gap. Actual finger motion was verified above.
+                int xInCards=cards.getChildAt(4).getLeft()+cards.getChildAt(4).getWidth()/2;
+                rail.scrollTo(xInCards-rail.getWidth(),0);
+                return null;
+            });
+            attachHomeTail65(home);
+            ui(()->{
+                int[] loc=new int[2],hh=new int[2];rail.getLocationOnScreen(loc);bar.getLocationOnScreen(hh);
+                home.scrollBy(0,loc[1]-(hh[1]+Math.round(9*dp)));
+                return null;
+            });
+            Thread.sleep(340);
+            int[] header=ui(()->{
+                int[] loc=new int[2];bar.getLocationOnScreen(loc);
+                return new int[]{loc[0],loc[1],loc[0]+bar.getWidth(),loc[1]+bar.getHeight()};
+            });
+            final int[] shell=ui(()->{
+                android.view.View library=(android.view.View)field(activity,"library");
+                android.graphics.Rect r=new android.graphics.Rect();
+                require(library.getGlobalVisibleRect(r),"actual Home library pane visible");
+                return new int[]{r.left,r.top,r.right,r.bottom};
+            });
+            result.putString("homeEdge68Bounds","header="+Arrays.toString(header)+
+                    " wholePane="+Arrays.toString(shell)+" HomeSource="+Arrays.toString(geom));
+            require(header[0]==shell[0]&&header[2]==shell[2]&&geom[0]>=shell[0]&&geom[2]==shell[2],
+                    "shared toolbar fills actual library pane without copying its content's intentional inner inset");
+            long code=context.getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();
+            final String names="homeEdge68-"+code+"-";
+            Class<?> appearance=loader.loadClass(context.getPackageName()+".AppearanceMode");
+            List<String> errors68=new ArrayList<>();
+            for(String theme:new String[]{"LIGHT","DARK"}){
+                Object selected=Enum.valueOf((Class)appearance,theme);
+                ui(()->{method(cls,"appearance",appearance).invoke(activity,selected);return null;});
+                Thread.sleep(550);
+                int sc=ui(home::getScrollY),sx=ui(rail::getScrollX);
+                int[] delta=captureHomeEdge68(prefs,cls,home,rail,sc,sx,header,names+"art-"+theme,result);
+                result.putString("homeEdge68Artwork-"+theme,Arrays.toString(delta)+" offset="+sc+"/"+sx);
+                if(!(delta[1]>30 && delta[2]==0 &&delta[3]==0 && delta[6]>3))
+                    errors68.add("art "+theme+" right edge or outside: "+Arrays.toString(delta));
+            }
+            android.widget.LinearLayout body=(android.widget.LinearLayout)home.getChildAt(0);
+            android.widget.ImageView witness=ui(()->{
+                android.widget.ImageView v=new android.widget.ImageView(activity);
+                v.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+                android.graphics.Bitmap b=android.graphics.Bitmap.createBitmap(156,120,android.graphics.Bitmap.Config.ARGB_8888);
+                int[] pix=new int[156*120];
+                for(int yy=0;yy<120;yy++)for(int xx=0;xx<156;xx++)pix[156*yy+xx]=(yy/8)%2==0?
+                        (xx<78?0xff1c26a4:0xffd83816):(xx<78?0xffeea71a:0xff03c7d4);
+                b.setPixels(pix,0,156,0,0,156,120);v.setImageBitmap(b);
+                body.addView(v,new android.widget.LinearLayout.LayoutParams(-1,Math.round(180*dp)));
+                body.addView(new android.view.View(activity),new android.widget.LinearLayout.LayoutParams(-1,Math.round(920*dp)));
+                return v;
+            });
+            await(()->witness.getHeight()>0,"contrast control in actual full-width scrolling Home");
+            ui(()->{int[] q=new int[2];witness.getLocationOnScreen(q);home.scrollBy(0,q[1]-header[1]+Math.round(20*dp));return null;});
+            Thread.sleep(380);
+            for(String theme:new String[]{"LIGHT","DARK"}){
+                Object selected=Enum.valueOf((Class)appearance,theme);
+                ui(()->{method(cls,"appearance",appearance).invoke(activity,selected);return null;});
+                Thread.sleep(550);
+                int[] delta=captureHomeEdge68(prefs,cls,home,rail,ui(home::getScrollY),ui(rail::getScrollX),header,names+"control-"+theme,result);
+                result.putString("homeEdge68Control-"+theme,Arrays.toString(delta));
+                if(!(delta[0]>30&&delta[1]>30&&delta[2]==0&&delta[3]==0&&delta[5]>3&&delta[6]>3))
+                    errors68.add("full-width control "+theme+" edges/outside: "+Arrays.toString(delta));
+                int[] distinct=compareHomeEdge68(names+"art-"+theme+"-blur",names+"control-"+theme+"-blur",header);
+                result.putString("homeEdge68DistinctSource-"+theme,Arrays.toString(distinct));
+                if(!(distinct[0]>300&&distinct[1]>20))
+                    errors68.add("art vs control "+theme+" distinct live source: "+Arrays.toString(distinct));
+            }
+            result.putString("homeEdge68Viewport",cfg.screenWidthDp+"x"+cfg.screenHeightDp+" header="+Arrays.toString(header));
+            require(errors68.isEmpty(),"Home GPU physical verification: "+errors68);
+        }finally{putBack(prefs,prior,"appearance","animationMode","launchTab","frostAreas","flowingHeader","recommend");}
+    }
+    private int[] captureHomeEdge68(SharedPreferences prefs,Class<?> cls,android.widget.ScrollView home,
+                                    android.widget.HorizontalScrollView rail,int sc,int sx,int[] box,String name,Bundle result)throws Exception{
+        android.graphics.Bitmap clear=null,blur=null;
+        try{
+            ui(()->{prefs.edit().putInt("frostAreas",0).commit();method(cls,"refreshFrostedHeaders").invoke(activity);return null;});
+            Thread.sleep(300);clear=getUiAutomation().takeScreenshot();
+            result.putString(name+"-off",ui(()->homeFrostState68(home,rail)));
+            ui(()->{prefs.edit().putInt("frostAreas",2).commit();method(cls,"refreshFrostedHeaders").invoke(activity);return null;});
+            long enabledAt=SystemClock.uptimeMillis(),gpuMark=0;
+            // Read-only compositor polling: initial RuntimeShader/RenderEffect compilation can outlast
+            // a first screenshot. Do not invalidate, move the list, or change the screenshot target.
+            while(SystemClock.uptimeMillis()-enabledAt<2150L){
+                Thread.sleep(110);
+                if(blur!=null)blur.recycle();
+                blur=getUiAutomation().takeScreenshot();
+                if(clear==null||blur==null)continue;
+                scan68: for(int yy=box[1]+8;yy<box[3]-5;yy+=3)for(int xx=box[2]-9;xx<box[2]-1;xx+=2)
+                    if(deltaHome68(clear.getPixel(xx,yy),blur.getPixel(xx,yy))>4){gpuMark=SystemClock.uptimeMillis()-enabledAt;break scan68;}
+                if(gpuMark>0)break;
+            }
+            result.putString(name+"-coldCompositorMs",Long.toString(gpuMark));
+            result.putString(name+"-on",ui(()->homeFrostState68(home,rail)));
+            require(ui(()->{
+                android.view.View real=(android.view.View)field(activity,"header");
+                return real.isHardwareAccelerated() && (boolean)field(real,"frosted")
+                        && field(real,"hardware")!=null && !(boolean)field(real,"hardwareUnavailable");
+            }),"live real Home header produced GPU-backed blur, no static fallback");
+            require(clear!=null&&blur!=null&&ui(home::getScrollY)==sc&&ui(rail::getScrollX)==sx,
+                    "actual on/off screenshots have identical native artwork registration and scroll");
+            int left=0,right=0,railDelta=0,below=0,center=0,leftEnd=0,rightEnd=0;
+            for(int yy=box[1]+2;yy<box[3];yy++){
+                for(int xx=Math.max(0,box[0]-30);xx<Math.min(clear.getWidth(),box[2]+2);xx++){
+                    if(deltaHome68(clear.getPixel(xx,yy),blur.getPixel(xx,yy))<=4)continue;
+                    if(xx<box[0]||xx>=box[2])railDelta++;
+                    else if(xx<box[0]+12){left++;if(xx<box[0]+2)leftEnd++;}
+                    else if(xx>=box[2]-12){right++;if(xx>=box[2]-2)rightEnd++;}
+                    else center++;
+                }
+            }
+            for(int yy=box[3];yy<Math.min(clear.getHeight(),box[3]+35);yy++)
+                for(int xx=box[0];xx<box[2];xx++)
+                    if(deltaHome68(clear.getPixel(xx,yy),blur.getPixel(xx,yy))>4)below++;
+            BitmapSave(clear,clear.getWidth(),clear.getHeight(),name+"-clear");
+            BitmapSave(blur,blur.getWidth(),blur.getHeight(),name+"-blur");
+            int[] physical={left,right,railDelta,below,center,leftEnd,rightEnd};
+            result.putString(name+"-physical",Arrays.toString(physical));
+            // Software replay is diagnostic only: software clipping need not exactly
+            // reproduce GPU shape. It answers whether the same positioned source actually
+            // contains artwork at toolbar y at all, before the shader is applied.
+            android.graphics.Bitmap replay=ui(()->drawHomeReplay68(home));
+            try{
+                result.putString(name+"-unblurred-overlap",Arrays.toString(homeReplayStats68(replay)));
+                BitmapSave(replay,replay.getWidth(),replay.getHeight(),name+"-raw-source");
+            }finally{replay.recycle();}
+            return physical;
+        }finally{if(clear!=null)clear.recycle();if(blur!=null)blur.recycle();}
+    }
+    private String homeFrostState68(android.widget.ScrollView home,android.widget.HorizontalScrollView rail)throws Exception{
+        android.view.View h=(android.view.View)field(activity,"header");
+        android.view.View body=home.getChildAt(0);
+        Object g=field(h,"hardware");
+        Object enter=field(h,"entrance");
+        return "bar="+viewPosHome68(h)+" viewport="+viewPosHome68(home)+" body="+viewPosHome68(body)+
+                " rail="+viewPosHome68(rail)+" scroll="+home.getScrollY()+"/"+rail.getScrollX()+
+                " enabled="+field(h,"frosted")+" frameUsable="+field(h,"frameUsable")+" frameChild="+
+                field(h,"frameChildX")+"/"+field(h,"frameChildY")+" clipY="+field(h,"frameClipY")+
+                " frameViewport="+field(h,"frameX")+"/"+field(h,"frameY")+" frameWidth="+field(h,"frameWidth")+
+                " opacity="+field(h,"frameOpacity")+" homeBleed="+field(h,"homeBleed")+" unavailable="+field(h,"hardwareUnavailable")+
+                " permitted="+method(activity.getClass(),"mayPaintFrost",android.view.View.class).invoke(activity,h)+
+                " scrollMatches="+(field(h,"scrollSource")==home)+
+                " contentMatches="+(field(h,"content")==body)+
+                " entrance="+(enter instanceof android.view.View?viewPosHome68((android.view.View)enter):"-")+
+                (g==null?" hw=none":" strip="+nodeHome68(field(g,"strip"))+" pane="+nodeHome68(field(g,"paneSource"))+
+                " lastHeight="+field(g,"lastHeight")+" lastContiguous="+field(g,"lastContiguous"));
+    }
+    private String nodeHome68(Object object){
+        if(!(object instanceof android.graphics.RenderNode))return "-";
+        android.graphics.RenderNode n=(android.graphics.RenderNode)object;
+        return n.getLeft()+"/"+n.getTop()+"/"+n.getRight()+"/"+n.getBottom()+"~"+n.getAlpha()+"#"+n.hasDisplayList();
+    }
+    private String viewPosHome68(android.view.View v){
+        int[] q=new int[2];v.getLocationInWindow(q);
+        return q[0]+"/"+q[1]+"/"+v.getWidth()+"/"+v.getHeight()+"~"+v.getAlpha();
+    }
+    private android.graphics.Bitmap drawHomeReplay68(android.widget.ScrollView home)throws Exception{
+        android.view.View h=(android.view.View)field(activity,"header"),body=home.getChildAt(0);
+        int[] head=new int[2],child=new int[2],vp=new int[2];
+        h.getLocationInWindow(head);body.getLocationInWindow(child);home.getLocationInWindow(vp);
+        int left=Math.max(0,vp[0]-head[0]),right=Math.min(h.getWidth(),vp[0]-head[0]+home.getWidth()),height=h.getHeight();
+        android.graphics.Bitmap replay=android.graphics.Bitmap.createBitmap(h.getWidth(),height,android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas=new android.graphics.Canvas(replay);
+        canvas.clipRect(left,0,right,height);
+        canvas.translate(child[0]-head[0],child[1]-head[1]);body.draw(canvas);
+        return replay;
+    }
+    private int[] homeReplayStats68(android.graphics.Bitmap replay){
+        int w=replay.getWidth(),h=replay.getHeight(),left12=0,right12=0,center=0,strong=0;
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            int c=replay.getPixel(x,y),r=c>>16&255,g=c>>8&255,b=c&255;
+            if((c>>>24)==0)continue;
+            if(x<12)left12++;else if(x>=w-12)right12++;else center++;
+            if(Math.max(r,Math.max(g,b))-Math.min(r,Math.min(g,b))>55)strong++;
+        }
+        return new int[]{left12,right12,center,strong};
+    }
+    private int[] compareHomeEdge68(String first,String second,int[] box)throws Exception{
+        java.io.File dir=context.getExternalFilesDir("accept38");
+        android.graphics.Bitmap a=android.graphics.BitmapFactory.decodeFile(new java.io.File(dir,first+".png").getPath());
+        android.graphics.Bitmap b=android.graphics.BitmapFactory.decodeFile(new java.io.File(dir,second+".png").getPath());
+        require(a!=null&&b!=null,"captured original physical Home source comparisons exist");
+        int region=0,edge=0;
+        try{
+            int left=box[0]+(box[2]-box[0])*2/3;
+            for(int y=box[1]+3;y<box[3]-3;y++)for(int x=left;x<box[2];x++){
+                if(deltaHome68(a.getPixel(x,y),b.getPixel(x,y))>8){region++;if(x>=box[2]-12)edge++;}
+            }
+            return new int[]{region,edge};
+        }finally{a.recycle();b.recycle();}
+    }
+    private int deltaHome68(int a,int b){
+        return Math.max(Math.abs((a>>16&255)-(b>>16&255)),Math.max(Math.abs((a>>8&255)-(b>>8&255)),Math.abs((a&255)-(b&255))));
+    }
+    @SuppressWarnings("unchecked")
+    private void scrollBars68(Bundle result,String phase)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> previous=prefs.getAll();
+        boolean tablet=phase.contains("Tablet"),dark=phase.contains("Dark");
+        prefs.edit().putString("appearance",dark?"DARK":"LIGHT").putInt("launchTab",0).putInt("animationMode",0)
+                .putInt("frostAreas",0).putBoolean("recommend",false).putBoolean("flowingHeader",false).commit();
+        try{
+            bindAndLaunch();
+            if((activity.getResources().getConfiguration().orientation==2)!=tablet)turn38(tablet);
+            require(!tablet || activity.getResources().getConfiguration().smallestScreenWidthDp>=600,"true tablet");
+            Class<?> cls=activity.getClass();
+            long version=context.getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();
+            String stem="bars68-"+version+"-"+phase+"-";
+            android.widget.ScrollView home=(android.widget.ScrollView)field(activity,"home");
+            require(ui(home::isShown),"native Home start");
+            if(!tablet){
+                attachHomeTail65(home);
+                Class<?> playlist=loader.loadClass(context.getPackageName()+".Playlist");
+                Constructor<?> draft=playlist.getDeclaredConstructor(long.class,String.class,List.class);draft.setAccessible(true);
+                List<Object> sample=new ArrayList<>();
+                for(int i=0;i<8;i++)sample.add(draft.newInstance(765001L+i,"QA mix "+i,Arrays.asList(765100L+i)));
+                android.widget.HorizontalScrollView rail=(android.widget.HorizontalScrollView)field(home,"rail");
+                ui(()->{setField(home,"personal",sample); method(home.getClass(),"bindLists").invoke(home);return null;});
+                await(()->rail.isShown() && rail.canScrollHorizontally(1),"real native Home recommendation card overflow");
+                ui(()->{
+                    android.graphics.Rect location=new android.graphics.Rect(0,0,rail.getWidth(),rail.getHeight());
+                    home.offsetDescendantRectToMyCoords(rail,location);
+                    home.scrollTo(0,Math.max(0,location.top-Math.round(75*home.getResources().getDisplayMetrics().density)));
+                    return null;
+                });
+                // Nested native rail touches must not move Home's independent vertical viewport.
+                Thread.sleep(420);
+                int homeY=ui(home::getScrollY);
+                barTouch68(rail,true,2,stem+"home-rail",result);
+                require(ui(home::getScrollY)==homeY,"horizontal rail gesture does not move Home vertically");
+                ui(()->{setField(home,"personal",sample.subList(0,1));method(home.getClass(),"bindLists").invoke(home);
+                    rail.scrollTo(0,0);return null;});
+                await(()->rail.isShown()&&rail.getChildAt(0).getWidth()<=rail.getWidth()
+                        &&!rail.canScrollHorizontally(1)&&!rail.canScrollHorizontally(-1),"one native recommendation card has no overflow");
+                Thread.sleep(1300);
+                barNoOverflow68(rail,stem+"home-one-card",result);
+                ui(()->{home.scrollTo(0,0);return null;});
+                Thread.sleep(400);
+                barTouch68(home,false,4,stem+"home",result);
+            }
+            Object discover=field(activity,"discover");
+            Class<?> track=loader.loadClass(context.getPackageName()+".Track");
+            List<Object> tracks=new ArrayList<>();
+            for(int i=0;i<45;i++)tracks.add(savedFixture(track,765680L+i));
+            android.widget.ListView list=(android.widget.ListView)field(discover,"list");
+            ui(()->{((android.util.LruCache<String,List<?>>)field(discover,"pages")).put("feed:0",tracks);return null;});
+            if(!tablet){
+                android.view.View[] tabs=(android.view.View[])field(activity,"destinations");
+                await(tabs[1]::isShown,"actual phone Discover Dock cell");
+                tapDock67(tabs[1]);
+                await(tabs[1]::isSelected,"native Dock accessibility selection after real tap");
+            }else ui(()->{method(cls,"openDiscover").invoke(activity);return null;});
+            ui(()->{method(discover.getClass(),"reload",boolean.class).invoke(discover,false);return null;});
+            await(()->list.isShown()&&list.getCount()>=44&&list.canScrollVertically(1),"actual native Discover overflow");
+            Thread.sleep(350);
+            barTouch68(list,false,4,stem+"discover",result);
+            if(tablet){
+                android.widget.ScrollView inspector=(android.widget.ScrollView)field(discover,"inspector");
+                require(inspector!=null,"actual Discover tablet inspector exists");
+                barConfig68(inspector,false,3);
+                // Inject an offline public artist fixture and surface it through the actual
+                // inspector's existing visibility policy; never open a provider or user account.
+                Class<?> ci=loader.loadClass(context.getPackageName()+".CatalogItem");
+                Constructor<?> item=ci.getDeclaredConstructor(int.class,long.class,String.class,String.class,String.class,String.class);
+                item.setAccessible(true);
+                Object artist=item.newInstance(3,765900L,"","QA public artist","","Task fixture");
+                ui(()->{setField(discover,"detail",artist);method(discover.getClass(),"markCollection").invoke(discover);return null;});
+                await(inspector::isShown,"actual tablet public-detail inspector is visible");
+                attachHomeTail65(inspector);
+                await(()->inspector.canScrollVertically(1),"offline, real inspector has independent overflow");
+                // Let the main native ListView finish the preceding gesture and reflow
+                // at its new split width before measuring a separate inspector touch.
+                Thread.sleep(280);
+                String mainAt=stableOffset68(list);
+                barTouch68(inspector,false,3,stem+"inspector",result);
+                String mainAfter=stableOffset68(list);
+                result.putString(stem+"inspector-independent",mainAt+">"+mainAfter);
+                require(mainAt.equals(mainAfter),"touching independent inspector does not move settled Discover rows: "+mainAt+">"+mainAfter);
+                return;
+            }
+            ui(()->{method(cls,"drawerSettings",int.class).invoke(activity,1);return null;});
+            android.view.View settings=(android.view.View)field(activity,"settings");
+            android.widget.ScrollView settingsBody=(android.widget.ScrollView)field(settings,"scroll");
+            await(()->settings.isShown()&&settingsBody.isShown(),"actual Settings equalizer page");
+            android.widget.HorizontalScrollView eq=findHorizontal68(settingsBody);
+            require(eq!=null,"real EQ horizontal preset strip");
+            await(()->eq.isShown()&&eq.canScrollHorizontally(1),"EQ preset overflow");
+            Thread.sleep(470);
+            barTouch68(eq,true,2,stem+"eq-presets",result);
+            ui(()->{method(cls,"drawerSettings",int.class).invoke(activity,4);return null;});
+            Thread.sleep(400);
+            if(!ui(()->settingsBody.canScrollVertically(1)||settingsBody.canScrollVertically(-1))){
+                attachHomeTail65(settingsBody);
+            }
+            barTouch68(settingsBody,false,4,stem+"settings",result);
+        }finally{putBack(prefs,previous,"appearance","launchTab","animationMode","frostAreas","recommend","flowingHeader");}
+    }
+    private android.widget.HorizontalScrollView findHorizontal68(android.view.View v){
+        if(v instanceof android.widget.HorizontalScrollView)return (android.widget.HorizontalScrollView)v;
+        if(v instanceof android.view.ViewGroup){
+            android.view.ViewGroup parent=(android.view.ViewGroup)v;
+            for(int i=0;i<parent.getChildCount();i++){
+                android.widget.HorizontalScrollView hit=findHorizontal68(parent.getChildAt(i));if(hit!=null)return hit;
+            }
+        }
+        return null;
+    }
+    private void barNoOverflow68(android.widget.HorizontalScrollView rail,String stem,Bundle result)throws Exception{
+        int[] g=ui(()->{
+            int[] a=new int[2];rail.getLocationOnScreen(a);
+            android.graphics.Rect r=new android.graphics.Rect();rail.getGlobalVisibleRect(r);
+            return new int[]{a[0],a[1],rail.getWidth(),rail.getHeight(),r.left,r.top,r.right,r.bottom,rail.getScrollBarSize()};
+        });
+        float x=g[4]+(g[6]-g[4])*.80f,y=g[5]+(g[7]-g[5])*.70f;
+        int dx=Math.min(100,Math.round((g[6]-g[4])*.35f));
+        long down=android.os.SystemClock.uptimeMillis();
+        android.graphics.Bitmap idle=getUiAutomation().takeScreenshot(),touch=null;
+        try{
+            sendMotion66(down,x,y,MotionEvent.ACTION_DOWN,false);
+            sendMotion66(down,x-dx*.65f,y,MotionEvent.ACTION_MOVE,false);
+            sendMotion66(down,x-dx,y,MotionEvent.ACTION_MOVE);
+            Thread.sleep(80);
+            touch=getUiAutomation().takeScreenshot();
+            require(touch!=null&&idle!=null,"physical one-card no-overflow control");
+            require(ui(()->rail.getScrollX()==0&&!rail.canScrollHorizontally(-1)&&!rail.canScrollHorizontally(1)),
+                    "non-overflowing native rail stays at zero after real swipe");
+            int[] k=barPixels68(touch,idle,g,true);
+            result.putString(stem,"range=0 and matching scrollbar edge="+Arrays.toString(k));
+            require(k[1]<3,"one card has no physical scrollbar thumb under touch");
+            BitmapSave(touch,touch.getWidth(),touch.getHeight(),stem+"-touch");
+            BitmapSave(idle,idle.getWidth(),idle.getHeight(),stem+"-idle");
+        }finally{
+            sendMotion66(down,x-dx,y,MotionEvent.ACTION_UP);
+            if(touch!=null)touch.recycle();if(idle!=null)idle.recycle();
+        }
+    }
+    private void barConfig68(android.view.View pane,boolean horizontal,int dp)throws Exception{
+        float density=pane.getResources().getDisplayMetrics().density;
+        require(ui(()->pane.getScrollBarSize()==Math.round(dp*density)
+                &&scrollIndicator69(pane)
+                &&pane.isScrollbarFadingEnabled()
+                &&(pane.getScrollBarStyle()==android.view.View.SCROLLBARS_INSIDE_OVERLAY
+                  ||pane.getScrollBarStyle()==android.view.View.SCROLLBARS_OUTSIDE_OVERLAY)
+                &&(!(pane instanceof android.widget.AbsListView)||!((android.widget.AbsListView)pane).isFastScrollEnabled())),
+                "native "+dp+"dp overlay scrollbar with fade and no fast scroll: "+pane.getClass().getSimpleName()
+                +" actual size="+ui(pane::getScrollBarSize));
+    }
+    private String barOffset68(android.view.View pane){
+        if(pane instanceof android.widget.ListView){
+            android.widget.ListView l=(android.widget.ListView)pane;
+            return l.getFirstVisiblePosition()+"/"+(l.getChildCount()==0?0:l.getChildAt(0).getTop());
+        }
+        return pane.getScrollX()+"/"+pane.getScrollY();
+    }
+    private String stableOffset68(android.view.View pane)throws Exception{
+        int held=0;String previous="";
+        for(int i=0;i<24;i++){
+            String curr=ui(()->{
+                int[] xy=new int[2];pane.getLocationOnScreen(xy);
+                return barOffset68(pane)+"@"+xy[0]+","+xy[1]+":"+pane.getWidth()+"x"+pane.getHeight();
+            });
+            if(curr.equals(previous)){if(++held>=4)return curr;}else held=0;
+            previous=curr;Thread.sleep(90);
+        }
+        throw new AssertionError("native pane did not settle after reflow/fling: "+previous);
+    }
+    private void barTouch68(android.view.View pane,boolean horizontal,int dp,String stem,Bundle result)throws Exception{
+        barConfig68(pane,horizontal,dp);
+        int[] geo=ui(()->{
+            int[] a=new int[2];pane.getLocationOnScreen(a);
+            android.graphics.Rect visible=new android.graphics.Rect();
+            require(pane.getGlobalVisibleRect(visible),"actual viewport is visible");
+            return new int[]{a[0],a[1],pane.getWidth(),pane.getHeight(),visible.left,visible.top,visible.right,visible.bottom,
+                    pane.getScrollBarSize(),pane.getScrollBarDefaultDelayBeforeFade(),pane.getScrollBarFadeDuration()};
+        });
+        final String start=ui(()->barOffset68(pane));
+        float x=geo[4]+(geo[6]-geo[4])*(horizontal?.72f:.37f),y=geo[5]+(geo[7]-geo[5])*(horizontal?.46f:.68f);
+        int delta=Math.min(Math.round((horizontal?95:165)*pane.getResources().getDisplayMetrics().density),
+                Math.round((horizontal?geo[6]-geo[4]:geo[7]-geo[5])*.41f));
+        require(delta>=20,"genuine non-trivial touch distance");
+        long down=android.os.SystemClock.uptimeMillis();
+        android.graphics.Bitmap on=null,idle=null;
+        sendMotion66(down,x,y,MotionEvent.ACTION_DOWN,false);
+        try{
+            for(int i=1;i<=7;i++){
+                float d=delta*i/7f;
+                sendMotion66(down,x-(horizontal?d:0),y-(horizontal?0:d),MotionEvent.ACTION_MOVE,i>1);
+                Thread.sleep(21);
+            }
+            await(()->!barOffset68(pane).equals(start),"actual content moved under native touch");
+            final String held=ui(()->barOffset68(pane));
+            on=getUiAutomation().takeScreenshot();
+            require(held.equals(ui(()->barOffset68(pane))),"visible thumb physical frame has exact held content");
+            Thread.sleep(geo[9]+geo[10]+320L);
+            idle=getUiAutomation().takeScreenshot();
+            require(held.equals(ui(()->barOffset68(pane))),"idle physical frame has identical scroll offset");
+            require(on!=null&&idle!=null,"physical visible / idle screenshots");
+            int[] metric=barPixels68(on,idle,geo,horizontal);
+            result.putString(stem,Arrays.toString(geo)+" "+start+">"+held+" edge="+Arrays.toString(metric));
+            BitmapSave(on,on.getWidth(),on.getHeight(),stem+"-visible");
+            BitmapSave(idle,idle.getWidth(),idle.getHeight(),stem+"-idle");
+            require(metric[0]>=2 && metric[2]>0 && metric[2]<=geo[8]+2,
+                    "actual hardware thumb paints inside expected native strip and fades: "+Arrays.toString(metric));
+        }finally{
+            sendMotion66(down,x-(horizontal?delta:0),y-(horizontal?0:delta),MotionEvent.ACTION_UP);
+            if(on!=null)on.recycle();if(idle!=null)idle.recycle();
+        }
+    }
+    private int[] barPixels68(android.graphics.Bitmap on,android.graphics.Bitmap idle,int[] g,boolean horizontal){
+        int orth=horizontal?g[1]+g[3]:g[0]+g[2];
+        int screenEdge=horizontal?on.getHeight():on.getWidth();
+        int start=horizontal?g[4]:g[5],end=horizontal?g[6]:g[7];
+        int n=0,run=0,best=0,thick=0,outside=0;
+        // The production scrollbar is overlay right/bottom; restrict to its real viewport.
+        // Skip boundaries to avoid shared controls and retain edge/body comparison separately.
+        for(int at=start+3;at<end-3;at++){
+            int t=0;
+            for(int dd=1;dd<=g[8]+3;dd++){
+                int axis=orth-dd;if(axis<0||axis>=screenEdge)continue;
+                int x=horizontal?at:axis,y=horizontal?axis:at;
+                if(x<0||y<0||x>=on.getWidth()||y>=on.getHeight())continue;
+                int a=on.getPixel(x,y), b=idle.getPixel(x,y);
+                int diff=Math.max(Math.abs((a>>16&255)-(b>>16&255)),Math.max(Math.abs((a>>8&255)-(b>>8&255)),Math.abs((a&255)-(b&255))));
+                if(diff>6){if(dd<=g[8]+1)t++;else outside++;}
+            }
+            if(t>0){n++;best=Math.max(best,++run);thick=Math.max(thick,t);}else run=0;
+        }
+        return new int[]{n,best,thick,outside};
+    }
+    @SuppressWarnings("unchecked")
+    private void thumbDrag69(Bundle result,String phase)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> old=prefs.getAll();
+        final boolean tablet=phase.equals("thumbTablet69"),listPhase=tablet||phase.equals("thumbList69");
+        prefs.edit().remove("scrollIndicators").putString("appearance","LIGHT").putInt("launchTab",0)
+                .putInt("animationMode",0).putInt("frostAreas",0).putBoolean("recommend",false)
+                .putBoolean("flowingHeader",false).commit();
+        try{
+            bindAndLaunch();
+            if((activity.getResources().getConfiguration().orientation==2)!=tablet)turn38(tablet);
+            android.content.res.Configuration c=activity.getResources().getConfiguration();
+            require(tablet?c.smallestScreenWidthDp>=750&&c.screenWidthDp>=1200:c.screenWidthDp>=312&&c.screenWidthDp<=430,
+                    "native target portrait phone or true tablet landscape reference geometry for thumb touch");
+            Class<?> cls=activity.getClass();
+            Class<?> nb=loader.loadClass(context.getPackageName()+".NativeScrollBars");
+            Method bounds=method(nb,"bounds",android.view.View.class);
+            Method refresh=method(nb,"refresh",cls,android.view.View.class);
+            android.view.View root=(android.view.View)field(activity,"root");
+            long code=context.getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();
+            String prefix="thumb69-"+code+"-"+phase+"-";
+            if(listPhase){
+                Object d=field(activity,"discover");
+                Class<?> track=loader.loadClass(context.getPackageName()+".Track");
+                List<Object> fixture=new ArrayList<>();
+                for(int i=0;i<66;i++)fixture.add(savedFixture(track,769160L+i));
+                final android.widget.ListView list=(android.widget.ListView)field(d,"list");
+                ui(()->{((android.util.LruCache<String,List<?>>)field(d,"pages")).put("feed:0",fixture);return null;});
+                if(tablet)ui(()->{method(cls,"openDiscover").invoke(activity);return null;});
+                else{
+                    android.view.View[] tabs=(android.view.View[])field(activity,"destinations");
+                    tapDock67(tabs[1]);
+                    await(tabs[1]::isSelected,"touch selects actual Discover dock");
+                }
+                ui(()->{method(d.getClass(),"reload",boolean.class).invoke(d,false);return null;});
+                await(()->list.isShown()&&list.getCount()>=66&&list.canScrollVertically(1),"real Discover adapter long offline feed");
+                Thread.sleep(480);
+                if(tablet){
+                    android.widget.ScrollView inspector=(android.widget.ScrollView)field(d,"inspector");
+                    require(inspector!=null,"actual discover tablet inspector");
+                    Class<?> ci=loader.loadClass(context.getPackageName()+".CatalogItem");
+                    Constructor<?> item=ci.getDeclaredConstructor(int.class,long.class,String.class,String.class,String.class,String.class);
+                    item.setAccessible(true);
+                    Object detail=item.newInstance(3,769920L,"","QA local fixture artist","","Offline fixture");
+                    ui(()->{setField(d,"detail",detail);method(d.getClass(),"markCollection").invoke(d);return null;});
+                    await(inspector::isShown,"actual Discover inspector has opened for local offline fixture");
+                    attachHomeTail65(inspector);
+                    await(()->inspector.canScrollVertically(1)&&list.canScrollVertically(1),"independent simultaneous real overflow");
+                    String left0=stableOffset68(inspector);
+                    thumbAxis69(list,false,bounds,prefix+"discover",result);
+                    String left1=stableOffset68(inspector);
+                    require(left0.equals(left1),"active main thumb never changes compact inspector viewport "+left0+">"+left1);
+                    String right0=stableOffset68(list);
+                    thumbAxis69(inspector,false,bounds,prefix+"inspector",result);
+                    thumbCancel69(inspector,bounds,prefix+"inspector",result);
+                    String right1=stableOffset68(list);
+                    require(right0.equals(right1),"active/canceled inspector touch never changes main Discover viewport "+right0+">"+right1);
+                    result.putString(prefix+"independent","inspector="+left0+">"+left1+" list="+right0+">"+right1);
+                    thumbDisabled69(list,false,root,refresh,bounds,prefs,prefix+"discover",result);
+                    require(ui(()->thumbBounds69(bounds,inspector).isEmpty()),"global switch also disables inactive compact pane");
+                }else{
+                    thumbAxis69(list,false,bounds,prefix+"discover",result);
+                    thumbSwipe69(list,false,Math.round(35*list.getResources().getDisplayMetrics().density));
+                    thumbSettled69(list);
+                    require(!ui(()->thumbBounds69(bounds,list)).isEmpty(),"ordinary-action check begins while thumb is visible");
+                    tapOriginalDiscoverAction69(list,result);
+                    thumbDisabled69(list,false,root,refresh,bounds,prefs,prefix+"discover",result);
+                }
+                return;
+            }
+            final android.widget.ScrollView home=(android.widget.ScrollView)field(activity,"home");
+            final android.widget.HorizontalScrollView rail=(android.widget.HorizontalScrollView)field(home,"rail");
+            Class<?> playlist=loader.loadClass(context.getPackageName()+".Playlist");
+            Constructor<?> draft=playlist.getDeclaredConstructor(long.class,String.class,List.class);draft.setAccessible(true);
+            List<Object> fixture=new ArrayList<>();
+            for(int i=0;i<9;i++)fixture.add(draft.newInstance(769010L+i,"QA thumb mix "+(i+1),Arrays.asList(769100L+i)));
+            ui(()->{setField(home,"personal",fixture);method(home.getClass(),"bindLists").invoke(home);return null;});
+            attachHomeTail65(home);
+            await(()->home.isShown()&&home.canScrollVertically(1)&&rail.isShown()&&rail.canScrollHorizontally(1),
+                "native Home and its actual recommendation rail overflow");
+            ui(()->{
+                android.graphics.Rect r=new android.graphics.Rect(0,0,rail.getWidth(),rail.getHeight());
+                home.offsetDescendantRectToMyCoords(rail,r);
+                home.scrollTo(0,Math.max(0,r.top-Math.round(56*home.getResources().getDisplayMetrics().density/2)));
+                return null;
+            });
+            Thread.sleep(510);
+            int parentAt=ui(home::getScrollY);
+            thumbAxis69(rail,true,bounds,prefix+"home-rail",result);
+            require(parentAt==ui(home::getScrollY),"normal and thumb horizontal drags preserve Home vertical offset");
+            thumbDisabled69(rail,true,root,refresh,bounds,prefs,prefix+"home-rail",result);
+            ui(()->{prefs.edit().putBoolean("scrollIndicators",true).commit();refresh.invoke(null,activity,root);
+                setField(home,"personal",fixture.subList(0,1));method(home.getClass(),"bindLists").invoke(home);
+                rail.scrollTo(0,0);return null;});
+            await(()->rail.isShown()&&!rail.canScrollHorizontally(1)&&!rail.canScrollHorizontally(-1)
+                    && thumbBounds69(bounds,rail).isEmpty(),"one native Home card cannot expose thumb");
+            ui(()->{home.scrollTo(0,0);return null;});Thread.sleep(350);
+            thumbAxis69(home,false,bounds,prefix+"home",result);
+            thumbDisabled69(home,false,root,refresh,bounds,prefs,prefix+"home",result);
+        }finally{putBack(prefs,old,"scrollIndicators","appearance","launchTab","animationMode","frostAreas","recommend","flowingHeader");}
+    }
+    private boolean scrollIndicator69(android.view.View view)throws Exception{
+        Class<?> nb=loader.loadClass(context.getPackageName()+".NativeScrollBars");
+        try{
+            return Boolean.TRUE.equals(method(nb,"enabled",android.view.View.class).invoke(null,view));
+        }catch(NoSuchMethodException old){
+            return view.isHorizontalScrollBarEnabled() || view.isVerticalScrollBarEnabled();
+        }
+    }
+    private android.graphics.Rect thumbBounds69(Method bounds,android.view.View view)throws Exception{
+        Object r=bounds.invoke(null,view);
+        return r instanceof android.graphics.Rect?new android.graphics.Rect((android.graphics.Rect)r):new android.graphics.Rect();
+    }
+    private int[] thumbView69(android.view.View view)throws Exception{
+        return ui(()->{
+            int[] at=new int[2];view.getLocationOnScreen(at);
+            android.graphics.Rect clip=new android.graphics.Rect();
+            require(view.getGlobalVisibleRect(clip),"touch target is visible in actual window");
+            return new int[]{at[0],at[1],view.getWidth(),view.getHeight(),clip.left,clip.top,clip.right,clip.bottom};
+        });
+    }
+    private void thumbAxis69(android.view.View v,boolean horizontal,Method bounds,String stem,Bundle report)throws Exception{
+        final float den=v.getResources().getDisplayMetrics().density;
+        final String normalStart=ui(()->barOffset68(v));
+        // Genuine body scroll awakens the thumb before its normal fade timeout.
+        thumbSwipe69(v,horizontal,Math.round(36*den));
+        await(()->!barOffset68(v).equals(normalStart),"ordinary scroll interaction already worked");
+        String settled=thumbSettled69(v);
+        android.graphics.Rect thumb=ui(()->thumbBounds69(bounds,v));
+        require(!thumb.isEmpty(),"native drawn thumb is hittable shortly after actual scroll");
+        int[] a=thumbView69(v);
+        int tx=a[0]+thumb.centerX()-(horizontal || v instanceof android.widget.ListView?0:Math.round(7*den));
+        int ty=a[1]+thumb.centerY()-(horizontal?Math.round(5*den):0);
+        require(tx>=a[4]&&tx<a[6]&&ty>=a[5]&&ty<a[7],"actual thumb hit lies inside visible scroll owner");
+        final String atDown=ui(()->barOffset68(v));
+        int min=horizontal?a[4]+1:a[5]+1,max=horizontal?a[6]-2:a[7]-2,start=horizontal?tx:ty;
+        int mid=start+Math.max(3,(max-start)/3);
+        int at=start;
+        long down=android.os.SystemClock.uptimeMillis();
+        sendMotion66(down,tx,ty,MotionEvent.ACTION_DOWN);
+        require(ui(()->thumbOwner69(v)),"real pointer-down captured only by the painted owner's thumb: "+stem
+                +" local="+thumb+" viewport="+Arrays.toString(a)+" pointer="+tx+"/"+ty
+                +" scroll="+atDown+" current="+ui(()->thumbBounds69(bounds,v))
+                +" focus="+ui(v::hasWindowFocus)+" rect="+ui(()->{
+                    android.graphics.Rect r=new android.graphics.Rect();v.getLocalVisibleRect(r);return r;
+                }));
+        require(atDown.equals(ui(()->barOffset68(v))),"grabbing the thumb alone cannot jump content: settled="+settled+", before="+atDown+", down="+ui(()->barOffset68(v)));
+        String forward,edge,reverse;
+        try{
+            for(int step=1;step<=5;step++){
+                at=start+(mid-start)*step/5;
+                sendMotion66(down,horizontal?at:tx,horizontal?ty:at,MotionEvent.ACTION_MOVE);
+                Thread.sleep(65);
+            }
+            await(()->!barOffset68(v).equals(atDown),"thumb-only slow move scrolls the actual content");
+            forward=ui(()->barOffset68(v));
+            long hold=v.getScrollBarDefaultDelayBeforeFade()+v.getScrollBarFadeDuration()+330L;
+            Thread.sleep(hold);
+            android.graphics.Rect held=ui(()->thumbBounds69(bounds,v));
+            require(!held.isEmpty()&&forward.equals(ui(()->barOffset68(v))),"holding thumb past normal fade stays visible and stationary: "+stem+" bounds="+held+" scroll "+forward+">"+ui(()->barOffset68(v)));
+            snapshot51(stem+"-held");
+            at=max;sendMotion66(down,horizontal?at:tx,horizontal?ty:at,MotionEvent.ACTION_MOVE);
+            await(()->!canThumbScroll69(v,horizontal,1),"thumb physically reaches native end");
+            edge=ui(()->barOffset68(v));Thread.sleep(180);
+            snapshot51(stem+"-end");
+            at=min;sendMotion66(down,horizontal?at:tx,horizontal?ty:at,MotionEvent.ACTION_MOVE);
+            await(()->!canThumbScroll69(v,horizontal,-1),"same pointer reversed to opposite native endpoint");
+            reverse=ui(()->barOffset68(v));Thread.sleep(180);
+            snapshot51(stem+"-reverse");
+            report.putString(stem+"-drag",atDown+">"+forward+">"+edge+">"+reverse+
+                    " boundsLocal="+thumb+" heldLocal="+held+" viewport="+Arrays.toString(a)+" holdMs="+hold);
+        }finally{sendMotion66(down,horizontal?at:tx,horizontal?ty:at,MotionEvent.ACTION_UP);}
+        await(()->thumbBounds69(bounds,v).isEmpty(),"released thumb naturally fades and is no longer an invisible hit target");
+        final String after=ui(()->barOffset68(v));
+        require(after.equals(reverse),"thumb release does not hand gesture to a content fling: "+reverse+">"+after);
+        snapshot51(stem+"-released");
+    }
+    private String thumbSettled69(android.view.View pane)throws Exception{
+        // Two unchanged compositor intervals, not the longer tablet reflow
+        // debounce: we intentionally grab before the live thumb fades.
+        String prev=ui(()->barOffset68(pane));
+        int equal=0;
+        for(int i=0;i<12;i++){
+            Thread.sleep(33);
+            String now=ui(()->barOffset68(pane));
+            if(now.equals(prev)){
+                if(++equal>=3)return now;
+            }else equal=0;
+            prev=now;
+        }
+        throw new AssertionError("body scroll too fast to exercise stationary thumb grab: "+prev);
+    }
+    private void tapOriginalDiscoverAction69(android.widget.ListView list,Bundle report)throws Exception{
+        android.view.View button=ui(()->{
+            android.graphics.Rect rectangle=new android.graphics.Rect();
+            if(!list.getGlobalVisibleRect(rectangle))return null;
+            for(int i=1;i<list.getChildCount()-1;i++){
+                android.view.View item=findRowAction69(list.getChildAt(i));
+                android.graphics.Rect r=new android.graphics.Rect();
+                if(item!=null&&item.getGlobalVisibleRect(r)&&rectangle.contains(r.centerX(),r.centerY()))return item;
+            }
+            return null;
+        });
+        require(button!=null,"ordinary visible Discover row had its original action");
+        final int[] point=ui(()->{
+            int[] xy=new int[2];button.getLocationOnScreen(xy);
+            return new int[]{xy[0]+button.getWidth()/2,xy[1]+button.getHeight()/2};
+        });
+        final String at=ui(()->barOffset68(list));
+        long tap=android.os.SystemClock.uptimeMillis();
+        sendMotion66(tap,point[0],point[1],MotionEvent.ACTION_DOWN,false);
+        sendMotion66(tap,point[0],point[1],MotionEvent.ACTION_UP,false);
+        await(()->{
+            android.app.Dialog d=(android.app.Dialog)field(activity,"sheet");
+            return d!=null&&d.isShowing();
+        },"real original Discover row action opens its sheet, not a track jump");
+        ui(()->{((android.app.Dialog)field(activity,"sheet")).dismiss();return null;});
+        await(list::hasWindowFocus,"row options sheet dismissed");
+        require(at.equals(ui(()->barOffset68(list))),"ordinary action left the list at identical position");
+        report.putString("discoverThumb69HistoricAction","native more action opened and closed; scroll registration unchanged");
+    }
+    private android.view.View findRowAction69(android.view.View v){
+        if(v instanceof android.widget.ImageButton&&"\u6b4c\u66f2\u64cd\u4f5c".contentEquals(
+                v.getContentDescription()==null?"":v.getContentDescription()))return v;
+        if(v instanceof android.view.ViewGroup){
+            android.view.ViewGroup group=(android.view.ViewGroup)v;
+            for(int i=0;i<group.getChildCount();i++){
+                android.view.View hit=findRowAction69(group.getChildAt(i));if(hit!=null)return hit;
+            }
+        }
+        return null;
+    }
+    private boolean thumbOwner69(android.view.View v)throws Exception {
+        Class<?> nb=loader.loadClass(context.getPackageName()+".NativeScrollBars");
+        return Boolean.TRUE.equals(method(nb,"activeInside",android.view.View.class).invoke(null,v));
+    }
+    private boolean canThumbScroll69(android.view.View v,boolean horizontal,int direction){
+        return horizontal?v.canScrollHorizontally(direction):v.canScrollVertically(direction);
+    }
+    private void thumbDisabled69(android.view.View v,boolean horizontal,android.view.View root,Method refresh,Method bounds,
+                                 SharedPreferences prefs,String stem,Bundle report)throws Exception{
+        ui(()->{prefs.edit().putBoolean("scrollIndicators",false).commit();refresh.invoke(null,activity,root);return null;});
+        Method enabled=method(bounds.getDeclaringClass(),"enabled",android.view.View.class);
+        await(()->thumbBounds69(bounds,v).isEmpty()&&!(Boolean)enabled.invoke(null,v),
+                "OFF immediately hides actual thumb and its pointer target");
+        require(ui(v::isShown)&&ui(v::hasWindowFocus),"OFF test keeps original route visible and focused");
+        String prior=ui(()->barOffset68(v));
+        thumbSwipe69(v,horizontal,Math.round(45*v.getResources().getDisplayMetrics().density));
+        await(()->!barOffset68(v).equals(prior),"disabled indicator leaves underlying normal swipe unchanged");
+        require(ui(()->thumbBounds69(bounds,v).isEmpty()),"disabled scrollbar cannot awaken on ordinary touch");
+        snapshot51(stem+"-disabled");
+        report.putString(stem+"-disabled","unbounded/no visible thumb "+prior+">"+ui(()->barOffset68(v)));
+    }
+    private void thumbCancel69(android.view.View view,Method bounds,String stem,Bundle report)throws Exception{
+        final float scale=view.getResources().getDisplayMetrics().density;
+        thumbSwipe69(view,false,Math.round(35*scale));
+        android.graphics.Rect rect=ui(()->thumbBounds69(bounds,view));
+        require(!rect.isEmpty(),"visible thumb before cancellation test");
+        int[] xy=thumbView69(view);
+        int x=xy[0]+rect.centerX(), y=xy[1]+rect.centerY(), yy=Math.min(xy[7]-2,y+Math.round(42*scale));
+        String first=ui(()->barOffset68(view));
+        long down=android.os.SystemClock.uptimeMillis();
+        sendMotion66(down,x,y,MotionEvent.ACTION_DOWN,false);
+        String during;
+        try{
+            for(int i=1;i<=4;i++){
+                sendMotion66(down,x,y+(yy-y)*i/4f,MotionEvent.ACTION_MOVE);
+                Thread.sleep(45);
+            }
+            await(()->!barOffset68(view).equals(first),"real compact thumb is dragging prior to ACTION_CANCEL");
+            during=ui(()->barOffset68(view));
+            snapshot51(stem+"-before-cancel");
+        }finally{sendMotion66(down,x,yy,MotionEvent.ACTION_CANCEL);}
+        await(()->thumbBounds69(bounds,view).isEmpty(),"action cancel relinquishes thumb ownership and fades");
+        String after=ui(()->barOffset68(view));
+        require(after.equals(during),"canceled drag does not launch a fling or jump: "+during+">"+after);
+        snapshot51(stem+"-canceled");
+        thumbSwipe69(view,false,Math.round(34*scale));
+        await(()->!barOffset68(view).equals(after),"real next pointer resumes independent content after cancellation");
+        report.putString(stem+"-cancel",first+">"+during+">"+after+">"+ui(()->barOffset68(view)));
+    }
+    private void thumbSwipe69(android.view.View view,boolean horizontal,int change)throws Exception{
+        int[] r=thumbView69(view);
+        float x=r[4]+(r[6]-r[4])*.64f,y=r[5]+(r[7]-r[5])*.68f;
+        long down=android.os.SystemClock.uptimeMillis();
+        sendMotion66(down,x,y,MotionEvent.ACTION_DOWN,false);
+        for(int i=1;i<=8;i++){
+            float delta=change*i/8f;
+            sendMotion66(down,x-(horizontal?delta:0),y-(horizontal?0:delta),MotionEvent.ACTION_MOVE,i!=1);
+            Thread.sleep(24);
+        }
+        Thread.sleep(115);
+        sendMotion66(down,x-(horizontal?change:0),y-(horizontal?0:change),MotionEvent.ACTION_UP);
+    }
+    private void homeViewport65(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> prior=prefs.getAll();
+        prefs.edit().putInt("launchTab",0).putInt("animationMode",2).putBoolean("recommend",false).remove("homeAutoTop").commit();
+        try{
+            bindAndLaunch();
+            if(activity.getResources().getConfiguration().orientation!=android.content.res.Configuration.ORIENTATION_PORTRAIT)turn38(false);
+            Class<?> cls=activity.getClass();
+            final Method navigate=method(cls,"navigate",int.class,int.class);
+            final android.widget.ScrollView initial=(android.widget.ScrollView)field(activity,"home");
+            attachHomeTail65(initial);
+            final android.view.View picks=((android.view.View[])field(initial,"sections"))[3];
+            final float density=initial.getResources().getDisplayMetrics().density;
+            final int offset=Math.round(12*density);
+            require(ui(initial::getScrollY)==0,"fresh Home is at top before any route");
+            final int initialTop=ui(()->{
+                int coordinate=(Integer)method(initial.getClass(),"sectionTop",android.view.View.class).invoke(initial,picks);
+                initial.scrollTo(0,coordinate+offset);
+                return coordinate;
+            });
+            require(initialTop>Math.round(70*density),"test uses a real heading well below top");
+            final int before=initialTop+offset;
+            await(()->initial.isShown() && initial.getScrollY()==before,"initial Home is scrollable");
+            ui(()->{method(cls,"drawerSettings",int.class).invoke(activity,4);return null;});
+            await(()->(boolean)method(cls,"settingsActive").invoke(activity),"settings over Home with ON");
+            ui(()->{activity.onBackPressed();return null;});
+            await(()->initial.isShown() && initial.getScrollY()==before,"dismissing settings with ON does not reset Home");
+            ui(()->{navigate.invoke(activity,1,0);navigate.invoke(activity,0,0);return null;});
+            await(()->initial.isShown() && initial.getScrollY()==0,"default ON returns Home to top");
+            ui(()->{initial.scrollTo(0,before);method(cls,"drawerSettings",int.class).invoke(activity,4);return null;});
+            tapNamed((android.view.View)field(activity,"settings"),"首页自动回正");
+            require(!prefs.getBoolean("homeAutoTop",true),"UI toggle stores OFF");
+            ui(()->{method(cls,"closeSettings").invoke(activity);return null;});
+            await(()->initial.isShown() && initial.getScrollY()==before,"settings itself preserves Home");
+            for(int n=0;n<2;n++){
+                ui(()->{navigate.invoke(activity,1,0);return null;});
+                await(()->!initial.isShown(),"left Home for Discover");
+                ui(()->{navigate.invoke(activity,0,0);return null;});
+                await(initial::isShown,"returned via Home navigation target");
+                require(Math.abs(ui(initial::getScrollY)-before)<=1,"Home tab preserves viewport, pass "+n);
+            }
+            ui(()->{method(cls,"drawerSettings",int.class).invoke(activity,4);return null;});
+            await(()->(boolean)method(cls,"settingsActive").invoke(activity),"settings active");
+            ui(()->{method(cls,"closeSettings").invoke(activity);return null;});
+            await(initial::isShown,"Home after settings");
+            require(Math.abs(ui(initial::getScrollY)-before)<=1,"settings round trip preserves viewport");
+            ui(()->{
+                method(cls,"searchPanel",android.view.View.class,android.view.View.class,String.class).invoke(
+                        activity,field(activity,"header"),field(activity,"homePlatform"),"");
+                return null;
+            });
+            Object finder=field(activity,"finder");
+            await(()->(boolean)method(finder.getClass(),"open").invoke(finder),"Home search overlay opened");
+            ui(()->{activity.onBackPressed();return null;});
+            await(()->!(boolean)method(finder.getClass(),"open").invoke(finder),"Home search overlay dismissed");
+            require(Math.abs(ui(initial::getScrollY)-before)<=1,"search overlay round trip preserves viewport");
+            ui(()->{method(cls,"openList",long.class,boolean.class).invoke(activity,0L,true);return null;});
+            await(()->!initial.isShown(),"entered favorites detail from Home");
+            ui(()->{activity.onBackPressed();return null;});
+            await(initial::isShown,"Home after favorites back");
+            require(Math.abs(ui(initial::getScrollY)-before)<=1,"return from a playlist preserves viewport");
+            final int added=Math.round(96*density);
+            final android.view.View delayed=ui(()->{
+                android.view.ViewGroup parent=(android.view.ViewGroup)picks.getParent();
+                android.view.View spacer=new android.view.View(activity);
+                parent.addView(spacer,parent.indexOfChild(picks),new android.view.ViewGroup.LayoutParams(-1,added));
+                return spacer;
+            });
+            await(()->delayed.getHeight()==added,"delayed content above native picks heading measured");
+            final int adjusted=ui(initial::getScrollY);
+            require(Math.abs(adjusted-before-added)<=1,"native heading remains at same viewport Y during growth; expected +"+added+" actual "+(adjusted-before));
+            Bundle portrait=new Bundle();
+            ui(()->{method(initial.getClass(),"save",Bundle.class).invoke(initial,portrait);return null;});
+            require(portrait.getInt("homeViewportSection")==3 && Math.abs(portrait.getFloat("homeViewportOffsetDp")-12)<=1,
+                    "saved position is Picks + 12dp, not stale absolute Y");
+            turn38(true);
+            android.widget.ScrollView landscape=(android.widget.ScrollView)field(activity,"home");
+            attachHomeTail65(landscape);
+            Bundle rotated=new Bundle();
+            ui(()->{method(landscape.getClass(),"save",Bundle.class).invoke(landscape,rotated);return null;});
+            require(rotated.getInt("homeViewportSection")==3 && Math.abs(rotated.getFloat("homeViewportOffsetDp")-12)<=1,
+                    "landscape recreation retains semantic anchor even if columns overlap");
+            turn38(false);
+            android.widget.ScrollView returned=(android.widget.ScrollView)field(activity,"home");
+            attachHomeTail65(returned);
+            android.view.View restored=((android.view.View[])field(returned,"sections"))[3];
+            final int restoredTop=ui(()->(Integer)method(returned.getClass(),"sectionTop",android.view.View.class).invoke(returned,restored));
+            require(Math.abs(ui(returned::getScrollY)-restoredTop-offset)<=1,
+                    "portrait after rotate returns to original heading offset in its new layout");
+            require(!prefs.getBoolean("homeAutoTop",true),"OFF survives Activity recreation");
+            ui(()->{navigate.invoke(activity,0,0);return null;});
+            await(()->returned.getScrollY()==0,"active Home reselect intentionally scrolls to top");
+            result.putBoolean("defaultOnAndSavedOff",true);
+            result.putInt("startScrollY",before);
+            result.putInt("growthPx",added);
+            result.putInt("viewportAfterGrowthPx",adjusted);
+            result.putFloat("restoredSectionOffsetDp",rotated.getFloat("homeViewportOffsetDp"));
+            result.putString("viewportPaths","cold Home at top; Discover/Home twice; Settings; search; Favorites back; delayed layout; rotation each way; active reselect");
+        }finally{putBack(prefs,prior,"launchTab","animationMode","recommend","homeAutoTop");}
+    }
+
+    /** Supply enough scroll range without injecting account records or relying on live network. */
+    private void attachHomeTail65(android.widget.ScrollView home)throws Exception{
+        android.view.View tail=ui(()->{
+            android.view.ViewGroup child=(android.view.ViewGroup)home.getChildAt(0);
+            android.view.View filler=new android.view.View(activity);
+            child.addView(filler,new android.view.ViewGroup.LayoutParams(-1,Math.round(900*home.getResources().getDisplayMetrics().density)));
+            return filler;
+        });
+        await(()->tail.getHeight()>0,"Home fixture tail is laid out");
+    }
+
+    private void frostScroll62(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> prior=prefs.getAll();
+        prefs.edit().putInt("launchTab",0).putInt("frostAreas",511).putInt("animationMode",0)
+                .putBoolean("flowingHeader",false).putBoolean("playlistBackground",false).putBoolean("recommend",false).commit();
+        try{
+            bindAndLaunch();
+            Class<?> cls=activity.getClass();
+            Object mode=field(activity,"appearance");
+            Method setMode=method(cls,"appearance",mode.getClass());
+            try{
+                for(int theme:new int[]{1,2}){
+                    final String themed=theme==1?"light":"dark";
+                    ui(()->{setMode.invoke(activity,mode.getClass().getEnumConstants()[theme]);
+                        method(cls,"restoreDailyHome").invoke(activity);return null;});
+                    Thread.sleep(450);
+                    android.widget.ScrollView home=(android.widget.ScrollView)field(activity,"home");
+                    frostScrollPixels62(home,(android.view.View)field(activity,"header"),"home-"+themed,result);
+                    ui(()->{method(cls,"drawerSettings",int.class).invoke(activity,4);return null;});
+                    Thread.sleep(550);
+                    Object settings=field(activity,"settings");
+                    frostScrollPixels62((android.widget.ScrollView)field(settings,"scroll"),
+                            (android.view.View)field(settings,"header"),"settings-"+themed,result);
+                    ui(()->{method(cls,"closeSettings").invoke(activity);return null;});
+                }
+            }finally{ui(()->{setMode.invoke(activity,mode);return null;});}
+        }finally{putBack(prefs,prior,"launchTab","frostAreas","animationMode","flowingHeader","playlistBackground","recommend","appearance");}
+    }
+    private void frostScrollPixels62(android.widget.ScrollView scrolling,android.view.View bar,String label,Bundle result)throws Exception{
+        android.view.ViewGroup content=(android.view.ViewGroup)scrolling.getChildAt(0);
+        final float dp=scrolling.getResources().getDisplayMetrics().density;
+        final android.view.View marker=new android.view.View(activity);
+        final android.view.View extra=new android.view.View(activity);
+        final Method toggle=method(bar.getClass(),"setFrosted",boolean.class);
+        final int[] loc=new int[2],start=new int[2],target=new int[2];
+        final int arm=Math.round(42*dp);
+        ui(()->{
+            content.addView(marker,0,new android.view.ViewGroup.LayoutParams(-1,Math.round(235*dp)));
+            content.addView(extra,new android.view.ViewGroup.LayoutParams(-1,Math.round(630*dp)));
+            toggle.invoke(bar,false);return null;
+        });
+        try{
+            await(()->marker.getHeight()>0 && extra.getHeight()>0,"layout of physical contrast row "+label);
+            final int center=ui(()->{
+                int mid=Math.round(marker.getWidth()*.50f);
+                marker.setForeground(new EdgeTarget60(mid,arm));
+                bar.getLocationOnScreen(loc);scrolling.getLocationOnScreen(start);
+                require(loc[1]+bar.getHeight()==start[1],"original toolbar boundary "+label+" bar="+loc[1]+"/"+bar.getHeight()+" viewport="+start[1]);
+                marker.getLocationOnScreen(target);
+                scrolling.scrollTo(0,scrolling.getScrollY()+target[1]-start[1]+bar.getHeight()+Math.round(30*dp));
+                marker.postInvalidateOnAnimation();
+                return mid;
+            });
+            final int boundary=loc[1]+bar.getHeight();
+            final int sampleX=target[0]+center+Math.round(17*dp);
+            android.graphics.Bitmap before=stableFrostScreen62(sampleX,boundary+15,label);
+            try{
+                ui(()->{toggle.invoke(bar,true);return null;});
+                await(()->field(bar,"hardware")!=null,"native frosted ScrollView actually draws "+label);
+                Thread.sleep(530);
+                android.graphics.Bitmap after=stableFrostScreen62(sampleX,boundary+15,label);
+                try{
+                    int width=after.getWidth(),height=after.getHeight(),inside=0,outside=0;
+                    int[] a=new int[width],b=new int[width];
+                    for(int y=Math.max(0,loc[1]-6);y<height-48;y++){
+                        before.getPixels(a,0,width,0,y,width,1);after.getPixels(b,0,width,0,y,width,1);
+                        for(int x=0;x<width;x++){
+                            int m=a[x],n=b[x];
+                            int d=Math.abs((m&255)-(n&255))+Math.abs((m>>8&255)-(n>>8&255))+Math.abs((m>>16&255)-(n>>16&255));
+                            if(d<=6)continue;
+                            if(y>=loc[1]&&y<boundary&&x>=loc[0]&&x<loc[0]+bar.getWidth())inside++;
+                            else outside++;
+                        }
+                    }
+                    int sum=0,n=0;
+                    for(int x=sampleX-Math.round(4*dp);x<sampleX+Math.round(7*dp);x++)
+                        for(int dy=1;dy<=3;dy++){sum+=Math.abs(luma60(after.getPixel(x,boundary-dy))-luma60(after.getPixel(x,boundary+dy-1)));n++;}
+                    int crossing=sum*100/Math.max(1,n);
+                    result.putString(label,"inside="+inside+" outside="+outside+" boundaryLumaMADx100="+crossing);
+                    BitmapSave(before,width,height,"frost62-"+label+"-clear");
+                    BitmapSave(after,width,height,"frost62-"+label+"-frost");
+                    require(inside>100 && outside==0 && crossing<800,
+                            "actual continuously scrolled view stays inside its original header "+label);
+                }finally{after.recycle();}
+            }finally{before.recycle();}
+        }finally{ui(()->{content.removeView(marker);content.removeView(extra);scrolling.scrollTo(0,0);return null;});}
+    }
+    private android.graphics.Bitmap stableFrostScreen62(int x,int y,String label)throws Exception{
+        for(int i=0;i<24;i++){
+            android.graphics.Bitmap picture=getUiAutomation().takeScreenshot();
+            if(picture!=null){
+                if((picture.getPixel(x,y)&0xffffff)==0xe8e8e8)return picture;
+                if(i==23)BitmapSave(picture,picture.getWidth(),picture.getHeight(),"frost62-"+label+"-not-ready");
+                picture.recycle();
+            }
+            Thread.sleep(110);
+        }
+        throw new AssertionError("physical scrolled target not yet drawn: "+label+" at "+x+","+y);
+    }
+    private void frostRestart62(Bundle result,boolean read)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        SharedPreferences checkpoint=getTargetContext().getSharedPreferences("qa62-probe-local",0);
+        final int expected=511&~2&~32;
+        if(read){
+            require(checkpoint.getBoolean("hasOriginal",false),"checkpoint for restart test");
+            try{
+                require(prefs.getInt("frostAreas",-1)==expected,"checkboxes survived a stopped Android process");
+                bindAndLaunch();
+                Class<?> cls=activity.getClass();
+                ui(()->{method(cls,"restoreDailyHome").invoke(activity);return null;});
+                checkFrostArea62(activity,"header",field(activity,"home"),false);
+                ui(()->{method(cls,"openDiscover").invoke(activity);return null;});
+                Object d=field(activity,"discover");
+                checkFrostArea62(d,"header",field(d,"list"),true);
+                result.putBoolean("persistedAcrossProcess",true);
+            }finally{
+                SharedPreferences.Editor back=prefs.edit().putInt("launchTab",checkpoint.getInt("oldTab",0));
+                if(checkpoint.getBoolean("hadMask",false))back.putInt("frostAreas",checkpoint.getInt("oldMask",511));
+                else back.remove("frostAreas");
+                back.commit();checkpoint.edit().clear().commit();
+            }
+        }else{
+            checkpoint.edit().putBoolean("hasOriginal",true).putBoolean("hadMask",prefs.contains("frostAreas"))
+                    .putInt("oldMask",prefs.getInt("frostAreas",511)).putInt("oldTab",prefs.getInt("launchTab",0)).commit();
+            prefs.edit().putInt("frostAreas",511).putInt("launchTab",0).commit();
+            bindAndLaunch();
+            Class<?> cls=activity.getClass();
+            android.view.ViewGroup content=(android.view.ViewGroup)field(field(activity,"settings"),"content");
+            ui(()->{method(cls,"drawerSettings",int.class).invoke(activity,4);return null;});
+            await(()->named(content,"顶栏渐进模糊 · 可多选")!=null,"settings frost chooser");
+            android.view.ViewGroup panel=(android.view.ViewGroup)content.getChildAt(content.indexOfChild(named(content,"顶栏渐进模糊 · 可多选"))+1);
+            tapNamed(panel,"首页");tapNamed(panel,"搜索");
+            require(prefs.getInt("frostAreas",511)==expected,"two actual UI checkbox changes");
+            Thread.sleep(300);result.putInt("maskBeforeForceStop",expected);
+        }
+    }
+    private int maskForLibraryOff62(SharedPreferences prefs){return prefs.getInt("frostAreas",511)&~128;}
+    private void rotateDock59(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> before=prefs.getAll();
+        prefs.edit().putBoolean("dockPlaylist",true).putInt("launchTab",0)
+                .putString("dockTarget","local:0").putString("dockTitle","我喜欢")
+                .putBoolean("dockPlaylistLogo",false).putBoolean("dockPlaylistNavigation",false).commit();
+        try{
+            bindAndLaunch();
+            tapNamed((android.view.View)field(activity,"dock"),"我喜欢");
+            checkDockChrome(false,false,true);
+            turn38(true);checkDockChrome(false,false,true);
+            turn38(false);checkDockChrome(false,false,true);
+            require(!prefs.getBoolean("dockPlaylistLogo",true),"migrated logo preference survived orientation changes");
+            result.putBoolean("rotationAndPersistedUiChoices",true);
+        }finally{
+            putBack(prefs,before,"dockPlaylist","launchTab","dockTarget","dockTitle","dockPlaylistLogo","dockPlaylistNavigation");
+        }
+    }
+    private void settingsReturn59(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> prior=prefs.getAll();
+        prefs.edit().putInt("launchTab",0).putInt("animationMode",0).commit();
+        try{
+            bindAndLaunch();
+            Class<?> cls=activity.getClass();
+            Object settings=field(activity,"settings");
+            Method drawer=method(cls,"drawerSettings",int.class);
+            Object old=field(activity,"appearance");
+            Method appearance=method(cls,"appearance",old.getClass());
+            ui(()->{drawer.invoke(activity,0);return null;});
+            boolean split=(boolean)field(settings,"split");
+            if(split){
+                tapNamed((android.view.View)settings,"云端与标记");
+                await(()->(int)method(settings.getClass(),"page").invoke(settings)==5,"side selector goes to Cloud");
+                tapNamed((android.view.View)settings,"界面与交互");
+                require((int)field(settings,"returnKey")==-1 && ((Collection<?>)field(settings,"parents")).isEmpty(),
+                        "split side selector is not a pushed settings row");
+                result.putBoolean("splitSelectorsNotPushed",true);
+                return;
+            }
+            String[] labels={"界面与交互","云端与标记","播放设置","下载与缓存","均衡器","MIDI 音色","关于 Relaxer"};
+            int[] ids={4,5,6,7,1,2,3};
+            android.widget.ScrollView scroll=(android.widget.ScrollView)field(settings,"scroll");
+            int count=0;
+            try{
+                for(int i=0;i<labels.length;i++){
+                    final int key=ids[i];
+                    final Object mode=old.getClass().getEnumConstants()[i%2==0?1:2];
+                    ui(()->{appearance.invoke(activity,mode);return null;});
+                    Thread.sleep(220);
+                    ui(()->{if(key==3)scroll.scrollTo(0,scroll.getChildAt(0).getHeight());return null;});
+                    int expectedY=scroll.getScrollY();
+                    tapNamed((android.view.View)settings,labels[i]);
+                    await(()->(int)method(settings.getClass(),"page").invoke(settings)==key,"pushed real settings row "+key);
+                    if(i%2==0)tapNamed((android.view.View)field(settings,"header"),"返回");
+                    else ui(()->{activity.onBackPressed();return null;});
+                    await(()->{
+                        android.view.View row=(android.view.View)field(settings,"returnRow");
+                        boolean pulse=row!=null && row==((android.util.SparseArray<?>)field(settings,"enteringRows")).get(key)
+                                && row.getForeground()!=null && field(settings,"returnMotion")!=null;
+                        if((int)field(settings,"returnKey")!=key || !pulse)return false;
+                        if(expectedY>0)require(Math.abs(scroll.getScrollY()-expectedY)<3,"prior scroll preserved when row already visible");
+                        return true;
+                    },"only the actual source row acquires its native return foreground "+key);
+                    await(()->(int)field(settings,"returnKey")==-1 && field(settings,"returnRow")==null,"pulse completes and clears");
+                    count++;
+                }
+                ui(()->{scroll.scrollTo(0,0);return null;});
+                tapNamed((android.view.View)settings,"定时关闭");
+                await(()->((android.app.Dialog)field(activity,"sheet")).isShowing(),"modal example opens");
+                ui(()->{((android.app.Dialog)field(activity,"sheet")).dismiss();return null;});
+                require((int)field(settings,"returnKey")==-1,"modal dismissal has no returning-row pulse");
+                ui(()->{prefs.edit().putInt("animationMode",2).commit();return null;});
+                tapNamed((android.view.View)settings,"界面与交互");
+                ui(()->{activity.onBackPressed();return null;});
+                await(()->(int)method(settings.getClass(),"page").invoke(settings)==0,"reduced motion returns to settings");
+                require((int)field(settings,"returnKey")==-1,"stop motion avoids flash");
+                result.putInt("returnRowsVerified",count);
+                result.putBoolean("toolbarAndSystemBack",true);
+                result.putBoolean("modalAndReducedMotion",true);
+            }finally{ui(()->{appearance.invoke(activity,old);return null;});}
+        }finally{putBack(prefs,prior,"launchTab","animationMode","appearance");}
+    }
+    private void frostGradient60(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> old=prefs.getAll();
+        prefs.edit().putInt("animationMode",0).putInt("launchTab",0).putBoolean("dockPlaylist",true)
+                .putBoolean("dockPlaylistLogo",true).putString("dockTarget","local:0")
+                .putString("dockTitle","我喜欢").putBoolean("flowingHeader",false).putBoolean("playlistBackground",false).commit();
+        try{
+            bindAndLaunch();
+            long code=context.getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();
+            result.putLong("candidateCode",code);
+            result.putInt("widthDp",activity.getResources().getConfiguration().screenWidthDp);
+            Class<?> cls=activity.getClass();
+            Object source=field(service,"db"), dockPrefs=field(activity,"dockPrefs");
+            Object oldMode=field(activity,"appearance");
+            Method mode=method(cls,"appearance",oldMode.getClass()), apply=method(cls,"refreshDock");
+            Method target=method(dockPrefs.getClass(),"target",String.class,String.class);
+            Class<?> track=loader.loadClass(context.getPackageName()+".Track");
+            long base=8_999_760_001L,list=-1;
+            Uri file=(Uri)field(fixture(track,base,"Edge test",1800),"uri");
+            android.database.sqlite.SQLiteDatabase d=qaDb();
+            ArrayList<Long> ids=new ArrayList<>();
+            try{
+                d.beginTransaction();
+                try{
+                    for(int i=0;i<22;i++){
+                        long id=base+i;ids.add(id);
+                        d.execSQL("INSERT INTO tracks(id,uri,title,artist,album,duration) VALUES(?,?,?,?,?,?)",
+                                new Object[]{id,file.toString()+"#"+i,"测量片段 "+i,"QA","",1800});
+                    }
+                    d.setTransactionSuccessful();
+                }finally{d.endTransaction();}
+                list=(long)method(source.getClass(),"writePlaylist",long.class,String.class,List.class,boolean.class)
+                        .invoke(source,-1L,"边缘对照",ids,false);
+                final long id=list;
+                method(service.getClass(),"refresh",Runnable.class).invoke(service,(Runnable)null);
+                await(()->method(service.getClass(),"playlist",long.class).invoke(service,id)!=null,"contrast fixture indexed");
+                ui(()->{
+                    target.invoke(dockPrefs,"local:"+id,"边缘对照");
+                    apply.invoke(activity);
+                    method(cls,"openDockPlaylist").invoke(activity);return null;
+                });
+                checkDockChrome(false,true,true);
+                android.widget.ListView rows=(android.widget.ListView)field(activity,"songs");
+                android.view.View bar=(android.view.View)field(activity,"header");
+                boolean scrollBars=rows.isVerticalScrollBarEnabled();
+                ui(()->{rows.setVerticalScrollBarEnabled(false);return null;});
+                try{
+                    for(int theme:new int[]{1,2}){
+                        ui(()->{mode.invoke(activity,oldMode.getClass().getEnumConstants()[theme]);rows.setSelectionFromTop(4,0);return null;});
+                        measureGradient60(rows,bar,theme==1?"light":"dark",code,result);
+                    }
+                }finally{
+                    ui(()->{rows.setVerticalScrollBarEnabled(scrollBars);mode.invoke(activity,oldMode);return null;});
+                }
+            }finally{
+                if(list>0)d.delete("playlists","id=?",new String[]{Long.toString(list)});
+                d.delete("tracks","id BETWEEN ? AND ?",new String[]{Long.toString(base),Long.toString(base+21)});
+                new File(file.getPath()).delete();
+            }
+        }finally{putBack(prefs,old,"animationMode","launchTab","dockPlaylist","dockPlaylistLogo",
+                "dockTarget","dockTitle","flowingHeader","playlistBackground","appearance");}
+    }
+    private static final class EdgeTarget60 extends android.graphics.drawable.Drawable{
+        final int edge,arm;
+        final android.graphics.Paint p=new android.graphics.Paint();
+        EdgeTarget60(int edge,int arm){this.edge=edge;this.arm=arm;}
+        @Override public void draw(android.graphics.Canvas c){
+            android.graphics.Rect r=getBounds();
+            p.setColor(0xff202020);c.drawRect(edge-arm,r.top,edge,r.bottom,p);
+            p.setColor(0xffe8e8e8);c.drawRect(edge,r.top,edge+arm,r.bottom,p);
+        }
+        @Override public void setAlpha(int alpha){}
+        @Override public void setColorFilter(android.graphics.ColorFilter filter){}
+        @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
+    }
+    private void measureGradient60(android.widget.ListView rows,android.view.View bar,String theme,long code,Bundle result)throws Exception{
+        await(()->rows.isShown() && rows.getFirstVisiblePosition()==4 && rows.getChildCount()>0,"visible contrast row");
+        int h=ui(()->rows.getChildAt(0).getHeight());
+        ui(()->{rows.setSelectionFromTop(4,-h+3);return null;});
+        await(()->rows.getFirstVisiblePosition()==4 && rows.getChildAt(0).getTop()<=-h+5,"scrolled test edge behind toolbar");
+        float density=activity.getResources().getDisplayMetrics().density;
+        final android.view.View item=ui(()->rows.getChildAt(0));
+        final int edge=Math.round(item.getWidth()*.53f);
+        final int arm=Math.round(57*density);
+        final int[] loc=new int[2],viewport=new int[2],head=new int[2];
+        final Method toggle=method(bar.getClass(),"setFrosted",boolean.class);
+        final Object saved=ui(item::getForeground);
+        final EdgeTarget60 stripe=new EdgeTarget60(edge,arm);
+        ui(()->{
+            rows.getLocationOnScreen(viewport);bar.getLocationOnScreen(head);
+            loc[0]=viewport[0]+item.getLeft()+edge;
+            loc[1]=bar.getHeight()-(rows.getListPaddingTop()-item.getTop());
+            item.setForeground(stripe);
+            toggle.invoke(bar,false);
+            return null;
+        });
+        Thread.sleep(1300);
+        android.graphics.Bitmap clear=getUiAutomation().takeScreenshot();
+        ui(()->{toggle.invoke(bar,true);return null;});
+        Thread.sleep(300);
+        android.graphics.Bitmap applied=getUiAutomation().takeScreenshot();
+        try{
+            int[] ys={head[1]+Math.round(bar.getHeight()*.88f),
+                    head[1]+Math.max(Math.round(bar.getHeight()*.57f),loc[1]+Math.round(8*density)),
+                    head[1]+Math.max(Math.round(bar.getHeight()*.31f),loc[1]+Math.round(5*density))};
+            require(ys[0]>ys[1] && ys[1]>ys[2] && ys[2]>head[1],"distinct physical sample heights");
+            double[] widths=new double[ys.length];
+            for(int i=0;i<ys.length;i++)widths[i]=spread60(clear,applied,loc[0],ys[i],density)/density;
+            result.putString(theme+"SpreadDp",String.format(Locale.ROOT,"%.2f, %.2f, %.2f",widths[0],widths[1],widths[2]));
+            result.putString(theme+"Positions",Arrays.toString(ys)+" toolbar="+Arrays.toString(head)+" "+bar.getWidth()+"x"+bar.getHeight()+" edgeX="+loc[0]);
+            int count=0,w=clear.getWidth(),hpx=clear.getHeight();
+            int[] before=new int[w],after=new int[w];
+            for(int y=Math.max(0,head[1]-8);y<hpx-48;y++){
+                clear.getPixels(before,0,w,0,y,w,1);applied.getPixels(after,0,w,0,y,w,1);
+                for(int x=0;x<w;x++)if(y<head[1] || y>=head[1]+bar.getHeight() || x<head[0] || x>=head[0]+bar.getWidth()){
+                    if(Math.abs(luma60(before[x])-luma60(after[x]))>3)count++;
+                }
+            }
+            result.putInt(theme+"Outside",count);
+            BitmapSave(clear,w,hpx,"edge60-"+code+"-"+theme+"-clear");
+            BitmapSave(applied,w,hpx,"edge60-"+code+"-"+theme+"-frost");
+            require(count==0,"contrast fixture affects no pixel outside toolbar");
+            if(code>=20760){
+                require(widths[0]>.15f && widths[1]>widths[0]+1 && widths[2]>widths[1]+.6f,
+                        "measured 20–80% width increases from bottom to top: "+Arrays.toString(widths));
+                Object hardware=field(bar,"hardware");
+                require(hardware!=null && !(boolean)field(bar,"hardwareUnavailable"),"GPU effect path active");
+            }
+        }finally{
+            clear.recycle();applied.recycle();
+            ui(()->{item.setForeground((android.graphics.drawable.Drawable)saved);return null;});
+        }
+    }
+    private static int luma60(int p){return ((p>>16&255)*3+(p>>8&255)*6+(p&255))/10;}
+    private double spread60(android.graphics.Bitmap off,android.graphics.Bitmap on,int cx,int y,float dp){
+        int w=Math.round(35*dp);
+        double[] samples=new double[w*2+1];
+        for(int i=0;i<samples.length;i++){
+            double n=0;
+            for(int dy=-2;dy<=2;dy++)n+=luma60(on.getPixel(cx+i-w,y+dy))-luma60(off.getPixel(cx+i-w,y+dy));
+            samples[i]=n/5;
+        }
+        int tails=Math.max(2,(int)(6*dp));
+        double dark=0,light=0;
+        for(int i=0;i<tails;i++){dark+=samples[i];light+=samples[samples.length-1-i];}
+        dark/=tails;light/=tails;
+        if(light-dark<2)return 0;
+        double low=cross60(samples,w,dark+(light-dark)*.2),high=cross60(samples,w,dark+(light-dark)*.8);
+        return Math.max(0,high-low);
+    }
+    private static double cross60(double[] s,int center,double goal){
+        // Search from the known edge toward the appropriate plateau so weak
+        // changes far away from the edge cannot masquerade as extra blur.
+        int left=center-1,right=center+1;
+        if(s[center]<goal){
+            left=center;
+            while(right<s.length-1 && s[right]<goal){left=right;right++;}
+        }else{
+            right=center;
+            while(left>0 && s[left]>goal){right=left;left--;}
+        }
+        double d=s[right]-s[left];
+        return d<.001?(left+right)*.5:left+(goal-s[left])*(right-left)/d;
+    }
+    private void systemDockMotion58(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> before=prefs.getAll();
+        prefs.edit().putBoolean("dockPlaylist",false).putInt("launchTab",0).putInt("animationMode",0).commit();
+        try{
+            bindAndLaunch();
+            Class<?> cls=activity.getClass();
+            Object settings=field(activity,"settings");
+            ui(()->{
+                require(!(boolean)method(cls,"motion").invoke(activity),"Android system motion disabled");
+                method(cls,"drawerSettings",int.class).invoke(activity,4);
+                android.view.View control=(android.view.View)named((android.view.View)settings,"固定自定义歌单").getParent();
+                require(control.performClick() && (float)field(settings,"dockFraction")==1,"effective system reduced motion opens immediately");
+                require(control.performClick() && (float)field(settings,"dockFraction")==0,"effective system reduced motion closes immediately");
+                return null;
+            });
+            result.putBoolean("systemReducedMotionImmediate",true);
+        }finally{putBack(prefs,before,"dockPlaylist","launchTab","animationMode");}
+    }
     private void openSelection56(android.view.View menu)throws Exception{
         ui(()->{require(menu.isShown() && menu.performClick(),"list overflow visible");return null;});
         tapNamed(sheetRoot(),"多选");
@@ -1730,7 +5217,9 @@ public final class PlaybackProbe extends Instrumentation {
                 method(cls,"openList",long.class,boolean.class).invoke(activity,listId,false);
                 Object summary=field(activity,"playlistSummary");
                 if(summary!=null){
-                    require(((android.view.View)field(summary,"art")).getScaleX()<1,"cover begins scaled");
+                    android.view.View body=(android.view.View)field(activity,"libraryBody");
+                    require(((android.view.View)field(summary,"art")).getScaleX()==1 && body.getTranslationX()>0
+                            && body.getAlpha()<1,"cover enters with list at full scale");
                     result.putBoolean("coverEntry",true);
                 }
                 return null;
@@ -1796,7 +5285,9 @@ public final class PlaybackProbe extends Instrumentation {
                 method(cls,"openCollection",info).invoke(activity,entry);
                 Object summary=field(catalog,"collectionInfo");
                 if(summary!=null){
-                    require(((android.view.View)field(summary,"art")).getScaleX()<1,"online cover begins scaled");
+                    require(((android.view.View)field(summary,"art")).getScaleX()==1
+                            && ((android.view.View)summary).getTranslationX()>0 && ((android.view.View)summary).getAlpha()<1,
+                            "online cover slides left without resizing");
                     result.putBoolean("onlineCoverEntry",true);
                 }
                 return null;
@@ -2147,6 +5638,28 @@ public final class PlaybackProbe extends Instrumentation {
     }
     @SuppressWarnings("unchecked")
     private void interaction(Bundle result)throws Exception{
+        // Exercise the documented default UI, not display settings left by other isolated probes.
+        SharedPreferences options=getTargetContext().getSharedPreferences("sound",0);
+        String[] keys={"animationMode","hideDockPort","hideDockLand","miniSeekPort","miniSeekLand"};
+        int[] defaults={0,8,8,1,1}, prior=new int[keys.length];
+        boolean[] saved=new boolean[keys.length];
+        SharedPreferences.Editor setup=options.edit();
+        for(int i=0;i<keys.length;i++){
+            saved[i]=options.contains(keys[i]);
+            prior[i]=options.getInt(keys[i],defaults[i]);
+            setup.putInt(keys[i],defaults[i]);
+        }
+        setup.commit();
+        result.putString("previousLayout",Arrays.toString(prior));
+        try{interactionDefaultLayout(result);}
+        finally{
+            SharedPreferences.Editor restore=options.edit();
+            for(int i=0;i<keys.length;i++)if(saved[i])restore.putInt(keys[i],prior[i]);else restore.remove(keys[i]);
+            restore.commit();
+        }
+    }
+    @SuppressWarnings("unchecked")
+    private void interactionDefaultLayout(Bundle result)throws Exception{
         bindAndLaunch();
         Class<?> cls=activity.getClass();
         Object platform=field(activity,"platforms"),settings=field(activity,"settings");
@@ -2233,93 +5746,120 @@ public final class PlaybackProbe extends Instrumentation {
             restore.commit();
         }
         Class<?> track=loader.loadClass(context.getPackageName()+".Track");
-        long id=8_999_900_044L;
+        long id=8_999_900_044L + SystemClock.elapsedRealtime();
         Object song=fixture(track,id,"Gesture fixture",32000);
-        ui(()->{
-            put(field(service,"tracks"),id,song);
-            method(cls,"openLibrary").invoke(activity);
-            method(service.getClass(),"play",List.class,long.class).invoke(service,Collections.singletonList(id),id);
-            return null;
-        });
-        await(()->currentId()==id && (Boolean)field(service,"playing"),"mini player audio");
-        android.media.MediaPlayer clock=ui(()->(android.media.MediaPlayer)field(service,"player"));
-        Thread.sleep(550);
-        android.view.View strip=(android.view.View)field(activity,"mini");
-        android.view.View dock=(android.view.View)field(activity,"dock");
-        int[] pos=new int[2];
-        ui(()->{strip.getLocationOnScreen(pos);return null;});
-        int startY=pos[1],startWidth=strip.getWidth();
-        for(boolean stats:new boolean[]{true,false}){
+        android.database.sqlite.SQLiteDatabase database=qaDb();
+        // A service refresh rebuilds its in-memory track map from SQLite. Use a real
+        // library fixture, as a user-imported track would, and release it after the test.
+        database.execSQL("INSERT INTO tracks(id,uri,title,artist,album,duration) VALUES(?, ?, ?, 'QA', '', 32000)",
+                new Object[]{id,field(song,"uri").toString(),"Gesture fixture"});
+        try{
+            method(service.getClass(),"refresh",Runnable.class).invoke(service,(Runnable)null);
+            await(()->((Map<?,?>)field(service,"tracks")).get(id)!=null,"gesture fixture indexed");
             ui(()->{
-                if(stats)method(cls,"openStats").invoke(activity);
-                else method(cls,"drawerSettings",int.class).invoke(activity,0);
+                method(cls,"openLibrary").invoke(activity);
+                method(service.getClass(),"play",List.class,long.class).invoke(service,Collections.singletonList(id),id);
                 return null;
             });
-            await(()->{
-                strip.getLocationOnScreen(pos);
-                return dock.getAlpha()>0 && dock.getAlpha()<1 && strip.isShown() &&
-                        (pos[1]>startY || strip.getWidth()>startWidth);
-            },"mini follows shrinking dock");
-            await(()->dock.getVisibility()==android.view.View.GONE,"dock exit complete");
-            scrubMini(false);
-            ui(()->{activity.onBackPressed();return null;});
-            await(()->{
-                strip.getLocationOnScreen(pos);
-                return dock.getAlpha()==1 && pos[1]==startY && strip.getWidth()==startWidth;
-            },"mini returns to its starting position");
-            require(ui(()->clock==field(service,"player") && clock.isPlaying()),"audio uninterrupted");
-        }
-        result.putBoolean("miniFollowsDock",true);
-        ui(()->{
-            int slot=((List<?>)field(activity,"rows")).indexOf(((Map<?,?>)field(service,"tracks")).get(id));
-            require(slot>=0,"fixture is in library");
-            method(cls,"playRow",int.class).invoke(activity,slot);
-            require((Boolean)field(activity,"expanded") && clock==field(service,"player") && clock.getCurrentPosition()>300,"current song tap expands");
-            return null;
-        });
-        android.view.View mini=(android.view.View)field(activity,"mini");
-        for(float x:new float[]{.01f,.26f,.68f,.805f,.93f,.996f}){
-            Thread.sleep(380);
-            ui(()->{method(cls,"expand",boolean.class).invoke(activity,false);return null;});
-            Thread.sleep(360);
-            ui(()->{
-                dragMini(mini,x);
-                require((Boolean)field(activity,"expanded") && clock==field(service,"player") && clock.isPlaying(),"mini swipe "+x);
-                android.app.Dialog d=(android.app.Dialog)field(activity,"sheet");
-                require(d==null || !d.isShowing(),"swipe did not click a button");return null;
-            });
-        }
-        result.putInt("miniStartPositions",6);
-        turn38(true);
-        await(()->((android.view.View)field(activity,"transport")).isShown(),"landscape controls");
-        Thread.sleep(420);
-        ui(()->{
-            android.view.ViewGroup controls=(android.view.ViewGroup)field(activity,"controls");
-            android.view.ViewGroup buttons=(android.view.ViewGroup)controls.getChildAt(1);
-            String[] labels={"播放队列","下一首",null,"上一首","播放模式"};
-            for(int i=0;i<labels.length;i++){
-                android.view.View cell=buttons.getChildAt(i);
-                if(i==2)require(cell==field(activity,"transport"),"center transport");
-                else if(i==4)require(((android.view.ViewGroup)cell).getChildAt(0)==field(activity,"mode"),"mode last");
-                else require(labels[i].contentEquals(((android.view.ViewGroup)cell).getChildAt(0).getContentDescription()),
-                        "reversed button "+i);
+            await(()->currentId()==id && (Boolean)field(service,"playing"),"mini player audio");
+            android.media.MediaPlayer clock=ui(()->(android.media.MediaPlayer)field(service,"player"));
+            Thread.sleep(550);
+            android.view.View strip=(android.view.View)field(activity,"mini");
+            android.view.View dock=(android.view.View)field(activity,"dock");
+            int[] pos=new int[2];
+            ui(()->{strip.getLocationOnScreen(pos);return null;});
+            int startY=pos[1],startWidth=strip.getWidth();
+            for(boolean stats:new boolean[]{true,false}){
+                final boolean[] crossing={false};
+                final android.view.View root=activity.getWindow().getDecorView();
+                final long[] begun={0};
+                final StringBuilder frames=new StringBuilder();
+                android.view.ViewTreeObserver.OnPreDrawListener frame=()->{
+                    strip.getLocationOnScreen(pos);
+                    float alpha=dock.getAlpha();
+                    int dy=pos[1]-startY,dw=strip.getWidth()-startWidth;
+                    if(frames.length()<420)frames.append(" ").append(SystemClock.elapsedRealtime()-begun[0]).append(":")
+                        .append((int)(alpha*100)).append("/").append(dy).append("/").append(dw).append("/").append(strip.isShown()?1:0);
+                    if(alpha>0 && alpha<1 && strip.isShown() && (dy>0 || dw>0))crossing[0]=true;
+                    return true;
+                };
+                ui(()->{
+                    begun[0]=SystemClock.elapsedRealtime();root.getViewTreeObserver().addOnPreDrawListener(frame);
+                    result.putString("transitionStart"+stats,"y="+startY+" w="+startWidth+" a="+dock.getAlpha()+" d="+dock.getHeight()+" shown="+strip.isShown()+" motion="+method(cls,"motion").invoke(activity));
+                    if(stats)method(cls,"openStats").invoke(activity);
+                    else method(cls,"drawerSettings",int.class).invoke(activity,0);
+                    return null;
+                });
+                try{await(()->crossing[0],"mini follows shrinking dock");}
+                finally{ui(()->{
+                    root.getViewTreeObserver().removeOnPreDrawListener(frame);
+                    result.putString("transitionFrames"+stats,frames.toString());
+                    return null;
+                });}
+                await(()->dock.getVisibility()==android.view.View.GONE,"dock exit complete");
+                scrubMini(false);
+                ui(()->{activity.onBackPressed();return null;});
+                await(()->{
+                    strip.getLocationOnScreen(pos);
+                    return dock.getAlpha()==1 && pos[1]==startY && strip.getWidth()==startWidth;
+                },"mini returns to its starting position");
+                require(ui(()->clock==field(service,"player") && clock.isPlaying()),"audio uninterrupted");
             }
-            return null;
-        });
-        snapshot51("expanded-land51");
-        ui(()->{method(cls,"expand",boolean.class).invoke(activity,false);return null;});
-        Thread.sleep(400);
-        ui(()->{method(cls,"openStats").invoke(activity);return null;});
-        scrubMini(true);
-        ui(()->{activity.onBackPressed();return null;});
-        await(()->!((android.view.View)field(activity,"miniSeek")).isShown(),"phone seek hides on dock return");
-        turn38(false);
-        ui(()->{method(cls,"expand",boolean.class).invoke(activity,true);return null;});
-        Thread.sleep(400);
-        result.putBoolean("phoneScrubBothOrientations",true);
-        result.putBoolean("reversedPhoneControls",true);
-        ui(()->{method(service.getClass(),"stopPlayback").invoke(service);return null;});
-        centeredLyrics(result);
+            result.putBoolean("miniFollowsDock",true);
+            ui(()->{
+                int slot=((List<?>)field(activity,"rows")).indexOf(((Map<?,?>)field(service,"tracks")).get(id));
+                require(slot>=0,"fixture is in library");
+                method(cls,"playRow",int.class).invoke(activity,slot);
+                require((Boolean)field(activity,"expanded") && clock==field(service,"player") && clock.getCurrentPosition()>300,"current song tap expands");
+                return null;
+            });
+            android.view.View mini=(android.view.View)field(activity,"mini");
+            for(float x:new float[]{.01f,.26f,.68f,.805f,.93f,.996f}){
+                Thread.sleep(380);
+                ui(()->{method(cls,"expand",boolean.class).invoke(activity,false);return null;});
+                Thread.sleep(360);
+                ui(()->{
+                    dragMini(mini,x);
+                    require((Boolean)field(activity,"expanded") && clock==field(service,"player") && clock.isPlaying(),"mini swipe "+x);
+                    android.app.Dialog d=(android.app.Dialog)field(activity,"sheet");
+                    require(d==null || !d.isShowing(),"swipe did not click a button");return null;
+                });
+            }
+            result.putInt("miniStartPositions",6);
+            turn38(true);
+            await(()->((android.view.View)field(activity,"transport")).isShown(),"landscape controls");
+            Thread.sleep(420);
+            ui(()->{
+                android.view.ViewGroup controls=(android.view.ViewGroup)field(activity,"controls");
+                android.view.ViewGroup buttons=(android.view.ViewGroup)controls.getChildAt(1);
+                String[] labels={"播放队列","下一首",null,"上一首","播放模式"};
+                for(int i=0;i<labels.length;i++){
+                    android.view.View cell=buttons.getChildAt(i);
+                    if(i==2)require(cell==field(activity,"transport"),"center transport");
+                    else if(i==4)require(((android.view.ViewGroup)cell).getChildAt(0)==field(activity,"mode"),"mode last");
+                    else require(labels[i].contentEquals(((android.view.ViewGroup)cell).getChildAt(0).getContentDescription()),
+                            "reversed button "+i);
+                }
+                return null;
+            });
+            snapshot51("expanded-land51");
+            ui(()->{method(cls,"expand",boolean.class).invoke(activity,false);return null;});
+            Thread.sleep(400);
+            ui(()->{method(cls,"openStats").invoke(activity);return null;});
+            scrubMini(true);
+            ui(()->{activity.onBackPressed();return null;});
+            await(()->!((android.view.View)field(activity,"miniSeek")).isShown(),"phone seek hides on dock return");
+            turn38(false);
+            ui(()->{method(cls,"expand",boolean.class).invoke(activity,true);return null;});
+            Thread.sleep(400);
+            result.putBoolean("phoneScrubBothOrientations",true);
+            result.putBoolean("reversedPhoneControls",true);
+            ui(()->{method(service.getClass(),"stopPlayback").invoke(service);return null;});
+            centeredLyrics(result);
+        }finally{
+            database.delete("tracks","id=?",new String[]{Long.toString(id)});
+            new File(((Uri)field(song,"uri")).getPath()).delete();
+        }
     }
     private int centerError(android.widget.ListView list,int i)throws Exception{
         android.view.View row=list.getChildAt(i-list.getFirstVisiblePosition());
@@ -2421,6 +5961,295 @@ public final class PlaybackProbe extends Instrumentation {
         require(ui(()->{checkLyricX(list,result);return centerError(list,20);})<=2,"latest playing row recentered");
         require(result.getInt("lyricLinesChecked")>0,"measured horizontal alignment");
     }
+    private static final String PAUSE64="shrinkPausedCover";
+    private static final String PAUSE_LABEL64="\u6682\u505c\u65f6\u7f29\u5c0f\u5c01\u9762";
+
+    private boolean searchDock72;
+    private void searchDockFrames72(Bundle result)throws Exception{
+        android.view.View root=(android.view.View)field(activity,"root");
+        android.view.View mini=(android.view.View)field(activity,"mini"),dock=(android.view.View)field(activity,"dock");
+        android.view.View finder=(android.view.View)field(activity,"finder");
+        android.view.View trigger=(android.view.View)field(activity,"headerSearch");
+        await(()->mini.isShown() && dock.isShown() && trigger.isShown() && mini.getHeight()>0,"real dock and restored mini visible");
+        Thread.sleep(500);
+        android.view.View[] bars={mini,dock};
+        int[] original=new int[2],jump=new int[2],at=new int[2],frames=new int[2];
+        boolean[] ime={false};
+        android.view.ViewTreeObserver.OnPreDrawListener watcher=()->{
+            android.view.WindowInsets insets=root.getRootWindowInsets();
+            if(insets!=null&&insets.isVisible(android.view.WindowInsets.Type.ime())){
+                ime[0]=true;frames[1]++;
+            }
+            frames[0]++;
+            for(int i=0;i<bars.length;i++)if(bars[i].isShown()&&bars[i].getAlpha()>.01f){
+                bars[i].getLocationOnScreen(at);
+                jump[i]=Math.max(jump[i],original[i]-at[1]);
+            }
+            return true;
+        };
+        ui(()->{
+            for(int i=0;i<bars.length;i++){bars[i].getLocationOnScreen(at);original[i]=at[1];}
+            root.getViewTreeObserver().addOnPreDrawListener(watcher);
+            return null;
+        });
+        try{
+            for(int round=0;round<2;round++){
+                ui(()->{ime[0]=false;require(trigger.performClick(),"tap search");return null;});
+                await(()->ime[0] && finder.isShown() && (float)field(finder,"fraction")>.99f,"real keyboard opened");
+                Thread.sleep(460);
+                ui(()->{
+                    int bottom=root.getRootWindowInsets().getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                    android.view.View card=(android.view.View)field(finder,"card");
+                    card.getLocationOnScreen(at);
+                    require(bottom>0 && at[1]+card.getHeight()<=root.getRootView().getHeight()-bottom+1,"history clears keyboard");
+                    method(finder.getClass(),"dismiss").invoke(finder);return null;
+                });
+                await(()->!finder.isShown() && !(boolean)field(activity,"keyboard") && mini.isShown() && dock.isShown(),"dock restored");
+                Thread.sleep(400);
+            }
+        }finally{
+            ui(()->{root.getViewTreeObserver().removeOnPreDrawListener(watcher);return null;});
+            result.putString("searchFrames72","frames/ime="+Arrays.toString(frames)+" mini/dock upward px="+Arrays.toString(jump));
+        }
+        require(jump[0]<=1 && jump[1]<=1,"no upward jump on keyboard show or hide");
+    }
+    private void restoredCover72(Bundle result)throws Exception{
+        SharedPreferences sound=getTargetContext().getSharedPreferences("sound",0);
+        SharedPreferences transport=getTargetContext().getSharedPreferences("transport",0);
+        Map<String,?> saved=sound.getAll(),old=transport.getAll();
+        try{
+            sound.edit().putBoolean(PAUSE64,true).putBoolean("remember",true).putInt("animationMode",0).commit();
+            if(searchDock72)sound.edit().putInt("launchTab",0).putBoolean("recommend",false).commit();
+            String snapshot=new org.json.JSONObject().put("platform","NETEASE").put("song",71234567L)
+                    .put("title","QA restored music").put("duration",120000).put("position",15000).toString();
+            transport.edit().putString("online_resume",snapshot).commit();
+            bindAndLaunch();
+            await(()->field(activity,"service")!=null && currentId()!=0,"rebound current track");
+            if(searchDock72){searchDockFrames72(result);return;}
+            android.view.View art=(android.view.View)field(activity,"cover");
+            boolean tablet=(Boolean)method(activity.getClass(),"tablet").invoke(activity);
+            String layout=(tablet?"tablet":"phone")+(activity.getResources().getConfiguration().orientation==2?"-land":"-port");
+            for(int i=0;i<2;i++){
+                ui(()->{
+                    Object t=method(service.getClass(),"current").invoke(service);
+                    require(t!=null && (long)field(t,"cloudId")==71234567L && !(boolean)field(service,"wantsPlay")
+                            && !(boolean)field(service,"playing"),"restored track never played");
+                    method(activity.getClass(),"expand",boolean.class).invoke(activity,true);
+                    require(art.getScaleX()==.85f && art.getScaleY()==.85f,"paused cover correct before first frame");
+                    return null;
+                });
+                openCover64();
+                require(ui(()->art.getScaleX()==.85f && art.getScaleY()==.85f),"still small after expansion");
+                if(i==0)captureCover64(layout+"-restored72");
+                ui(()->{method(activity.getClass(),"expand",boolean.class).invoke(activity,false);return null;});
+                await(()->!(boolean)field(activity,"playerTransition"),"collapse settled");
+            }
+            result.putString("pausedFirstFrame",layout+" cold and reopen 85%");
+        }finally{
+            putBack(sound,saved,PAUSE64,"remember","animationMode","launchTab","recommend");
+            putBack(transport,old,"online_resume","position","mix_position");
+        }
+    }
+    private void pausedCover64(Bundle result,boolean tablet)throws Exception{
+        bindAndLaunch();
+        SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        if(!tablet && activity.getResources().getConfiguration().orientation!=1)turn38(false);
+        require((Boolean)ui(()->method(activity.getClass(),"tablet").invoke(activity))==tablet,
+                "run requested cover probe on its phone/tablet viewport");
+        Object prior=prefs.getAll().get(PAUSE64);
+        Object animation=prefs.getAll().get("animationMode");
+        Object fade=prefs.getAll().get("playbackFade");
+        prefs.edit().remove(PAUSE64).putInt("animationMode",0).putBoolean("playbackFade",false).commit();
+        long id=8_649_640_001L;
+        Object track=fixture(loader.loadClass(context.getPackageName()+".Track"),id,"QA Cover scale 64",120000);
+        Method toggle=method(service.getClass(),"toggle");
+        Method userPause=method(service.getClass(),"userPause");
+        Method resume=method(service.getClass(),"resume");
+        try{
+            ui(()->{
+                put(field(service,"tracks"),id,track);
+                method(service.getClass(),"play",List.class,long.class).invoke(service,Collections.singletonList(id),id);
+                return null;
+            });
+            await(()->currentId()==id&&(Boolean)field(service,"playing"),"real synthetic local WAV playing");
+            openCover64();
+            final android.view.View art=(android.view.View)field(activity,"cover");
+            final int baseline=ui(()->oldCoverSide64(art));
+            final int previous=tablet?baseline:Math.round(.8f*baseline);
+            final int expected=tablet?previous:Math.round(previous*1.10f);
+            final String prefix=tablet?(activity.getResources().getConfiguration().orientation==2?"tablet-land":"tablet-port"):"phone-port";
+            await(()->art.getWidth()==expected&&art.getHeight()==expected,"square dimension "+expected+" from "+baseline);
+            int[][] controls=ui(()->coverControls64());
+            float[] center=ui(()->coverCenter64(art));
+            require(!prefs.contains(PAUSE64)&&art.getScaleX()==1f,"default is off and cover unscaled");
+            ui(()->{toggle.invoke(service);return null;});
+            await(()->!(Boolean)field(service,"playing") && (Boolean)method(service.getClass(),"pausedForCover").invoke(service),"default-off explicit pause");
+            require(ui(()->art.getScaleX()==1f),"default-off pause keeps normal cover scale");
+            captureCover64(prefix+"-normal71");
+
+            ui(()->{
+                method(activity.getClass(),"expand",boolean.class).invoke(activity,false);return null;
+            });
+            await(()->!(Boolean)field(activity,"playerTransition"),"returned to library before opening settings");
+            // Use the real setting row rather than writing the preference directly.
+            ui(()->{method(activity.getClass(),"drawerSettings",int.class).invoke(activity,4);return null;});
+            final android.view.View settings=(android.view.View)field(activity,"settings");
+            await(()->settings.isShown()&&named(settings,PAUSE_LABEL64)!=null,"appearance settings exposes pause-cover switch");
+            ui(()->{clickNamed(settings,PAUSE_LABEL64);return null;});
+            require(prefs.getBoolean(PAUSE64,false),"switch stores the preference");
+            ui(()->{method(activity.getClass(),"closeSettings").invoke(activity);return null;});
+            openCover64();
+            float paused=.85f;
+            await(()->Math.abs(art.getScaleX()-paused)<.001f&&Math.abs(art.getScaleY()-paused)<.001f,
+                    "explicit pause gets selected cover scale after opening player");
+            {
+                captureCover64(prefix+"-paused71");
+                float[] pausedCenter=ui(()->coverCenter64(art));
+                require(Math.abs(pausedCenter[0]-center[0])<=1&&Math.abs(pausedCenter[1]-center[1])<=1,"scaled cover has same center");
+                require(Arrays.deepEquals(controls,ui(()->coverControls64())),"title/transport/timeline bounds unaltered");
+                require(art.getWidth()==expected&&art.getHeight()==expected,"shrink does not re-layout cover");
+            }
+            ui(()->{toggle.invoke(service);return null;});
+            await(()->(Boolean)field(service,"playing")&&art.getScaleX()==1f&&art.getScaleY()==1f,"resume settles at full scale");
+            if(!tablet){
+                ui(()->{
+                    require((Boolean)method(activity.getClass(),"motion").invoke(activity),"animations enabled for reverse test");
+                    toggle.invoke(service);
+                    return null;
+                });
+                await(()->art.getScaleX()<.995f&&art.getScaleX()>.855f,"pause has an intermediate visible scale");
+                ui(()->{
+                    float at=art.getScaleX();
+                    toggle.invoke(service);
+                    require(Math.abs(art.getScaleX()-at)<.005f,"mid-flight resume does not snap");
+                    return null;
+                });
+                await(()->art.getScaleX()==1f&&(Boolean)field(service,"playing"),"mid-flight resume returns to 100 percent");
+                ui(()->{
+                    method(service.getClass(),"pause",boolean.class).invoke(service,true);
+                    require(!(Boolean)method(service.getClass(),"pausedForCover").invoke(service)&&art.getScaleX()==1f,"transient focus pause does not shrink");
+                    resume.invoke(service);
+                    return null;
+                });
+                await(()->(Boolean)field(service,"playing"),"focus gain resumes fixture");
+                ui(()->{
+                    setField(service,"buffering",true);
+                    userPause.invoke(service);
+                    require(!(Boolean)method(service.getClass(),"pausedForCover").invoke(service)&&art.getScaleX()==1f,"explicit stop of buffering does not shrink");
+                    setField(service,"buffering",false);
+                    resume.invoke(service);
+                    return null;
+                });
+                await(()->(Boolean)field(service,"playing"),"buffering fixture resumes");
+                prefs.edit().putInt("animationMode",2).commit();
+                ui(()->{
+                    userPause.invoke(service);
+                    require(art.getScaleX()==.85f&&art.getScaleY()==.85f,"off/reduced motion shrinks synchronously");
+                    resume.invoke(service);
+                    require(art.getScaleX()==1f&&art.getScaleY()==1f,"off/reduced motion resumes synchronously");
+                    return null;
+                });
+                await(()->(Boolean)field(service,"playing"),"reduced motion resume plays");
+                turn38(true);
+                openCover64();
+                final android.view.View landscape=(android.view.View)field(activity,"cover");
+                int wideSide=ui(()->oldCoverSide64(landscape));
+                require(wideSide>0&&landscape.getWidth()==wideSide&&landscape.getHeight()==wideSide,"landscape keeps old square dimension");
+                Thread.sleep(650);
+                captureCover64("phone-land-normal71");
+                ui(()->{userPause.invoke(service);return null;});
+                require(ui(()->landscape.getScaleX()==.85f&&landscape.getScaleY()==.85f),"phone landscape shrinks on pause");
+                result.putInt("landscapePausedSidePx",Math.round(wideSide*.85f));
+                captureCover64("phone-land-paused71");
+                result.putInt("landscapeUnchangedSidePx",wideSide);
+                // Finish rotation before the following cold-start preference probe.
+                turn38(false);
+                waitForIdleSync();
+                result.putBoolean("centerControlsFocusBufferingReducedMotion",true);
+            }else{
+                ui(()->{userPause.invoke(service);return null;});
+                await(()->art.getScaleX()==.85f&&art.getScaleY()==.85f,"pause while expanded on tablet");
+                await(()->{
+                    android.graphics.RectF shadow=(android.graphics.RectF)field(art.getParent(),"bounds");
+                    int pad=(int)method(activity.getClass(),"dp",int.class).invoke(activity,30);
+                    return Math.abs(shadow.width()-(expected+2*pad)*paused)<1 &&
+                            Math.abs(shadow.centerX()-art.getLeft()-expected/2f)<1;
+                },"tablet shadow follows paused artwork");
+                ui(()->{resume.invoke(service);return null;});
+                await(()->art.getScaleX()==1f&&(Boolean)field(service,"playing"),"tablet resume");
+                result.putBoolean("tabletShadowAndTransport",true);
+            }
+            result.putString("layout71",prefix);
+            result.putInt("oldSquareSidePx",previous);
+            result.putInt("pausedSidePx",Math.round(expected*paused));
+            result.putInt("currentNormalSidePx",expected);
+            result.putFloat("pausedScale",paused);
+            result.putBoolean("storedSwitch",prefs.getBoolean(PAUSE64,false));
+        }finally{
+            // Main phone phase leaves the user's isolated QA switch on for a fresh-process read.
+            SharedPreferences.Editor e=prefs.edit();
+            if(animation instanceof Integer)e.putInt("animationMode",(Integer)animation);else e.remove("animationMode");
+            if(fade instanceof Boolean)e.putBoolean("playbackFade",(Boolean)fade);else e.remove("playbackFade");
+            if(tablet){if(prior instanceof Boolean)e.putBoolean(PAUSE64,(Boolean)prior);else e.remove(PAUSE64);}
+            e.commit();
+            ui(()->{method(service.getClass(),"stopPlayback").invoke(service);return null;});
+        }
+    }
+    private void pausedCoverRestart64(Bundle result)throws Exception{
+        bindAndLaunch();
+        SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        require(prefs.getBoolean(PAUSE64,false),"pause-cover option persisted across process restart");
+        ui(()->{method(activity.getClass(),"drawerSettings",int.class).invoke(activity,4);return null;});
+        android.view.View settings=(android.view.View)field(activity,"settings");
+        await(()->settings.isShown()&&named(settings,PAUSE_LABEL64)!=null,"persisted option present");
+        ui(()->{clickNamed(settings,PAUSE_LABEL64);return null;});
+        require(!prefs.getBoolean(PAUSE64,true),"settings row reopened checked and toggled off");
+        prefs.edit().remove(PAUSE64).commit();
+        result.putBoolean("restoredCheckedThenResetFixtureToDefault",true);
+    }
+    private void openCover64()throws Exception{
+        ui(()->{
+            if(!(Boolean)field(activity,"expanded"))method(activity.getClass(),"expand",boolean.class).invoke(activity,true);
+            return null;
+        });
+        await(()->(Boolean)field(activity,"expanded")&&!(Boolean)field(activity,"playerTransition")
+                &&((android.view.View)field(activity,"cover")).isShown()&&((android.view.View)field(activity,"cover")).getWidth()>0,
+                "expanded player settled");
+    }
+    private int oldCoverSide64(android.view.View art)throws Exception{
+        android.view.View stage=(android.view.View)art.getParent();
+        boolean land=activity.getResources().getConfiguration().orientation==2;
+        boolean tablet=(Boolean)method(activity.getClass(),"tablet").invoke(activity);
+        Method dp=method(activity.getClass(),"dp",int.class);
+        if(tablet&&land)return (Integer)method(activity.getClass(),"tabletArtSize",int.class,int.class)
+                .invoke(activity,stage.getWidth(),stage.getHeight());
+        int oldSide=Math.min(stage.getWidth()-(Integer)dp.invoke(activity,land?28:58),
+                stage.getHeight()-(Integer)dp.invoke(activity,26));
+        return tablet?Math.min(oldSide,Math.min((Integer)dp.invoke(activity,476),Math.round(stage.getWidth()*.52f))):oldSide;
+    }
+    private float[] coverCenter64(android.view.View art){
+        int[] location=new int[2];art.getLocationInWindow(location);
+        return new float[]{location[0]+art.getWidth()*art.getScaleX()/2,location[1]+art.getHeight()*art.getScaleY()/2};
+    }
+    private int[][] coverControls64()throws Exception{
+        String[] names={"bar","controls","seek","transport"};
+        int[][] bounds=new int[names.length][4];
+        for(int i=0;i<names.length;i++){
+            android.view.View v=(android.view.View)field(activity,names[i]);
+            int[] xy=new int[2];v.getLocationInWindow(xy);
+            bounds[i]=new int[]{xy[0],xy[1],v.getWidth(),v.getHeight()};
+        }
+        return bounds;
+    }
+    private void captureCover64(String name)throws Exception{
+        Thread.sleep(150);
+        android.graphics.Bitmap picture=getUiAutomation().takeScreenshot();
+        require(picture!=null,"cover acceptance screenshot");
+        try(OutputStream out=new FileOutputStream(new File(context.getExternalFilesDir("accept64"),name+".png"))){
+            require(picture.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out),"cover screenshot saved");
+        }finally{picture.recycle();}
+    }
+
     private void exercise() throws Exception {
         bindAndLaunch();
         Class<?> track = loader.loadClass(context.getPackageName() + ".Track");
@@ -2607,6 +6436,111 @@ public final class PlaybackProbe extends Instrumentation {
     }
     private File cacheState(){return new File(context.getCacheDir(),"qa-cache-state");}
     // Exercise only the Android result handler. No provider login or credentials are involved.
+    @SuppressWarnings("unchecked")
+    private void tabletProfile65(Bundle result)throws Exception{
+        bindAndLaunch();
+        if(activity.getResources().getConfiguration().orientation!=2)turn38(true);
+        require((Boolean)ui(()->method(activity.getClass(),"twinPane").invoke(activity)),"tablet split profile route");
+        SharedPreferences prefs=context.getSharedPreferences("sound",0);
+        Map<String,?> prior=prefs.getAll();
+        String key="kugou.web.name",avatarKey="kugou.web.avatar";
+        require(!prefs.contains(key),"synthetic profile test requires an unsigned test device");
+        prefs.edit().putInt("animationMode",0).commit();
+        Object panel=field(activity,"platforms");
+        Object selected=field(panel,"selected");
+        Object page=field(activity,"discover");
+        android.view.View card=(android.view.View)field(page,"profileHeader");
+        android.view.View inspector=(android.view.View)field(page,"inspector");
+        android.view.View rail=(android.view.View)field(activity,"tabletNav");
+        android.widget.ImageView avatar=(android.widget.ImageView)field(card,"avatar");
+        Method open=method(activity.getClass(),"openProfile");
+        Method callback=method(activity.getClass(),"onActivityResult",int.class,int.class,Intent.class);
+        Field fieldId=loader.loadClass(context.getPackageName()+".KugouWeb").getDeclaredField("REQUEST");
+        fieldId.setAccessible(true);
+        int request=fieldId.getInt(null);
+        final String cached="https://fixture.invalid/profile65.png";
+        android.graphics.Bitmap picture=android.graphics.Bitmap.createBitmap(64,64,android.graphics.Bitmap.Config.ARGB_8888);
+        picture.eraseColor(0xff4f2ac5);
+        try{
+            int[] fixed=new int[2];
+            CountDownLatch painted=new CountDownLatch(1);
+            float[] entranceFrame=new float[2];
+            android.view.ViewTreeObserver.OnPreDrawListener frame=new android.view.ViewTreeObserver.OnPreDrawListener(){
+                public boolean onPreDraw(){
+                    if(card.isShown() && card.getWidth()>0 && card.getTranslationX()>0 && card.getAlpha()<.99f){
+                        android.view.ViewTreeObserver observer=card.getViewTreeObserver();
+                        entranceFrame[0]=card.getTranslationX();
+                        entranceFrame[1]=card.getAlpha();
+                        observer.removeOnPreDrawListener(this);
+                        observer.registerFrameCommitCallback(painted::countDown);
+                    }
+                    return true;
+                }
+            };
+            ui(()->{
+                callback.invoke(activity,request,android.app.Activity.RESULT_OK,
+                        new Intent().putExtra("name","QA Tablet Profile 65").putExtra("avatar",""));
+                rail.getLocationOnScreen(fixed);
+                card.getViewTreeObserver().addOnPreDrawListener(frame);
+                open.invoke(activity);
+                require(card.getTranslationX()>0&&card.getAlpha()<.8f&&card.getScaleX()==1f&&card.getScaleY()==1f,
+                        "complete rectangular card enters from right and fades without scaling");
+                require(inspector.getTranslationX()==0&&inspector.getAlpha()==1f&&rail.getTranslationX()==0,
+                        "fixed inspector and rail are not animated");
+                require(card.getBackground()!=null&&named(card,"QA Tablet Profile 65")!=null,"whole native populated profile card");
+                return null;
+            });
+            boolean frameCommitted=painted.await(3500,TimeUnit.MILLISECONDS);
+            if(!frameCommitted)ui(()->{card.getViewTreeObserver().removeOnPreDrawListener(frame);return null;});
+            result.putString("tabletCardGPUFrameMotion",Arrays.toString(entranceFrame)+" committed="+frameCommitted);
+            android.graphics.Bitmap entering=getUiAutomation().takeScreenshot();
+            if(entering!=null){BitmapSave(entering,entering.getWidth(),entering.getHeight(),"tablet-profile65-enter");entering.recycle();}
+            await(()->card.isShown()&&card.getAlpha()==1f&&card.getTranslationX()==0,"card settles at native position");
+            ui(()->{
+                int[] now=new int[2];rail.getLocationOnScreen(now);
+                require(Arrays.equals(fixed,now)&&rail.getAlpha()==1f,"stationary rail bounds");
+                ((android.util.LruCache<String,android.graphics.Bitmap>)field(page,"cache")).put("256:"+cached,picture);
+                prefs.edit().putString(avatarKey,cached).apply();
+                method(page.getClass(),"loadProfile",boolean.class).invoke(page,false);
+                require(card.getAlpha()==1f&&card.getTranslationX()==0,"late cached avatar never replays card entry");
+                require(avatar.getDrawable() instanceof android.graphics.drawable.BitmapDrawable&&
+                        ((android.graphics.drawable.BitmapDrawable)avatar.getDrawable()).getBitmap()==picture,"late avatar applied by production binding");
+                return null;
+            });
+            android.graphics.Bitmap settled=getUiAutomation().takeScreenshot();
+            if(settled!=null){BitmapSave(settled,settled.getWidth(),settled.getHeight(),"tablet-profile65-settled");settled.recycle();}
+            ui(()->{
+                method(page.getClass(),"beginSearch").invoke(page);
+                return null;
+            });
+            await(()->(Boolean)method(field(activity,"finder").getClass(),"open").invoke(field(activity,"finder")),"search over native profile");
+            ui(()->{activity.onBackPressed();return null;});
+            await(()->!(Boolean)method(field(activity,"finder").getClass(),"open").invoke(field(activity,"finder"))&&
+                    card.isShown()&&card.getAlpha()==1f&&card.getTranslationX()==0,"closing search does not replay visible card");
+            ui(()->{activity.onBackPressed();return null;});
+            await(()->!card.isShown()&&card.getTranslationX()==0&&card.getAlpha()==1f,"profile closes with no stale transform");
+            for(int mode:new int[]{1,2}){
+                prefs.edit().putInt("animationMode",mode).commit();
+                ui(()->{
+                    open.invoke(activity);
+                    require(card.getTranslationX()==0&&card.getScaleX()==1f&&(mode==2?card.getAlpha()==1f:card.getAlpha()<1f),
+                            "reduced motion only fades; disabled motion is immediate");
+                    activity.onBackPressed();
+                    return null;
+                });
+                await(()->!card.isShown()&&card.getAlpha()==1f,"leaving fast resets card for next entry");
+            }
+            result.putBoolean("tabletCardSlideFadeNoScaleLateAvatarRailSearchAndReducedMotion",true);
+        }finally{
+            ui(()->{
+                callback.invoke(activity,request,android.app.Activity.RESULT_OK,new Intent().putExtra("logout",true));
+                method(panel.getClass(),"select",selected.getClass()).invoke(panel,selected);
+                return null;
+            });
+            putBack(prefs,prior,"animationMode",key,avatarKey);
+        }
+    }
+
     private void kugouProfileFixture()throws Exception{
         bindAndLaunch();
         SharedPreferences prefs=context.getSharedPreferences("sound",0);
@@ -3688,11 +7622,23 @@ public final class PlaybackProbe extends Instrumentation {
         ui(()->{
             require((Integer)method(service.getClass(),"position").invoke(service)==baseline,"preview does not seek");
             ((android.view.ViewGroup)view[0].getParent()).removeView(view[0]);
-            android.util.LruCache<Long,android.graphics.Bitmap> local=(android.util.LruCache<Long,android.graphics.Bitmap>)field(field(activity,"songCovers"),"thumbnails");
+            android.util.LruCache<Object,android.graphics.Bitmap> local=(android.util.LruCache<Object,android.graphics.Bitmap>)field(field(activity,"songCovers"),"thumbnails");
             Object discover=field(activity,"discover");
             android.util.LruCache<String,android.graphics.Bitmap> online=(android.util.LruCache<String,android.graphics.Bitmap>)field(discover,"cache");
             android.graphics.Bitmap sample=android.graphics.Bitmap.createBitmap(48,48,android.graphics.Bitmap.Config.ARGB_8888);
-            local.put(-919L,sample);
+            Object seed=-919L;
+            Class<?> coverKey=null;
+            try{coverKey=loader.loadClass(this.context.getPackageName()+".SongCovers$CoverKey");}
+            catch(ClassNotFoundException olderPreview){}
+            if(coverKey!=null){
+                Class<?> track=this.loader.loadClass(this.context.getPackageName()+".Track");
+                Class<?> download=this.loader.loadClass(this.context.getPackageName()+".DownloadLedger$Entry");
+                Constructor<?> key=coverKey.getDeclaredConstructor(track,track,download);key.setAccessible(true);
+                Object t=fixture(track,-919L,"local cover cache fixture",1000);
+                seed=key.newInstance(t,t,null);
+                new File(((Uri)field(t,"uri")).getPath()).delete();
+            }
+            local.put(seed,sample);
             online.put("qa sample",sample);
             require((Integer)method(activity.getClass(),"coverCacheBytes").invoke(activity)>=sample.getByteCount()*2,"counts local and online covers");
             method(activity.getClass(),"openSettingsPanel",int.class).invoke(activity,7);
@@ -4140,6 +8086,690 @@ public final class PlaybackProbe extends Instrumentation {
         Object t=method(service.getClass(),"current").invoke(service);
         return t==null?0:(Long)field(t,"id");
     }
+    @SuppressWarnings("unchecked")
+    private void profileCorner67(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        SharedPreferences vault=getTargetContext().getSharedPreferences("music_sessions",0);
+        Map<String,?> prior=prefs.getAll();
+        require(!vault.contains("NETEASE"),"profile corner fixture requires a signed-out isolated test device");
+        prefs.edit().putInt("launchTab",0).putInt("animationMode",0).putInt("frostAreas",511)
+                .putBoolean("flowingHeader",false).putBoolean("recommend",false).commit();
+        try{
+            bindAndLaunch();
+            if(activity.getResources().getConfiguration().orientation!=1)turn38(false);
+            final Object catalog=field(activity,"discover"),panel=field(activity,"platforms");
+            final Object original=field(panel,"selected");
+            final Object net=Arrays.stream(original.getClass().getEnumConstants()).filter(x->"NETEASE".equals(x.toString())).findFirst().get();
+            final android.widget.ListView list=(android.widget.ListView)field(catalog,"list");
+            final android.view.View bar=(android.view.View)field(catalog,"header");
+            final Method frost=method(bar.getClass(),"setFrosted",boolean.class);
+            final android.view.View[] groups=(android.view.View[])field(catalog,"groups");
+            final Class<?> item=loader.loadClass(context.getPackageName()+".CatalogItem");
+            final Constructor<?> create=item.getDeclaredConstructor(int.class,long.class,String.class,String.class,String.class,String.class);
+            create.setAccessible(true);
+            final String url="https://fixture.invalid/profile-corner67.png";
+            final android.graphics.Bitmap cover=android.graphics.Bitmap.createBitmap(128,128,android.graphics.Bitmap.Config.ARGB_8888);
+            final android.graphics.Canvas art=new android.graphics.Canvas(cover);
+            final android.graphics.Paint brush=new android.graphics.Paint(3);
+            cover.eraseColor(0xff5a14cf);
+            brush.setColor(0xffff857a);art.drawRect(23,0,47,128,brush);
+            brush.setColor(0xff8024ef);art.drawRect(68,0,91,128,brush);
+            final android.util.LruCache<String,android.graphics.Bitmap> cache=(android.util.LruCache<String,android.graphics.Bitmap>)field(catalog,"cache");
+            final List<Object> rows=new ArrayList<>();
+            rows.add(create.newInstance(1,670001L,"","QA own playlist",url,"\u81ea\u5efa\u6b4c\u5355 \u00b7 4\u9996"));
+            for(int k=0;k<24;k++){
+                Object row=create.newInstance(1,670002L+k,"",String.format(Locale.ROOT,"QA collection %02d",k),url,
+                        "\u6536\u85cf\u6b4c\u5355 \u00b7 "+(18+k)+"\u9996");
+                setField(row,"subscribed",true);
+                rows.add(row);
+            }
+            // Marker only to enable the native entry gate. No session material
+            // or provider response: renderer uses the production warm profile cache.
+            require(vault.edit().putString("NETEASE","qa-no-valid-session").commit(),"isolated profile gate");
+            try{
+                ui(()->{
+                    setField(panel,"selected",net);
+                    setField(catalog,"accountLoaded",net); // Never start account profile lookup.
+                    cache.put("256:"+url,cover);
+                    setField(catalog,"profileLists",new ArrayList<>(rows.subList(0,2)));
+                    setField(catalog,"profileAt",SystemClock.elapsedRealtime());
+                    method(activity.getClass(),"openProfile").invoke(activity);
+                    method(catalog.getClass(),"bindProfile",String.class,String.class,String.class,boolean.class)
+                            .invoke(catalog,"QA NetEase 67","Non-network profile fixture","",false);
+                    require(groups[1].performClick(),"tap actual Favorites category");
+                    return null;
+                });
+                await(()->groups[1].isSelected()&&list.isShown()&&list.getCount()==2&&list.getChildCount()==2,"short native profile Favorites list");
+                final long code=getTargetContext().getPackageManager().getPackageInfo(context.getPackageName(),0).getLongVersionCode();
+                Thread.sleep(425);
+                final int[] shortBox=ui(()->profileRect67(list));
+                require(!ui(()->list.canScrollVertically(1)),"one-row native list fits at this portrait size");
+                int[] shortParts=ui(()->profileRowParts67(list.getChildAt(1)));
+                profileReverse67(shortBox);
+                Thread.sleep(350);
+                require(Arrays.equals(shortParts,ui(()->profileRowParts67(list.getChildAt(1)))),"no stale offset for short result after lift");
+                profileShot67("profile67-"+code+"-short-settled");
+                ui(()->{
+                    setField(catalog,"profileLists",rows);
+                    setField(catalog,"profileAt",SystemClock.elapsedRealtime());
+                    require(groups[0].performClick()&&groups[1].performClick(),"real category rebind on cached longer response");
+                    list.setSelection(list.getCount()-1);
+                    return null;
+                });
+                await(()->list.getCount()==25&&list.getLastVisiblePosition()==24&&!list.canScrollVertically(1),"actual long list reaches native end");
+                final int firstAtEnd=ui(list::getFirstVisiblePosition);
+                int[] box=ui(()->profileRect67(list));
+                profileReverse67(box);
+                Thread.sleep(350);
+                final int combined=ui(list::getFirstVisiblePosition);
+                require(combined>=0&&combined<=firstAtEnd,"combined reverse/lift remains in a legal native position");
+                if(combined==firstAtEnd){
+                    // Some phone EdgeEffects consume the reversal while unwinding
+                    // the Android 12+ stretch. Keep that full gesture as evidence,
+                    // let the stretch settle, then do an independent native drag.
+                    Thread.sleep(500);
+                    profileDown67(box,Math.round(box[3]*.35f));
+                    Thread.sleep(360);
+                }
+                int reversed=ui(list::getFirstVisiblePosition);
+                require(reversed<firstAtEnd,"native reverse moves toward earlier results: "+firstAtEnd+" to "+reversed);
+                profileShot67("profile67-"+code+"-reverse-settled");
+
+                // Register an exact real text/heart/cover row across the old
+                // boundary after the gesture. Both frames use the same row.
+                float d=activity.getResources().getDisplayMetrics().density;
+                int offset=Math.round(43*d);
+                ui(()->{list.setSelectionFromTop(7,-offset);frost.invoke(bar,true);return null;});
+                await(()->list.getFirstVisiblePosition()==7&&list.getChildAt(0)!=null&&list.getChildAt(0).getTop()<0,
+                        "native CatalogItem row straddles old profile toolbar");
+                final int[] parts=ui(()->profileRowParts67(list.getChildAt(0)));
+                final int[] bounds=ui(()->profileRect67(bar));
+                final int seam=bounds[1]+bounds[3];
+                require(seam==box[1],"original profile toolbar joins native ListView");
+                require(parts[1]<seam&&parts[1]+parts[3]>seam&&parts[9]<seam&&parts[9]+parts[11]>seam,
+                        "native artwork and subtitle both cross the boundary: "+Arrays.toString(parts));
+                Thread.sleep(220);
+                android.graphics.Bitmap on=getUiAutomation().takeScreenshot();
+                try{
+                    require(on!=null,"hardware crossing screenshot");
+                    BitmapSave(on,on.getWidth(),on.getHeight(),"profile67-"+code+"-cross-on");
+                    ui(()->{frost.invoke(bar,false);return null;});
+                    Thread.sleep(220);
+                    require(Arrays.equals(parts,ui(()->profileRowParts67(list.getChildAt(0)))),"exact pose after toggling renderer");
+                    android.graphics.Bitmap off=getUiAutomation().takeScreenshot();
+                    try{
+                        require(off!=null,"hardware clear screenshot");
+                        BitmapSave(off,off.getWidth(),off.getHeight(),"profile67-"+code+"-cross-off");
+                        int[] laneDiff=new int[6];
+                        for(int i=0;i<3;i++){
+                            int p=4*i;
+                            for(int y=Math.max(bounds[1],seam-26);y<seam+8;y++)
+                                for(int x=parts[p];x<parts[p]+parts[p+2];x++){
+                                    int a=on.getPixel(x,y),b=off.getPixel(x,y);
+                                    int delta=Math.abs((a&255)-(b&255))+Math.abs((a>>8&255)-(b>>8&255))+Math.abs((a>>16&255)-(b>>16&255));
+                                    if(delta>10)laneDiff[i*2+(y<seam?0:1)]++;
+                                }
+                        }
+                        result.putString("scrollEndAndReverse",firstAtEnd+"->"+combined+"->"+reversed);
+                        result.putString("profileOldSeamCoverHeartSubtitle",seam+" "+Arrays.toString(laneDiff));
+                        result.putString("profileNativeCoverHeartSubtitleRects",Arrays.toString(parts));
+                        require(laneDiff[0]+laneDiff[2]+laneDiff[4]>0,"GPU draws into the original blurred header");
+                        require(laneDiff[1]==0&&laneDiff[3]==0&&laneDiff[5]==0,"blur must not paint into the visible native row below old toolbar");
+                    }finally{if(off!=null)off.recycle();}
+                }finally{if(on!=null)on.recycle();}
+
+                final List<Object> coldRows=new ArrayList<>();
+                coldRows.add(create.newInstance(1,671001L,"","QA cold own playlist",url,"QA"));
+                for(int k=0;k<24;k++){
+                    Object row=create.newInstance(1,671002L+k,"","QA cold "+k,url,
+                            "\u6536\u85cf\u6b4c\u5355 \u00b7 "+(78+k)+"\u9996");
+                    setField(row,"subscribed",true);coldRows.add(row);
+                }
+                ui(()->{
+                    frost.invoke(bar,true);
+                    setField(catalog,"profileLists",coldRows);
+                    setField(catalog,"profileAt",SystemClock.elapsedRealtime());
+                    groups[0].performClick();groups[1].performClick();
+                    list.setSelectionFromTop(7,-1);
+                    return null;
+                });
+                profileColdReverse67(list,bar,code,box,coldRows,result);
+            }finally{
+                ui(()->{
+                    if((Boolean)method(catalog.getClass(),"atProfile").invoke(catalog))activity.onBackPressed();
+                    setField(panel,"selected",original);setField(catalog,"profileLists",null);
+                    setField(catalog,"accountLoaded",null);cache.remove("256:"+url);
+                    method(activity.getClass(),"refreshFrostedHeaders").invoke(activity);
+                    return null;
+                });
+                vault.edit().remove("NETEASE").commit();
+            }
+        }finally{putBack(prefs,prior,"launchTab","animationMode","frostAreas","flowingHeader","recommend");}
+    }
+    private void profileColdReverse67(android.widget.ListView list,android.view.View bar,long code,int[] box,
+                                      List<Object> rows,Bundle result)throws Exception{
+        final int next=7, prior=next-1;
+        final Object expected=rows.get(prior);
+        final int delta=Math.round(56*list.getResources().getDisplayMetrics().density);
+        ui(()->{list.setSelectionFromTop(next,-1);return null;});
+        await(()->list.getFirstVisiblePosition()==next&&list.getChildAt(0)!=null&&list.getChildAt(0).getTop()==-1,
+                "cold native ResultRow anchor near top toolbar");
+        if(code>=20767)await(()->profilePreviewEntry67(bar,"previews",prior,expected)!=null,"true cold detached profile predecessor exists");
+        final Object preview=ui(()->{
+            require(list.getFirstVisiblePosition()==next&&list.getChildAt(0).getTag()==rows.get(next),
+                    "recorded row immediately precedes the mounted row");
+            require(profilePreviewEntry67(bar,"recent",prior,expected)==null,"predecessor has never mounted after dataset replaced");
+            return profilePreviewEntry67(bar,"previews",prior,expected);
+        });
+        if(code<20767)require(preview==null,".66 baseline has no cold ResultRow backdrop");
+        // UI layout can complete before the last dataset's GPU frame retires.
+        // Keep the same cold pose while the compositor catches up.
+        waitForIdleSync();
+        Thread.sleep(170);
+        ui(()->{
+            require(list.getFirstVisiblePosition()==next&&list.getChildAt(0).getTag()==rows.get(next)
+                    &&profilePreviewEntry67(bar,"recent",prior,expected)==null,"same unattached row at hardware capture");
+            return null;
+        });
+        profileShot67("profile67-"+code+"-cold-before-attachment");
+        profileDown67(box,delta);
+        await(()->list.getFirstVisiblePosition()==prior&&list.getChildAt(0)!=null&&list.getChildAt(0).getTag()==expected,
+                "real downward gesture attaches that exact cold predecessor");
+        profileShot67("profile67-"+code+"-cold-native-attached");
+        if(preview==null){
+            result.putString("profile67ColdPreview","baseline absent before actual attachment");
+            return;
+        }
+        final android.graphics.Picture picture=(android.graphics.Picture)field(preview,"picture");
+        final int width=(Integer)field(preview,"width"),height=(Integer)field(preview,"height");
+        final android.graphics.Bitmap recorded=android.graphics.Bitmap.createBitmap(width,height,android.graphics.Bitmap.Config.ARGB_8888);
+        final android.graphics.Bitmap live=android.graphics.Bitmap.createBitmap(width,height,android.graphics.Bitmap.Config.ARGB_8888);
+        try{
+            new android.graphics.Canvas(recorded).drawPicture(picture);
+            final int[] parts=ui(()->{
+                android.view.View row=list.getChildAt(0);
+                int[] rowBox=profileRect67(row), childBoxes=profileRowParts67(row);
+                row.draw(new android.graphics.Canvas(live));
+                for(int i=0;i<12;i+=4){childBoxes[i]-=rowBox[0];childBoxes[i+1]-=rowBox[1];}
+                return childBoxes;
+            });
+            BitmapSave(recorded,width,height,"profile67-"+code+"-cold-preview-picture");
+            BitmapSave(live,width,height,"profile67-"+code+"-cold-native-picture");
+            int[] seen=new int[3],matches=new int[3],previewPixels=new int[3],overlap=new int[3];
+            for(int i=0;i<3;i++){
+                int x0=parts[i*4],y0=parts[i*4+1],w=parts[i*4+2],h=parts[i*4+3];
+                for(int j=Math.max(0,y0);j<Math.min(height,y0+h);j++)
+                    for(int k=Math.max(0,x0);k<Math.min(width,x0+w);k++){
+                        int a=live.getPixel(k,j),b=recorded.getPixel(k,j);
+                        if((b>>>24)>=155)previewPixels[i]++;
+                        if((a>>>24)<155)continue;
+                        if((b>>>24)>=155)overlap[i]++;
+                        seen[i]++;
+                        int difference=Math.abs((a&255)-(b&255))+Math.abs((a>>8&255)-(b>>8&255))
+                                +Math.abs((a>>16&255)-(b>>16&255))+Math.abs((a>>>24)-(b>>>24));
+                        if(difference<=48)matches[i]++;
+                    }
+            }
+            result.putString("profile67ColdPreview","cover/heart/subtitle "+Arrays.toString(matches)+"/"+Arrays.toString(seen));
+            result.putString("profile67ColdPreviewOccupancy",Arrays.toString(previewPixels)+"/"+Arrays.toString(overlap));
+            result.putString("profile67ColdLocalRegions",Arrays.toString(parts));
+            for(int i=0;i<3;i++)
+                require(seen[i]>4&&matches[i]*100>=seen[i]*75,"cold predecessor preview matches genuine native "+i+": "+matches[i]+"/"+seen[i]);
+        }finally{recorded.recycle();live.recycle();}
+    }
+    private Object profilePreviewEntry67(android.view.View bar,String name,int position,Object identity)throws Exception{
+        for(Object record:(Collection<?>)field(bar,name))
+            if((Integer)field(record,"position")==position&&field(record,"key")==identity&&field(record,"picture")!=null)
+                return record;
+        return null;
+    }
+
+    private int[] profileRect67(android.view.View view){
+        int[] screen=new int[2];view.getLocationOnScreen(screen);
+        return new int[]{screen[0],screen[1],view.getWidth(),view.getHeight()};
+    }
+    private int[] profileRowParts67(android.view.View row)throws Exception{
+        require(row.getClass().getSimpleName().equals("ResultRow"),"native profile result view");
+        android.widget.ImageView art=(android.widget.ImageView)field(row,"art");
+        android.widget.TextView subtitle=(android.widget.TextView)field(row,"info");
+        android.view.View heart=(android.view.View)field(row,"pin");
+        require(art.getClipToOutline()&&art.getDrawable() instanceof android.graphics.drawable.BitmapDrawable&&heart.isShown()&&
+                subtitle.getText().toString().contains("\u6536\u85cf\u6b4c\u5355"),"rounded cover, Favorites subtitle and trailing heart in same real row");
+        int[] rects=new int[12];
+        System.arraycopy(profileRect67(art),0,rects,0,4);
+        System.arraycopy(profileRect67(heart),0,rects,4,4);
+        System.arraycopy(profileRect67(subtitle),0,rects,8,4);
+        return rects;
+    }
+    private void profileReverse67(int[] bounds)throws Exception{
+        float x=bounds[0]+bounds[2]*.72f, y=bounds[1]+bounds[3]*.74f;
+        long down=SystemClock.uptimeMillis();
+        profileTouch67(down,MotionEvent.ACTION_DOWN,x,y);
+        for(int i=1;i<=8;i++){
+            Thread.sleep(22);
+            profileTouch67(down,MotionEvent.ACTION_MOVE,x,y-bounds[3]*.44f*i/8f);
+        }
+        for(int i=1;i<=12;i++){
+            Thread.sleep(22);
+            profileTouch67(down,MotionEvent.ACTION_MOVE,x,y-bounds[3]*.44f+bounds[3]*.55f*i/12f);
+        }
+        profileTouch67(down,MotionEvent.ACTION_UP,x,y+bounds[3]*.11f);
+    }
+    private void profileDown67(int[] box,int delta)throws Exception{
+        float x=box[0]+box[2]*.66f,y=box[1]+box[3]*.37f;
+        long down=SystemClock.uptimeMillis();
+        profileTouch67(down,MotionEvent.ACTION_DOWN,x,y);
+        for(int n=1;n<=12;n++){
+            Thread.sleep(22);
+            profileTouch67(down,MotionEvent.ACTION_MOVE,x,y+delta*n/12f);
+        }
+        Thread.sleep(160);
+        profileTouch67(down,MotionEvent.ACTION_UP,x,y+delta);
+    }
+    private void profileTouch67(long down,int action,float x,float y)throws Exception{
+        MotionEvent e=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x,y,0);
+        e.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        try{require(getUiAutomation().injectInputEvent(e,true),"profile touch event "+action);}
+        finally{e.recycle();}
+    }
+    private void profileShot67(String name)throws Exception{
+        android.graphics.Bitmap img=getUiAutomation().takeScreenshot();
+        require(img!=null,"hardware profile frame "+name);
+        try{BitmapSave(img,img.getWidth(),img.getHeight(),name);}
+        finally{img.recycle();}
+    }
+
+    private void scrollBarsMotion68(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> initial=prefs.getAll();
+        prefs.edit().putInt("launchTab",0).putInt("animationMode",0)
+                .putInt("frostAreas",0).putBoolean("recommend",false).commit();
+        try{
+            bindAndLaunch();
+            if(activity.getResources().getConfiguration().orientation==2)turn38(false);
+            android.widget.ScrollView primary=(android.widget.ScrollView)field(activity,"home");
+            android.widget.HorizontalScrollView rail=(android.widget.HorizontalScrollView)field(primary,"rail");
+            Class<?> tool=loader.loadClass(getTargetContext().getPackageName()+".NativeScrollBars");
+            Method refresh=method(tool,"refresh",activity.getClass(),android.view.View.class);
+            android.view.View root=activity.getWindow().getDecorView();
+            final boolean system=android.animation.ValueAnimator.areAnimatorsEnabled();
+            List<String> modes=new ArrayList<>();
+            for(int x=0;x<4;x++){
+                final int mode=x==3?0:x;
+                modes.add(ui(()->{
+                    prefs.edit().putInt("animationMode",mode).commit();
+                    refresh.invoke(null,activity,root);
+                    int delay=primary.getScrollBarDefaultDelayBeforeFade(),fade=primary.getScrollBarFadeDuration();
+                    require(delay==700&&rail.getScrollBarDefaultDelayBeforeFade()==delay&&rail.getScrollBarFadeDuration()==fade,
+                            "native main and horizontal bars refresh together");
+                    require(fade==(!system||mode==2?0:mode==1?90:175),"matches app/system animation policy");
+                    return mode+":"+delay+"/"+fade;
+                }));
+            }
+            result.putString("motionModes68","systemAnimation="+system+" modes="+modes+" widthDp="
+                    +activity.getResources().getConfiguration().screenWidthDp);
+        }finally{putBack(prefs,initial,"launchTab","animationMode","frostAreas","recommend");}
+    }
+
+    private void scrollBarsModal68(Bundle result)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> prior=prefs.getAll();
+        org.json.JSONArray history=new org.json.JSONArray();
+        for(int i=0;i<12;i++)history.put("QA scrollable local search history row "+i+" with a long term");
+        prefs.edit().putString("recentSearch.local",history.toString()).putInt("launchTab",0)
+                .putInt("animationMode",0).putBoolean("recommend",false).commit();
+        try{
+            bindAndLaunch();
+            Object finder=field(activity,"finder");
+            Method shown=method(finder.getClass(),"open");
+            android.widget.ScrollView scroll=(android.widget.ScrollView)field(finder,"scroll");
+            ui(()->{
+                android.view.View header=(android.view.View)field(activity,"header");
+                method(finder.getClass(),"show",android.view.View.class,android.view.View.class,boolean.class,boolean.class,String.class)
+                        .invoke(finder,header,null,true,true,"");
+                return null;
+            });
+            await(()->(boolean)shown.invoke(finder)&&scroll.isShown()&&scroll.canScrollVertically(1)
+                    &&(float)field(finder,"fraction")>.99f,"real Search modal with overflowing native history");
+            // Wait for the Android keyboard's resize/slide, not just our pill.
+            Thread.sleep(650);
+            require(ui(()->scroll.canScrollVertically(1)),"native Search history still overflows after keyboard settles");
+            searchModalBarTouch68(scroll,result);
+            require((boolean)ui(()->shown.invoke(finder)),"vertical drag never steals/taps a search chip");
+            ui(()->{method(finder.getClass(),"dispose").invoke(finder);return null;});
+            await(()->!(boolean)shown.invoke(finder),"search modal closes through native lifecycle");
+            result.putBoolean("searchModalTouchAndDismiss",true);
+        }finally{putBack(prefs,prior,"recentSearch.local","launchTab","animationMode","recommend");}
+    }
+
+    private void searchModalBarTouch68(android.widget.ScrollView pane,Bundle result)throws Exception{
+        barConfig68(pane,false,3);
+        final float density=pane.getResources().getDisplayMetrics().density;
+        int[] g=ui(()->{
+            int[] xy=new int[2];pane.getLocationOnScreen(xy);
+            android.graphics.Rect local=new android.graphics.Rect(),display=new android.graphics.Rect();
+            require(pane.getLocalVisibleRect(local),"search body's local viewport is visible");
+            local.offset(xy[0],xy[1]);pane.getWindowVisibleDisplayFrame(display);
+            android.graphics.Rect physical=new android.graphics.Rect(local);
+            physical.intersect(display);
+            int imeBottom=0;
+            android.view.WindowInsets insets=pane.getRootWindowInsets();
+            if(android.os.Build.VERSION.SDK_INT>=30&&insets!=null&&insets.isVisible(android.view.WindowInsets.Type.ime())){
+                imeBottom=insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                int windowBottom=activity.getWindowManager().getCurrentWindowMetrics().getBounds().bottom;
+                physical.bottom=Math.min(physical.bottom,windowBottom-imeBottom);
+            }
+            return new int[]{xy[0],xy[1],pane.getWidth(),pane.getHeight(),physical.left,physical.top,physical.right,physical.bottom,
+                    pane.getScrollBarSize(),pane.getScrollBarDefaultDelayBeforeFade(),pane.getScrollBarFadeDuration(),
+                    imeBottom,pane.getChildAt(0).getHeight(),display.top,display.bottom};
+        });
+        result.putString("bars68SearchInitial",Arrays.toString(g)+" y="+ui(pane::getScrollY));
+        int usable=g[7]-g[5];
+        require(usable>Math.round(85*density)&&g[6]-g[4]>Math.round(40*density),"reachable Search viewport above IME: "+Arrays.toString(g));
+        int start=ui(pane::getScrollY);
+        // The left inset is inside the scroll's rounded viewport but outside
+        // history-chip taps. Stay well above the keyboard's physical boundary.
+        float x=g[4]+Math.round(5*density),y=g[5]+usable*.71f;
+        float span=Math.min(Math.round(150*density),usable*.44f);
+        long down=SystemClock.uptimeMillis();
+        android.graphics.Bitmap on=null,idle=null;
+        List<Integer> moves=new ArrayList<>();
+        boolean released=false;
+        sendMotion66(down,x,y,MotionEvent.ACTION_DOWN,false);
+        try{
+            for(int i=1;i<=8;i++){
+                // Cross touch slop promptly; then allow the native ScrollView
+                // to consume a series of moves with a stationary finger at end.
+                float d=i==1?Math.min(span*.35f,24*density):span*i/8f;
+                sendMotion66(down,x,y-d,MotionEvent.ACTION_MOVE,i>2);
+                Thread.sleep(27);
+                moves.add(ui(pane::getScrollY));
+            }
+            int held=ui(pane::getScrollY);
+            result.putString("bars68SearchTouchTrace","xy="+x+","+y+" span="+span+" "+start+">"+moves);
+            if(held<=start)profileShot67("bars68-search-modal-no-move");
+            require(held>start,"physical Search drag must move native history; "+moves+" viewport "+Arrays.toString(g));
+            // Since .70 the indicator stays visible while the finger rests.
+            Thread.sleep(g[9]+g[10]+100L);
+            on=getUiAutomation().takeScreenshot();
+            sendMotion66(down,x,y-span,MotionEvent.ACTION_UP);
+            released=true;
+            Thread.sleep(g[9]+g[10]+350L);
+            idle=getUiAutomation().takeScreenshot();
+            require(held==ui(pane::getScrollY),"visible and faded Search pictures use the same native offset");
+            require(on!=null&&idle!=null,"actual Search thumb compositor frames");
+            int[] m=barPixels68(on,idle,g,false);
+            result.putString("bars68-search-modal",Arrays.toString(g)+" "+start+">"+held+" edge="+Arrays.toString(m));
+            BitmapSave(on,on.getWidth(),on.getHeight(),"bars68-search-modal-visible");
+            BitmapSave(idle,idle.getWidth(),idle.getHeight(),"bars68-search-modal-idle");
+            require(m[0]>=2&&m[2]>0&&m[2]<=g[8]+2,"real compact Search thumb appears and fades inside expected strip");
+        }finally{
+            if(!released)sendMotion66(down,x,y-span,MotionEvent.ACTION_UP);
+            if(on!=null)on.recycle();if(idle!=null)idle.recycle();
+        }
+    }
+
+    private void scrollBarsLyric68(Bundle result,boolean thumbPhase)throws Exception{
+        SharedPreferences prefs=getTargetContext().getSharedPreferences("sound",0);
+        Map<String,?> prior=prefs.getAll();
+        prefs.edit().putInt("launchTab",0).putInt("animationMode",0).putBoolean("recommend",false).commit();
+        try{
+            bindAndLaunch();
+            android.view.View lyricsView=ui(()->{
+                Constructor<?> ctor=field(activity,"lines").getClass().getDeclaredConstructor(activity.getClass(),Runnable.class);
+                ctor.setAccessible(true);
+                android.view.View v=(android.view.View)ctor.newInstance(activity,(Runnable)()->{});
+                android.view.View root=activity.getWindow().getDecorView();
+                v.setBackgroundColor(0xfff6f4fb);
+                activity.addContentView(v,new android.view.ViewGroup.LayoutParams(-1,Math.max(250,root.getHeight()*2/3)));
+                return v;
+            });
+            android.widget.ListView list=(android.widget.ListView)field(lyricsView,"list");
+            Class<?> lyricType=loader.loadClass(context.getPackageName()+".Lyrics");
+            Method parse=method(lyricType,"parse",byte[].class), bind=method(lyricsView.getClass(),"bind",lyricType),
+                    position=method(lyricsView.getClass(),"position",int.class), transport=method(service.getClass(),"position");
+            StringBuilder script=new StringBuilder();
+            for(int i=0;i<96;i++)script.append("[").append(i/60).append(":").append(i%60)
+                    .append("]QA lyric browser row ").append(i).append("\n");
+            Object longer=parse.invoke(null,(Object)script.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            Object shortOne=parse.invoke(null,(Object)"[0:00]Single short lyric".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            try{
+                int baseline=ui(()->{
+                    if((Boolean)field(service,"playing"))method(service.getClass(),"pause",boolean.class).invoke(service,false);
+                    bind.invoke(lyricsView,longer);position.invoke(lyricsView,24000);
+                    return (int)transport.invoke(service);
+                });
+                await(()->list.isShown()&&list.getChildCount()>2&&list.getFirstVisiblePosition()>12,
+                        "native timed lyric layout follows initial playhead");
+                require(!ui(()->scrollIndicator69(list)),"lyric follow does not arm native bar");
+                final String startAuto=ui(()->barOffset68(list));
+                ui(()->{position.invoke(lyricsView,26200);return null;});
+                await(()->!barOffset68(list).equals(startAuto),"clock drives actual list follow");
+                require(!ui(()->scrollIndicator69(list)),"true auto follow still indicator-free");
+                Thread.sleep(350);
+                profileShot67(thumbPhase?"bars69-lyrics-auto-follow":"bars68-lyrics-follow");
+                if(thumbPhase){
+                    thumbLyricHeld69(lyricsView,list,position,transport,baseline,result);
+                    return;
+                }
+                int[] geo=ui(()->{
+                    int[] at=new int[2];list.getLocationOnScreen(at);
+                    android.graphics.Rect v=new android.graphics.Rect();require(list.getGlobalVisibleRect(v),"lyrics fixture on hardware");
+                    return new int[]{at[0],at[1],list.getWidth(),list.getHeight(),v.left,v.top,v.right,v.bottom,
+                            list.getScrollBarSize(),list.getScrollBarDefaultDelayBeforeFade(),list.getScrollBarFadeDuration()};
+                });
+                float x=geo[4]+(geo[6]-geo[4])*.42f,y=geo[5]+(geo[7]-geo[5])*.72f;
+                float dy=Math.min((geo[7]-geo[5])*.42f,130*list.getResources().getDisplayMetrics().density);
+                long down=SystemClock.uptimeMillis();
+                final String origin=ui(()->barOffset68(list));
+                sendMotion66(down,x,y,MotionEvent.ACTION_DOWN,false);
+                android.graphics.Bitmap on=null,idle=null;
+                try{
+                    for(int i=1;i<=8;i++){
+                        sendMotion66(down,x,y-dy*i/8f,MotionEvent.ACTION_MOVE,i>1);
+                        Thread.sleep(20);
+                    }
+                    await(()->scrollIndicator69(list)&&(boolean)field(list,"manualScroll")
+                            &&!barOffset68(list).equals(origin),"real lyric touch arms native scrollbar and scrolls content");
+                    barConfig68(list,false,3);
+                    String held=ui(()->barOffset68(list));
+                    int focus=ui(()->(int)field(lyricsView,"focus"));
+                    ui(()->{
+                        position.invoke(lyricsView,29300);
+                        require((int)field(lyricsView,"focus")==focus,"clock does not steal held lyric preview");
+                        require((int)transport.invoke(service)==baseline,"dragging lyric preview does not seek player");
+                        return null;
+                    });
+                    on=getUiAutomation().takeScreenshot();
+                    Thread.sleep(geo[9]+geo[10]+330L);
+                    idle=getUiAutomation().takeScreenshot();
+                    require(held.equals(ui(()->barOffset68(list))),"held and faded lyric frames share exact list position");
+                    require(on!=null&&idle!=null,"hardware lyric edge screenshots");
+                    int[] metric=barPixels68(on,idle,geo,false);
+                    result.putString("bars68LyricsTouch",Arrays.toString(geo)+" "+origin+">"+held+" edge="+Arrays.toString(metric));
+                    BitmapSave(on,on.getWidth(),on.getHeight(),"bars68-lyrics-touch");
+                    BitmapSave(idle,idle.getWidth(),idle.getHeight(),"bars68-lyrics-held-idle");
+                    require(metric[0]>=2&&metric[2]>0&&metric[2]<=geo[8]+2,"real compact scrollbar visible and correctly fades in held lyric pose");
+                }finally{
+                    sendMotion66(down,x,y-dy,MotionEvent.ACTION_UP);
+                    if(on!=null)on.recycle();if(idle!=null)idle.recycle();
+                }
+                await(()->!scrollIndicator69(list),"native lyric bar is off after manual idle");
+                // A new fast physical swipe releases with velocity. Poll the
+                // motion flag together with subsequent movement, not synthetic state.
+                down=SystemClock.uptimeMillis();
+                sendMotion66(down,x,y,MotionEvent.ACTION_DOWN,false);
+                for(int i=1;i<=6;i++){sendMotion66(down,x,y-dy*i/6f,MotionEvent.ACTION_MOVE,false);Thread.sleep(13);}
+                final String releaseAt=ui(()->barOffset68(list));
+                sendMotion66(down,x,y-dy,MotionEvent.ACTION_UP,true);
+                await(()->!(boolean)field(lyricsView,"fingerDown") && (boolean)field(list,"manualScroll")
+                        &&scrollIndicator69(list) && !barOffset68(list).equals(releaseAt),
+                        "native lyric fling keeps scrollbar armed while list coasts after release");
+                profileShot67("bars68-lyrics-fling");
+                await(()->!(Boolean)field(lyricsView,"browsing")&&!scrollIndicator69(list),"idle follow resumes without indicator");
+                require((int)ui(()->transport.invoke(service))==baseline,"fling and idle follow do not seek transport");
+                ui(()->{bind.invoke(lyricsView,shortOne);position.invoke(lyricsView,100);return null;});
+                await(()->list.getCount()==1&&list.getChildCount()==1&&!list.canScrollList(-1)&&!list.canScrollList(1),
+                        "short native lyric fits viewport");
+                long shortDown=SystemClock.uptimeMillis();
+                sendMotion66(shortDown,x,y,MotionEvent.ACTION_DOWN,false);
+                try{
+                    for(int i=1;i<=6;i++){sendMotion66(shortDown,x,y-dy*i/6f,MotionEvent.ACTION_MOVE,i>1);Thread.sleep(18);}
+                    require(!ui(()->scrollIndicator69(list)),"no phantom scrollbar on a short lyric after real touch");
+                    profileShot67("bars68-lyrics-short");
+                }finally{sendMotion66(shortDown,x,y-dy,MotionEvent.ACTION_UP);}
+                result.putString("bars68LyricsBehavior","automatic follow without indicator; touch and fling indicators; no seek; short non-overflow");
+            }finally{ui(()->{((android.view.ViewGroup)lyricsView.getParent()).removeView(lyricsView);return null;});}
+        }finally{putBack(prefs,prior,"launchTab","animationMode","recommend");}
+    }
+
+    private void thumbLyricHeld69(android.view.View lyricsView,android.widget.ListView list,
+                                      Method position,Method transport,int baseline,Bundle result)throws Exception{
+        Class<?> bars=loader.loadClass(context.getPackageName()+".NativeScrollBars");
+        final Method bounds=method(bars,"bounds",android.view.View.class);
+        final int[] pane=thumbView69(list);
+        final float density=list.getResources().getDisplayMetrics().density;
+        float center=pane[4]+(pane[6]-pane[4])*.4f,y=pane[5]+(pane[7]-pane[5])*.65f;
+        float body=Math.min(Math.round(70*density),(pane[7]-pane[5])*.22f);
+        long touch=SystemClock.uptimeMillis();
+        sendMotion66(touch,center,y,MotionEvent.ACTION_DOWN,false);
+        for(int i=1;i<=8;i++){
+            sendMotion66(touch,center,y-body*i/8f,MotionEvent.ACTION_MOVE,true);Thread.sleep(29);
+        }
+        Thread.sleep(110);
+        sendMotion66(touch,center,y-body,MotionEvent.ACTION_UP,true);
+        await(()->scrollIndicator69(list)&&!thumbBounds69(bounds,list).isEmpty()
+                &&(boolean)field(lyricsView,"browsing")&&!(boolean)field(lyricsView,"fingerDown"),
+                "manual lyric body drag exposes a real hittable thumb");
+        android.graphics.Rect thumb=ui(()->thumbBounds69(bounds,list));
+        final int before=ui(()->(int)field(lyricsView,"focus"));
+        float thumbX=pane[0]+thumb.exactCenterX(),thumbY=pane[1]+thumb.exactCenterY();
+        float travel=Math.min((pane[7]-pane[5])*.22f,pane[7]-thumbY-16);
+        require(travel>=Math.round(46*density),"native visible lyric thumb has enough forward travel");
+        long down=SystemClock.uptimeMillis();
+        boolean released=false;
+        sendMotion66(down,thumbX,thumbY,MotionEvent.ACTION_DOWN,true);
+        try{
+            await(()->(boolean)field(lyricsView,"fingerDown")&&(boolean)field(lyricsView,"browsing"),
+                    "actual thumb pointer takes ownership of the lyric preview");
+            for(int i=1;i<=6;i++){
+                sendMotion66(down,thumbX,thumbY+travel*i/6f,MotionEvent.ACTION_MOVE,true);Thread.sleep(21);
+            }
+            await(()->(int)field(lyricsView,"focus")>before,"moving thumb previews a later lyric");
+            final int held=ui(()->(int)field(lyricsView,"focus"));
+            final String at=ui(()->barOffset68(list));
+            ui(()->{position.invoke(lyricsView,30100);return null;});
+            Thread.sleep(3450);
+            require(ui(()->(boolean)field(lyricsView,"fingerDown") && (boolean)field(lyricsView,"browsing")
+                    && scrollIndicator69(list)&&!thumbBounds69(bounds,list).isEmpty()
+                    &&(int)field(lyricsView,"focus")==held && at.equals(barOffset68(list))),
+                    "thumb remains visible and preview stable beyond auto-follow timeout");
+            require((int)ui(()->transport.invoke(service))==baseline,"held and moved thumb never seeks the transport");
+            profileShot67("bars69-lyrics-thumb-held");
+            sendMotion66(down,thumbX,thumbY+travel*.20f,MotionEvent.ACTION_MOVE,true);
+            await(()->(int)field(lyricsView,"focus")<held,"same real pointer reverses to earlier lyric");
+            int reverse=ui(()->(int)field(lyricsView,"focus"));
+            profileShot67("bars69-lyrics-thumb-reversed");
+            sendMotion66(down,thumbX,thumbY+travel*.20f,MotionEvent.ACTION_UP,true);
+            released=true;
+            await(()->!(boolean)field(lyricsView,"fingerDown"),"thumb releases native lyric ownership");
+            await(()->!(boolean)field(lyricsView,"browsing")&&!scrollIndicator69(list)&&thumbBounds69(bounds,list).isEmpty(),
+                    "existing follow resumes without a visible or hittable thumb");
+            require((int)ui(()->transport.invoke(service))==baseline,"thumb release/follow does not seek the transport");
+            profileShot67("bars69-lyrics-thumb-follow");
+            result.putString("lyricsThumbSelection69",before+">"+held+">"+reverse+" [held 3450ms; follow resumed]");
+        }finally{if(!released)sendMotion66(down,thumbX,thumbY,MotionEvent.ACTION_CANCEL,true);}
+    }
+
+    private android.widget.CompoundButton scrollIndicatorSwitch69()throws Exception{
+        android.view.View settings=ui(()->{
+            method(activity.getClass(),"drawerSettings",int.class).invoke(activity,4);
+            return (android.view.View)field(activity,"settings");
+        });
+        await(()->settings.isShown()&&settings.getWidth()>0,"interface settings visible");
+        android.widget.CompoundButton toggle=ui(()->{
+            android.view.View label=named(settings,"\u6eda\u52a8\u6761");
+            require(label!=null,"real scrollbar preference row exists");
+            if(label instanceof android.widget.CompoundButton)return (android.widget.CompoundButton)label;
+            android.view.ViewGroup row=(android.view.ViewGroup)label.getParent();
+            for(int i=0;i<row.getChildCount();i++)
+                if(row.getChildAt(i) instanceof android.widget.CompoundButton)
+                    return (android.widget.CompoundButton)row.getChildAt(i);
+            throw new AssertionError("native scroll indicator switch");
+        });
+        ui(()->{toggle.requestRectangleOnScreen(new android.graphics.Rect(0,0,toggle.getWidth(),toggle.getHeight()),true);return null;});
+        await(()->{
+            android.graphics.Rect visible=new android.graphics.Rect();
+            return toggle.getGlobalVisibleRect(visible)&&visible.height()>=toggle.getHeight()*3/4;
+        },"switch brought into native viewport");
+        Thread.sleep(390);
+        return toggle;
+    }
+
+    private void restoreScrollIndicators69(SharedPreferences prefs,SharedPreferences marker){
+        SharedPreferences.Editor edit=prefs.edit();
+        if(marker.getBoolean("present",false))edit.putBoolean("scrollIndicators",marker.getBoolean("value",true));
+        else edit.remove("scrollIndicators");
+        require(edit.commit(),"restore original scrollbar preference");
+        require(marker.edit().clear().commit(),"remove isolated scrollbar restart marker");
+    }
+
+    private void scrollIndicatorsSetOff69(Bundle result)throws Exception{
+        Context ctx=getTargetContext();
+        SharedPreferences prefs=ctx.getSharedPreferences("sound",0);
+        SharedPreferences marker=ctx.getSharedPreferences("qa_scroll_indicators69",0);
+        require(!marker.contains("pid"),"old QA marker must be cleaned before starting");
+        require(marker.edit().putInt("pid",android.os.Process.myPid()).putBoolean("present",prefs.contains("scrollIndicators"))
+                .putBoolean("value",prefs.getBoolean("scrollIndicators",true)).commit(),"write original preference and process");
+        boolean complete=false;
+        try{
+            require(prefs.edit().remove("scrollIndicators").commit(),"test default with no stored choice");
+            bindAndLaunch();
+            android.widget.CompoundButton toggle=scrollIndicatorSwitch69();
+            android.widget.ScrollView settingsScroll=(android.widget.ScrollView)field(field(activity,"settings"),"scroll");
+            require(ui(()->toggle.isChecked()&&scrollIndicator69(settingsScroll)),"default ON in actual UI and attached native pane");
+            int at=ui(settingsScroll::getScrollY);
+            tapDock67(toggle);
+            await(()->!toggle.isChecked()&&!scrollIndicator69(settingsScroll),"user disables visible Settings indicator immediately");
+            require(ui(settingsScroll::getScrollY)==at,"toggle does not reset settings viewport");
+            tapDock67(toggle);
+            await(()->toggle.isChecked()&&scrollIndicator69(settingsScroll),"user reenables previously attached indicator");
+            require(ui(settingsScroll::getScrollY)==at,"reenabling preserves settings viewport");
+            tapDock67(toggle);
+            await(()->!toggle.isChecked()&&!scrollIndicator69(settingsScroll),"disable via real switch before restart");
+            require(prefs.contains("scrollIndicators")&&!prefs.getBoolean("scrollIndicators",true)
+                    &&prefs.edit().commit(),"OFF persisted before stopping the package");
+            result.putBoolean("defaultOnAndLiveToggleWithoutOffsetChange",true);
+            result.putInt("writePid69",android.os.Process.myPid());
+            complete=true;
+        }finally{if(!complete)restoreScrollIndicators69(prefs,marker);}
+    }
+
+    private void scrollIndicatorsAfterRestart69(Bundle result)throws Exception{
+        Context ctx=getTargetContext();
+        SharedPreferences prefs=ctx.getSharedPreferences("sound",0);
+        SharedPreferences marker=ctx.getSharedPreferences("qa_scroll_indicators69",0);
+        require(marker.contains("pid"),"run scrollIndicatorsSetOff69 first");
+        try{
+            final int pid=android.os.Process.myPid();
+            require(pid!=marker.getInt("pid",pid),"force-stop and launch a fresh process");
+            require(prefs.contains("scrollIndicators")&&!prefs.getBoolean("scrollIndicators",true),"OFF read from disk");
+            bindAndLaunch();
+            android.widget.CompoundButton toggle=scrollIndicatorSwitch69();
+            android.widget.ScrollView settingsScroll=(android.widget.ScrollView)field(field(activity,"settings"),"scroll");
+            android.widget.ScrollView home=(android.widget.ScrollView)field(activity,"home");
+            require(ui(()->!toggle.isChecked()&&!scrollIndicator69(settingsScroll)),
+                    "restored OFF displayed and applied to newly attached Settings");
+            ui(()->{
+                method(activity.getClass(),"closeSettings").invoke(activity);
+                method(activity.getClass(),"restoreDailyHome").invoke(activity);return null;
+            });
+            await(()->home.isShown()&&!scrollIndicator69(home),"new process Home path respects persisted OFF");
+            result.putInt("readPid69",pid);
+            result.putBoolean("offPersistsInSettingsAndHomeAfterRestart",true);
+        }finally{restoreScrollIndicators69(prefs,marker);}
+    }
+
     private void await(Callable<Boolean> check,String label) throws Exception {
         long until=android.os.SystemClock.elapsedRealtime()+17000;
         do {

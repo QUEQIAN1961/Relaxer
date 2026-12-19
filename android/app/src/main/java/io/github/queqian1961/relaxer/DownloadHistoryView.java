@@ -30,7 +30,6 @@ final class DownloadHistoryView extends FrameLayout {
         list.setDivider(null);list.setSelector(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
         list.setClipToPadding(false);
         list.setPadding(0,a.dp(4),0,a.dp(12));
-        list.setVerticalScrollBarEnabled(false);
         addView(list,new FrameLayout.LayoutParams(FILL,FILL));
         LinearLayout blank=a.column();blank.setGravity(Gravity.CENTER);
         ImageView glyph=new ImageView(a);glyph.setImageResource(R.drawable.download);a.palette.icon(glyph,ACCENT);
@@ -66,6 +65,7 @@ final class DownloadHistoryView extends FrameLayout {
             keepOffset=first.getTop()-list.getPaddingTop();
         }
     }
+    ListView scrollList(){return list;}
     void save(Bundle state){
         remember();
         state.putLong("downloadTopId",keepId);

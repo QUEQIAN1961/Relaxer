@@ -62,7 +62,6 @@ final class SideMenu extends FrameLayout {
         a.add(header,close,48,48,0);
         a.add(panel,header,FILL,a.landscape()?52:68,0);
         scroll=new PressFeedback.Scroll(a);
-        scroll.setVerticalScrollBarEnabled(false);
         LinearLayout body=a.column();
         body.setPadding(a.dp(15),0,a.dp(15),a.dp(20));
         scroll.addView(body,new ScrollView.LayoutParams(FILL,WRAP));

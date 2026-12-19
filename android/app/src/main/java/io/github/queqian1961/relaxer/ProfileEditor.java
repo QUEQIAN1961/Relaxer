@@ -49,7 +49,7 @@ final class ProfileEditor {
     ProfileEditor(MainActivity a,Draft draft,Executor worker){
         this.a=a;this.draft=draft;this.worker=worker;
         LinearLayout panel=a.sheetContent("编辑个人资料");
-        scroll=new ScrollView(a);scroll.setVerticalScrollBarEnabled(false);
+        scroll=new PressFeedback.Scroll(a);
         a.add(panel,scroll,FILL,WRAP,1);
         body=a.column();a.pad(body,18,0);scroll.addView(body);
         status=a.label("",14,ACCENT,false);status.setGravity(Gravity.CENTER);

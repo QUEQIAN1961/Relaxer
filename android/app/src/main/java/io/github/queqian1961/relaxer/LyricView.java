@@ -9,7 +9,7 @@ import static io.github.queqian1961.relaxer.MainActivity.*;
 /** Keeps row geometry constant while text zooms. Browsing never moves the transport. */
 final class LyricView extends FrameLayout {
     private final MainActivity a;
-    private final ListView list;
+    private final BrowseList list;
     private final LyricEdge edge;
     private final LinearLayout marker;
     private final TextView stamp;
@@ -52,11 +52,10 @@ final class LyricView extends FrameLayout {
         super(owner);
         a=owner;
         edge=new LyricEdge(getResources().getDisplayMetrics().density);
-        list=new ListView(a);
+        list=new BrowseList(a);
         list.setDivider(null);
         list.setSelector(android.R.color.transparent);
         list.setClipToPadding(false);
-        list.setVerticalScrollBarEnabled(false);
         // Avoid full-viewport saveLayer passes on every frame of a fling.
         list.setVerticalFadingEdgeEnabled(false);
         list.setRecyclerListener(row->row.animate().cancel());
@@ -107,24 +106,64 @@ final class LyricView extends FrameLayout {
         a.palette.bind(this,view->view.post(view::refreshEdges));
         list.setOnScrollListener(new AbsListView.OnScrollListener(){
             public void onScrollStateChanged(AbsListView v,int state){
+                if(state==SCROLL_STATE_TOUCH_SCROLL)list.beginManualScroll();
+                else if(state==SCROLL_STATE_IDLE)list.endManualScroll();
                 if(lyrics==null || !lyrics.timed)return;
                 if(state==SCROLL_STATE_TOUCH_SCROLL){
                     removeCallbacks(resume);
-                    if(!browsing){
-                        browsing=true;stamp.setText("");
-                        marker.setVisibility(VISIBLE);
-                        a.enter(marker,0,0);
-                    }
-                    select();
+                    beginBrowsing();
                 }else if(state==SCROLL_STATE_IDLE && browsing){
                     select();
                 }
             }
             public void onScroll(AbsListView v,int first,int count,int total){
+                list.updateManualScroll();
                 if(browsing)select();
                 refreshEdges();
             }
         });
+    }
+    private void beginBrowsing(){
+        if(lyrics==null || !lyrics.timed)return;
+        if(!browsing){
+            browsing=true;stamp.setText("");
+            marker.setVisibility(VISIBLE);
+            a.enter(marker,0,0);
+        }
+        select();
+    }
+    /** Follow never owns a thumb. A thumb grab extends the manual browsing session, not transport. */
+    private final class BrowseList extends PressFeedback.ThumbList implements NativeScrollBars.Listener {
+        private boolean manualScroll;
+        private final Runnable hide=this::hideManualScroll;
+        BrowseList(MainActivity a){super(a,NativeScrollBars.COMPACT);NativeScrollBars.manual(this,false);}
+        void beginManualScroll(){
+            removeCallbacks(hide);manualScroll=true;
+            updateManualScroll();
+            NativeScrollBars.reveal(this);
+        }
+        void updateManualScroll(){
+            if(manualScroll)NativeScrollBars.manual(this,getCount()>0 && (canScrollList(-1)||canScrollList(1)));
+        }
+        void endManualScroll(){
+            if(!manualScroll)return;
+            manualScroll=false;
+            postDelayed(hide,getScrollBarDefaultDelayBeforeFade()+getScrollBarFadeDuration()+32);
+        }
+        void hideManualScroll(){
+            removeCallbacks(hide);manualScroll=false;
+            NativeScrollBars.manual(this,false);
+        }
+        @Override public void scrollbarDrag(boolean active){
+            if(active){
+                fingerDown=true;stopGlide();LyricView.this.removeCallbacks(resume);
+                beginManualScroll();beginBrowsing();
+            }else{
+                fingerDown=false;endManualScroll();
+                if(browsing){select();scheduleResume();}
+                else LyricView.this.post(recenter);
+            }
+        }
     }
     private void refreshEdges(){
         for(int i=0;i<list.getChildCount();i++)((LyricRow)list.getChildAt(i)).edges();
@@ -147,7 +186,7 @@ final class LyricView extends FrameLayout {
     void stopBrowsing(){
         pauseClock();
         removeCallbacks(resume);removeCallbacks(recenter);
-        browsing=fingerDown=false;stopGlide();
+        browsing=fingerDown=false;list.hideManualScroll();stopGlide();
         marker.animate().cancel();marker.setVisibility(GONE);
         list.smoothScrollBy(0,0);
         for(int i=0;i<list.getChildCount();i++)
@@ -217,7 +256,7 @@ final class LyricView extends FrameLayout {
     }
     void follow(boolean animate){
         if(fingerDown)return;
-        removeCallbacks(resume);stopGlide();
+        removeCallbacks(resume);list.hideManualScroll();stopGlide();
         if(browsing)list.smoothScrollBy(0,0);
         browsing=false;marker.setVisibility(GONE);
         if(lyrics==null || !lyrics.timed || adapter.getCount()==0)return;
@@ -330,6 +369,7 @@ final class LyricView extends FrameLayout {
     }
     private void commit(){
         if(!browsing || lyrics==null || focus<0 || focus>=lyrics.times.size() || a.player()==null || a.player().lyrics()!=lyrics)return;
+        list.hideManualScroll();
         list.smoothScrollBy(0,0);
         long target=lyrics.times.get(focus)+a.lyricDelay();
         if(a.player().preview() && (target<0 || target>=a.player().duration())){

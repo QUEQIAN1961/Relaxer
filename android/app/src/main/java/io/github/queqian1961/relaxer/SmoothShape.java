@@ -66,6 +66,7 @@ final class SmoothShape extends Drawable {
         else out.setRoundRect(getBounds(),radius);
         out.setAlpha(alpha/255f*(stops==null?Color.alpha(ink)/255f:1));
     }
+    void clipPaintedArea(Canvas canvas){prepare();canvas.clipPath(path);}
     @Override public void draw(Canvas canvas){
         if(getBounds().isEmpty() || alpha==0)return;
         prepare();

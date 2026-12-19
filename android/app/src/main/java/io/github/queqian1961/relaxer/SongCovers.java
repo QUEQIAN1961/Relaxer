@@ -14,15 +14,31 @@ final class SongCovers {
     private final MainActivity a;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService disk=Executors.newSingleThreadExecutor();
-    private final LruCache<Long,Bitmap> thumbnails=new LruCache<Long,Bitmap>(12*1024*1024){
-        @Override protected int sizeOf(Long id,Bitmap b){return b.getAllocationByteCount();}
+    private final LruCache<CoverKey,Bitmap> thumbnails=new LruCache<CoverKey,Bitmap>(12*1024*1024){
+        @Override protected int sizeOf(CoverKey key,Bitmap b){return b.getAllocationByteCount();}
     };
-    private final Map<Long,Request> pending=new HashMap<>();
+    private final Map<CoverKey,Request> pending=new HashMap<>();
+    private final Map<ImageView,CoverKey> bindings=new WeakHashMap<>();
+
+    /** Include the actual source and both local fallbacks, not only the row ID. */
+    private static final class CoverKey {
+        private final List<Object> parts;
+        CoverKey(Track item,Track source,DownloadLedger.Entry download){
+            parts=Arrays.asList(item.id,item.platform,item.uri,item.midi,source.id,source.platform,
+                    source.cloudId,source.uri,source.artworkUrl,source.cachedThumbnail,
+                    source.isBili()?source.album:"",
+                    download!=null && download.state==DownloadLedger.State.COMPLETE?download.uri:null);
+        }
+        @Override public boolean equals(Object other){
+            return other instanceof CoverKey && parts.equals(((CoverKey)other).parts);
+        }
+        @Override public int hashCode(){return parts.hashCode();}
+    }
     SongCovers(MainActivity activity){a=activity;}
     int size(){return thumbnails.size();}
     void clear(){
         for(Request task:pending.values())task.cancelled=true;
-        pending.clear();thumbnails.evictAll();main.removeCallbacksAndMessages(null);
+        pending.clear();bindings.clear();thumbnails.evictAll();main.removeCallbacksAndMessages(null);
     }
     void close(){clear();disk.shutdownNow();}
 
@@ -41,48 +57,60 @@ final class SongCovers {
                     Object item=parent.getItemAtPosition(index);
                     if(!(item instanceof Track))continue;
                     Track t=(Track)item;
-                    if(!t.midi&&thumbnails.get(t.id)==null&&!pending.containsKey(t.id))request(t);
+                    if(t.midi)continue;
+                    Track cover=source(t);
+                    CoverKey key=new CoverKey(t,cover,null);
+                    if(thumbnails.get(key)==null&&!pending.containsKey(key))request(t,cover,key,null);
                 }
             }
         });
     }
 
-    void bind(ImageView view,Track t){
-        Object previous=view.getTag();
-        if(!Objects.equals(previous,t.id)){
-            Request old=previous instanceof Long?pending.get((Long)previous):null;
+    void bind(ImageView view,Track t){bind(view,t,null);}
+    /** Detached paint only: no disk, fetch, subscriptions or view animations. */
+    void bindFrostPreview(ImageView view,Track t){
+        Track cover=source(t);
+        Bitmap ready=thumbnails.get(new CoverKey(t,cover,null));
+        if(ready==null&&!t.isBili())ready=CoverStore.peek(cover);
+        if(ready!=null)view.setImageBitmap(ready);
+        else view.setImageDrawable(new MusicArtwork(MusicArtwork.COVER,t.title.hashCode()));
+    }
+    void download(ImageView view,DownloadLedger.Entry entry){bind(view,entry.track,entry);}
+    private void bind(ImageView view,Track t,DownloadLedger.Entry entry){
+        Track cover=source(t);
+        CoverKey key=new CoverKey(t,cover,entry);
+        CoverKey previous=bindings.get(view);
+        boolean rebound=!key.equals(previous);
+        if(rebound){
+            Request old=pending.get(previous);
             if(old!=null && old.targets.remove(view) && old.targets.isEmpty()){
-                old.cancelled=true;pending.remove(old.item.id);
+                old.cancelled=true;pending.remove(old.key);
             }
             view.animate().cancel();view.setAlpha(1f);
             view.setTag(t.id);
-            view.setImageDrawable(null);
+            bindings.put(view,key);
         }else if(view.getDrawable() instanceof BitmapDrawable)return;
-        Bitmap ready=thumbnails.get(t.id);
-        if(ready==null&&!t.isBili())ready=CoverStore.peek(source(t));
-        if(ready!=null){view.setImageBitmap(ready);return;}
-        if(t.midi){fallback(view,t);return;}
-        Request job=pending.get(t.id);
-        if(job!=null && job.source.artworkUrl.isEmpty()&&!source(t).artworkUrl.isEmpty()){
-            job.cancelled=true;
-            Request newer=request(t);
-            newer.targets.addAll(job.targets);job=newer;
+        Bitmap ready=thumbnails.get(key);
+        if(ready==null&&!t.isBili())ready=CoverStore.peek(cover);
+        if(ready!=null){
+            view.setImageBitmap(ready);
+            a.refreshFrostedArtwork(view);
+            return;
         }
-        if(job==null)job=request(t);
+        if(rebound||view.getDrawable()==null){
+            view.setImageDrawable(new MusicArtwork(MusicArtwork.COVER,t.title.hashCode()));
+            a.refreshFrostedArtwork(view);
+        }
+        if(t.midi||disk.isShutdown())return;
+        Request job=pending.get(key);
+        if(job==null)job=request(t,cover,key,entry);
+        else if(entry!=null)job.download=entry;
         job.targets.add(view);
     }
-    void download(ImageView view,DownloadLedger.Entry entry){
-        bind(view,entry.track);
-        Request job=pending.get(entry.track.id);
-        if(job!=null)job.download=entry;
-    }
     private Track source(Track t){return a.player()==null?t:a.player().coverSource(t);}
-    private void fallback(ImageView view,Track t){
-        view.setImageDrawable(new MusicArtwork(MusicArtwork.COVER,t.title.hashCode()));
-    }
-    private Request request(Track item){
-        Request job=new Request(item);
-        pending.put(item.id,job);
+    private Request request(Track item,Track source,CoverKey key,DownloadLedger.Entry entry){
+        Request job=new Request(item,source,key,entry);
+        pending.put(key,job);
         disk.execute(()->{
             if(job.cancelled)return;
             Bitmap hit=small(CoverStore.cached(a,job.source));
@@ -117,11 +145,14 @@ final class SongCovers {
     }
     private final class Request {
         final Track item,source;
+        final CoverKey key;
         final Set<ImageView> targets=new HashSet<>();
         volatile boolean cancelled;
         volatile DownloadLedger.Entry download;
-        Request(Track t){item=t;source=source(t);}
-        boolean current(){return !cancelled&&pending.get(item.id)==this;}
+        Request(Track item,Track source,CoverKey key,DownloadLedger.Entry entry){
+            this.item=item;this.source=source;this.key=key;download=entry;
+        }
+        boolean current(){return !cancelled&&pending.get(key)==this;}
         void fetch(){
             if(!current())return;
             a.catalog().fetchCover(()->{
@@ -151,16 +182,19 @@ final class SongCovers {
         }
         void finish(Bitmap image,boolean fade){
             if(!current())return;
-            pending.remove(item.id);
-            if(image!=null)thumbnails.put(item.id,image);
+            pending.remove(key);
+            if(image==null)return; // Keep the placeholder already displayed at bind time.
+            thumbnails.put(key,image);
             for(ImageView view:targets){
-                if(!Objects.equals(view.getTag(),item.id))continue;
-                if(image==null){fallback(view,item);continue;}
+                if(!key.equals(bindings.get(view)))continue;
                 view.setImageBitmap(image);
-                if(fade&&a.motion()&&view.isShown()){
+                if(fade&&a.motion()&&view.isShown()&&!a.frostedArtworkCrossesToolbar(view)){
                     view.setAlpha(0f);
-                    view.animate().alpha(1f).setDuration(130).start();
+                    view.animate().alpha(1f).setDuration(130).withEndAction(()->{
+                        if(key.equals(bindings.get(view)))a.refreshFrostedArtwork(view);
+                    }).start();
                 }
+                a.refreshFrostedArtwork(view);
             }
         }
     }
