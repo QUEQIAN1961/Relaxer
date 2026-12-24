@@ -116,7 +116,7 @@ final class ThemeBackdrop extends Drawable {
         lightHeight=r.height()*.21f;
         lightDirty.set(r.left,r.top,r.right,Math.min(r.bottom,r.top+(int)Math.ceil(lightHeight)));
         for(int i=0;i<shaders.length;i++){
-            int color=palette.color(PIGMENT[i]),rgb=color&0xffffff;
+            int color=palette.pigment(i,PIGMENT[i]),rgb=color&0xffffff;
             int strength=palette.dark()?DARK_ALPHA[i]:LIGHT_ALPHA[i];
             // White remains white, but is a highlight rather than a glare in dark mode.
             if(color==0xffffffff && palette.dark())strength/=3;

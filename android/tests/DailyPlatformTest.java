@@ -11,6 +11,22 @@ public final class DailyPlatformTest {
         checks++;
     }
     public static void main(String[] args){
+        MusicShare appleSong=MusicShare.parse("https://music.apple.com/jp/album/example/12345?i=56789&ref=test");
+        check(appleSong!=null && appleSong.provider==APPLE && appleSong.link.equals("https://music.apple.com/jp/song/56789"));
+        check(MusicShare.parse("https://music.apple.com.fake.example/us/song/999")==null);
+        check(MusicShare.parse("https://music.apple.com/us/artist/tobu/611180136").key.equals("611180136"));
+        MusicShare appleList=MusicShare.parse("https://music.apple.com/us/playlist/test/pl.u-MX123?ref=1");
+        check(appleList!=null && appleList.playlist && appleList.key.equals("pl.u-MX123") && !appleList.link.contains("?"));
+        for(boolean opening:new boolean[]{true,false}){
+            float prev=0;
+            for(int i=0;i<=100;i++){
+                float f=CoverMotion.spring(i/100f,opening);
+                check(f>=prev && f<=1 && CoverMotion.across(f)>=f && CoverMotion.size(f)<=f);
+                prev=f;
+            }
+            check(prev==1 && CoverMotion.spring(0,opening)==0);
+        }
+
         LocalDate date=LocalDate.of(2026,12,13);
         Set<String> seen=new HashSet<>();
         for(int d=0;d<31;d++){
@@ -29,9 +45,11 @@ public final class DailyPlatformTest {
             try{Playlist.clean(bad);check(false);}catch(IllegalArgumentException expected){check(true);}
         }
         check(read("")==NETEASE && read("QQ")==QQ && read("NETEASE")==NETEASE);
-        check(QQ.other()==BILIBILI && BILIBILI.other()==KUGOU && KUGOU.other()==QISHUI && QISHUI.other()==NETEASE && NETEASE.other()==QQ);
+        check(QQ.other()==BILIBILI && BILIBILI.other()==KUGOU && KUGOU.other()==QISHUI && QISHUI.other()==APPLE && APPLE.other()==NETEASE && NETEASE.other()==QQ);
         check(QQ.trackId(5)!=NETEASE.trackId(5));
         check(read("KUGOU")==KUGOU && read("QISHUI")==QISHUI);
+        check(APPLE.trackId(1)>QISHUI.trackId(999_999_999_999L));
+        check(APPLE.media("https://audio-ssl.itunes.apple.com/file.m4a",true).length()>0);
         check(KUGOU.trackId(999_999_999_999L)<QISHUI.trackId(1));
         check(stableId("7340020000471009167")!=stableId("7340020000471009168"));
         check(!KUGOU.media("https://sharefs.kugou.com/a",true).isEmpty());

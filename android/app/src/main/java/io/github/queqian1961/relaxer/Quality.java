@@ -6,6 +6,10 @@ final class Quality {
     static final class Source {
         final String url;
         final int level;
+        int reportedLevel=-1,kbps;
+        Source reported(int tier,int rate){
+            reportedLevel=tier;kbps=rate;return this;
+        }
         final boolean preview,downloadable;
         final long previewStartMs,previewDurationMs;
         Source(String url,int level){this(url,level,false,true);}
@@ -32,18 +36,37 @@ final class Quality {
         int relative=original-start;
         return relative>=0 && relative<duration?relative:0;
     }
-    static final String[] VIDEO_AUDIO={"标准","高品质","极高","无损"};
-    static final String[] AUDIO={"标准","极高","无损","Hi-Res"};
-    static final String[] LEVEL={"standard","exhigh","lossless","hires"};
+    static final String[] LEVEL=AudioProfile.NET_LEVELS;
+    static AudioProfile profile(MusicPlatform p){return AudioProfile.valueOf(p.name());}
+    static int rate(android.content.SharedPreferences prefs,MusicPlatform p){
+        return prefs.getInt("kbps."+p.name(),0);
+    }
+    static int target(android.content.SharedPreferences prefs,MusicPlatform p){
+        AudioProfile profile=profile(p);
+        int rate=rate(prefs,p);
+        if(rate>0)return profile.match(rate);
+        int manual=prefs.getInt("tier."+p.name(),-1);
+        if(manual>=0 && manual<profile.titles.length)return manual;
+        int legacy=prefs.getInt(p==MusicPlatform.BILIBILI?"videoAudioQuality":"audioQuality",-1);
+        return legacy>=0 && legacy<4?profile.legacy[legacy]:profile.match(320);
+    }
+    static String label(MusicPlatform p,int n){
+        AudioProfile profile=profile(p);
+        if(n<0 || n>=profile.titles.length)return "";
+        return UiText.t(profile.titles[n])+(n<profile.rates.length && p!=MusicPlatform.QISHUI?
+                " · "+profile.rates[n]+" kbps":"");
+    }
+    static String netCodec(String level){
+        return level.equals("lossless") || level.equals("hires") || level.equals("jymaster")?"flac":"mp3";
+    }
     static final String[] VIDEO={"360P","480P","720P","720P 60帧","1080P","1080P+","1080P 60帧","4K","HDR","杜比视界","8K"};
     static final int[] QN={16,32,64,74,80,112,116,120,125,126,127};
     static int index(Context context,String key,int length,int fallback){
         int n=context.getSharedPreferences("sound",0).getInt(key,fallback);
         return n>=0 && n<length?n:fallback;
     }
-    static int audio(Context c){return index(c,"audioQuality",LEVEL.length,0);}
-    static int videoAudio(Context c){return index(c,"videoAudioQuality",VIDEO_AUDIO.length,0);}
-    static int target(Context c,Track t){return t.isBili()?videoAudio(c):audio(c);}
+    static int videoAudio(Context c){return target(c.getSharedPreferences("sound",0),MusicPlatform.BILIBILI);}
+    static int target(Context c,Track t){return t.platform==null?0:target(c.getSharedPreferences("sound",0),t.platform);}
     static int lowerVideo(int quality){
         for(int i=QN.length-1;i>=0;i--)if(QN[i]<quality)return QN[i];
         return 0;

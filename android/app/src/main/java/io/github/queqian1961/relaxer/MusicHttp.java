@@ -70,8 +70,8 @@ final class MusicHttp {
         HttpsURLConnection conn=(HttpsURLConnection)target.openConnection();
         conn.setConnectTimeout(6500);conn.setReadTimeout(8500);
         conn.setUseCaches(false);conn.setInstanceFollowRedirects(false);
-        conn.setRequestProperty("Referer",(kg?"https://www.kugou.com":soda?"https://www.douyin.com":bili?"https://www.bilibili.com":login?"https://xui.ptlogin2.qq.com":net?NET:QQ)+"/");
-        conn.setRequestProperty("User-Agent",bili?"Mozilla/5.0":eapi?NeteaseApi.AGENT:"Relaxer/0.2.7 Android");
+        conn.setRequestProperty("Referer",(host.endsWith(".apple.com") || host.endsWith(".mzstatic.com")?"https://music.apple.com":kg?"https://www.kugou.com":soda?"https://www.douyin.com":bili?"https://www.bilibili.com":login?"https://xui.ptlogin2.qq.com":net?NET:QQ)+"/");
+        conn.setRequestProperty("User-Agent",bili?"Mozilla/5.0":eapi?NeteaseApi.AGENT:"Relaxer/0.2.8 Android");
         if(cookie!=null)conn.setRequestProperty("Cookie",cookie);
         try{
             if(body!=null){

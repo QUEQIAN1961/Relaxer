@@ -1,7 +1,7 @@
 # Runs against the independently signed preview only on the RelaxerTest emulator.
 param([string]$JavaHome = 'C:\Software\Java17',
-      [int]$AdbPort=5041, [string]$Serial='emulator-5576', [switch]$Memory47, [switch]$Home44, [switch]$Word45, [switch]$Word45Live,
-      [switch]$Feature37, [switch]$Feature37Deep, [switch]$Layout38, [switch]$Layout38Land, [switch]$Recent41, [switch]$Pinned39, [switch]$Search39, [switch]$Morph39, [switch]$BadgeModes, [switch]$AmbientFlow, [switch]$QishuiOnly, [switch]$KugouOnly, [switch]$NewPlatforms, [switch]$Restart, [switch]$UiPolish, [switch]$Dock57, [switch]$Dock59, [switch]$TabletEdges70, [switch]$DockMarks70, [switch]$SearchDock72, [switch]$RestoredCover72, [switch]$PhoneCover71, [switch]$TabletCover71, [switch]$FrostGradient60, [switch]$Seam61, [switch]$FrostAreas62, [switch]$Selection55, [switch]$MiniSwipe, [switch]$Interaction, [switch]$Rail43, [switch]$LyricStress, [switch]$PlaylistBackdrop, [switch]$PinnedSources, [switch]$VideoSync, [ValidatePattern('^BV[a-zA-Z0-9]{10}$')][string]$PortraitBv, [switch]$PlaybackCache, [switch]$LocalVideo, [ValidateSet('480x360','1080x1920','720x1280','rotated')][string]$VideoSize='480x360', [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
+      [int]$AdbPort=5041, [string]$Serial='emulator-5576', [switch]$Save208, [switch]$I18n208, [switch]$Formats208, [switch]$Memory47, [switch]$Home44, [switch]$Word45, [switch]$Word45Live,
+      [switch]$Feature37, [switch]$Feature37Deep, [switch]$Layout38, [switch]$Layout38Land, [switch]$Recent41, [switch]$Pinned39, [switch]$Search39, [switch]$Morph39, [switch]$BadgeModes, [switch]$AmbientFlow, [switch]$QishuiOnly, [switch]$KugouOnly, [switch]$NewPlatforms, [switch]$Restart, [switch]$UiPolish, [switch]$Dock57, [switch]$Dock59, [switch]$TabletEdges70, [switch]$DockMarks70, [switch]$Catalog20808, [switch]$SearchPhase209, [switch]$Player212, [switch]$Player212Land, [switch]$Player211, [switch]$Artist210, [switch]$ArtistTablet210, [switch]$Edge208, [switch]$SearchDock72, [switch]$RestoredCover72, [switch]$PhoneCover71, [switch]$TabletCover71, [switch]$FrostGradient60, [switch]$Seam61, [switch]$FrostAreas62, [switch]$Selection55, [switch]$MiniSwipe, [switch]$Interaction, [switch]$Rail43, [switch]$LyricStress, [switch]$PlaylistBackdrop, [switch]$PinnedSources, [switch]$VideoSync, [ValidatePattern('^BV[a-zA-Z0-9]{10}$')][string]$PortraitBv, [switch]$PlaybackCache, [switch]$LocalVideo, [ValidateSet('480x360','1080x1920','720x1280','rotated')][string]$VideoSize='480x360', [switch]$OnlineResume, [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'))
 $ErrorActionPreference = 'Stop'
 $sdk = Join-Path $Workspace 'tooling\sdk'
 $platform = "$sdk\platforms\android-35\android.jar"
@@ -53,6 +53,24 @@ Run "$bt\zipalign.exe" @('4',"$out\probe.apk","$out\aligned.apk")
 Run "$JavaHome\bin\java.exe" @('-jar',"$bt\lib\apksigner.jar",'sign','--ks',"$Workspace\tooling\relaxer-preview.p12",'--ks-pass','pass:android','--v4-signing-enabled','false',"$out\aligned.apk")
 OnTest install "$out\aligned.apk"
 try {
+    if($Save208){
+        $report=OnTest shell am instrument -w -e phase save208 "$probe/$probe.PlaybackProbe"
+        $report
+        if(!($report -match 'result=PASS actual PlayerService save208')){throw 'Save during playback probe failed.'}
+        return
+    }
+    if($I18n208){
+        $report=OnTest shell am instrument -w -e phase i18n208 "$probe/$probe.PlaybackProbe"
+        $report
+        if(!($report -match 'result=PASS actual PlayerService i18n208')){throw 'Language probe failed.'}
+        return
+    }
+    if($Formats208){
+        $report=OnTest shell am instrument -w -e phase formats208 "$probe/$probe.PlaybackProbe"
+        $report
+        if(!($report -match 'result=PASS actual PlayerService formats208')){throw 'Conversion probe failed.'}
+        return
+    }
     if($FrostAreas62){
         $probe = 'io.github.queqian1961.relaxer.qaprobe'
         $report=OnTest shell am instrument -w -e phase frostAreas62 "$probe/$probe.PlaybackProbe"
@@ -74,8 +92,8 @@ try {
         if(!($report -match 'result=PASS actual PlayerService frostGradient60')){throw 'Frost gradient probe failed.'}
         return
     }
-    if($Dock59 -or $TabletEdges70 -or $DockMarks70 -or $SearchDock72 -or $RestoredCover72 -or $PhoneCover71 -or $TabletCover71){
-        $phases=if($SearchDock72){'searchDock72'}elseif($RestoredCover72){'restoredCover72'}elseif($PhoneCover71){'pausedCover64','pausedCoverRestart64'}elseif($TabletCover71){'pausedCoverTablet64'}elseif($TabletEdges70){'feedEdges70','frostTabletEdges65'}elseif($DockMarks70){'dockMarks70'}else{'dock59','coldLocal59','coldCloud59'}
+    if($Player212 -or $Player212Land -or $Player211 -or $Artist210 -or $ArtistTablet210 -or $SearchPhase209 -or $Catalog20808 -or $Edge208 -or $Dock59 -or $TabletEdges70 -or $DockMarks70 -or $SearchDock72 -or $RestoredCover72 -or $PhoneCover71 -or $TabletCover71){
+        $phases=if($Player212){'player212'}elseif($Player212Land){'player212Land'}elseif($Player211){'player211'}elseif($Artist210){'phaseJDetail209'}elseif($ArtistTablet210){'phaseJTablet209'}elseif($SearchPhase209){'searchScope209','searchVideo209','searchFilter209'}elseif($Catalog20808){'catalog20808'}elseif($Edge208){'edge208'}elseif($SearchDock72){'searchDock72'}elseif($RestoredCover72){'restoredCover72'}elseif($PhoneCover71){'pausedCover64','pausedCoverRestart64'}elseif($TabletCover71){'pausedCoverTablet64'}elseif($TabletEdges70){'feedEdges70','frostTabletEdges65'}elseif($DockMarks70){'dockMarks70'}else{'dock59','coldLocal59','coldCloud59'}
         foreach($phase in $phases){
             OnTest shell am force-stop io.github.queqian1961.relaxer
             $report=OnTest shell am instrument -w -e phase $phase "$probe/$probe.PlaybackProbe"

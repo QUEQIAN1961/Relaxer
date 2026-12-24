@@ -21,20 +21,74 @@ final class Appearance {
     private boolean night,systemNight,buttonNavigation;
     private MusicPlatform source;
 
-    Appearance(AppearanceMode mode,Configuration config,MusicPlatform platform){
+    private final android.content.SharedPreferences prefs;
+    private int custom;
+    private int[] pigments=new int[0];
+    static final int MAX_FLOW=4;
+    static int[] flowColors(android.content.SharedPreferences prefs,String id){
+        String key="flowColors."+id;
+        int count=Math.max(0,Math.min(MAX_FLOW,prefs.getInt(key,0)));
+        int[] colors=new int[count];
+        for(int i=0;i<count;i++)colors[i]=prefs.getInt(key+"."+i,Color.WHITE);
+        return colors;
+    }
+    static void saveFlow(android.content.SharedPreferences prefs,String id,int[] colors){
+        String key="flowColors."+id;
+        android.content.SharedPreferences.Editor edit=prefs.edit();
+        int count=Math.min(MAX_FLOW,colors.length);
+        if(count==0)edit.remove(key);else edit.putInt(key,count);
+        for(int i=0;i<MAX_FLOW;i++){
+            if(i<count)edit.putInt(key+"."+i,colors[i]);else edit.remove(key+"."+i);
+        }
+        edit.apply();
+    }
+    int pigment(int i,Tone fallback){return pigments.length==0?color(fallback):pigments[i%pigments.length];}
+    int[] flowColors(){return pigments;}
+
+    Appearance(AppearanceMode mode,Configuration config,MusicPlatform platform,android.content.SharedPreferences prefs){
+        this.prefs=prefs;
         change(mode,config,platform,false);
     }
     int color(Tone tone){return colors[tone.ordinal()];}
-    boolean wovenHeader(){return source!=MusicPlatform.QISHUI;}
+    boolean wovenHeader(){return source!=MusicPlatform.QISHUI || custom!=0 || pigments.length>0;}
+    private int themed(Tone tone,boolean dark,MusicPlatform platform){
+        if(custom==0)return tone.resolve(dark,platform);
+        int base=dark?0xff17181e:0xffffffff;
+        boolean white=custom==Color.WHITE;
+        float lum=Color.luminance(custom);
+        int accent=custom;
+        if(!dark && lum>.16f)accent=MusicArtwork.blend(custom,0xff181a24,Math.min(.68f,.30f+lum*.38f));
+        if(dark && lum<.35f)accent=MusicArtwork.blend(custom,Color.WHITE,.46f);
+        switch(tone){
+            case PRIMARY:case ACTION_START:case ACTION_END:return white?(dark?Color.WHITE:0xff383a43):custom;
+            case ON_PRIMARY:return white&&!dark?Color.WHITE:lum>.179f?0xff11121a:Color.WHITE;
+            case ACCENT:case HERO_TEXT:return accent;
+            case SELECTED:case EMPHASIS:
+                return MusicArtwork.blend(base,white?0xff8993ac:custom,white?(dark?.48f:.37f):(dark?.29f:.20f));
+            case HERO:return MusicArtwork.blend(base,white?0xff9399aa:custom,dark?.22f:.15f);
+            case HERO_END:case HAZE:case GLOW:return MusicArtwork.blend(base,custom,.08f);
+            case LIGHT_CORE:case HORIZON:return custom;
+            case LIGHT_SPARK:return Color.WHITE;
+            case LIGHT_MIX:return MusicArtwork.blend(custom,white?0xffccd0de:Color.WHITE,.5f);
+            case BG:case BAR:case PANEL:return white&&!dark?Color.WHITE:tone.resolve(dark,MusicPlatform.NETEASE);
+            case AURA:return 0;
+            default:return tone.resolve(dark,MusicPlatform.NETEASE);
+        }
+    }
     boolean dark(){return night;}
     void change(AppearanceMode mode,Configuration config,MusicPlatform platform,boolean animate){
         systemNight=(config.uiMode & Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
         boolean dark=mode.night(systemNight);
-        if(night==dark && source==platform)return;
+        boolean fusion=FusionSearch.on(prefs);
+        int picked=prefs.getInt(fusion?"tint.fusion":"tint."+platform.name(),fusion?Color.WHITE:0);
+        int[] next=flowColors(prefs,fusion?"fusion":platform.name());
+        if(night==dark && source==platform && custom==picked && java.util.Arrays.equals(next,pigments))return;
+        pigments=next;
+        custom=picked;
         if(transition!=null)transition.cancel();
         night=dark;source=platform;
         int[] target=new int[colors.length];
-        for(Tone tone:ROLES)target[tone.ordinal()]=tone.resolve(dark,platform);
+        for(Tone tone:ROLES)target[tone.ordinal()]=themed(tone,dark,platform);
         if(!animate){
             System.arraycopy(target,0,colors,0,colors.length);
             refresh(true);

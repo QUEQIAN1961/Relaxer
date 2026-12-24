@@ -20,6 +20,8 @@ final class CloudMusic {
     static final class Playlist {
         final long id;
         final String name, cover;
+        String remark="";
+        String displayName(){return remark.isEmpty()?name:remark;}
         final MusicPlatform platform;
         boolean subscribed;
         int count=-1;
@@ -50,6 +52,7 @@ final class CloudMusic {
         }
         if(platform==MusicPlatform.KUGOU)return KugouApi.personal()?
                 KugouApi.playlists(MusicAccount.current(platform),true):Kugou.featured();
+        if(platform==MusicPlatform.APPLE)return AppleMusic.featured();
         if(platform==MusicPlatform.QISHUI)return Qishui.featured();
         if(platform==MusicPlatform.QQ)return QQMusic.featured();
         if(MusicAccount.current(platform)!=null)try{
@@ -97,6 +100,7 @@ final class CloudMusic {
     }
     static int playlistSize(Playlist p)throws IOException,JSONException{
         if(p.platform.additional())return p.count;
+        if(p.platform==MusicPlatform.APPLE)return AppleMusic.songs(0,p.id,"").size();
         if(p.platform==MusicPlatform.BILIBILI)return Bilibili.size(p.id);
         if(p.platform==MusicPlatform.QQ)return QQMusic.data("music.srfDissInfo.DissInfo","CgiGetDiss",
                 new JSONObject().put("disstid",p.id).put("dirid",0).put("song_begin",0).put("song_num",1),
@@ -105,6 +109,7 @@ final class CloudMusic {
     }
     static List<Track> daily(android.content.Context context,MusicPlatform platform)throws IOException,JSONException{
         if(platform==MusicPlatform.KUGOU)return KugouApi.personal()?KugouApi.daily():Kugou.daily();
+        if(platform==MusicPlatform.APPLE)return AppleMusic.songs(0,0,"");
         if(platform==MusicPlatform.QISHUI)return Qishui.daily();
         MusicAccount account=MusicAccount.current(platform);
         if(account==null || platform==MusicPlatform.BILIBILI)throw new IOException();
@@ -114,28 +119,32 @@ final class CloudMusic {
         return parseSongs(root.getJSONObject("data").getJSONArray("dailySongs"),null,Integer.MAX_VALUE);
     }
     static List<Track> songs(MusicPlatform platform,int feed,long collection,String query) throws IOException, JSONException {
-        if(platform==MusicPlatform.BILIBILI)return Bilibili.songs(feed,collection,query);
+        return songs(platform,feed,collection,query,0);
+    }
+    static List<Track> songs(MusicPlatform platform,int feed,long collection,String query,int pageIndex) throws IOException, JSONException {
+        if(platform==MusicPlatform.BILIBILI)return Bilibili.songs(feed,collection,query,pageIndex);
         if(collection==-1)throw new IOException();
         if(platform==MusicPlatform.KUGOU)return collection>=KugouApi.LIST_BASE?
-                KugouApi.tracks(collection):Kugou.songs(feed,collection,query);
-        if(platform==MusicPlatform.QISHUI)return Qishui.songs(feed,collection,query);
-        if(platform==MusicPlatform.QQ)return QQMusic.songs(feed,collection,query);
+                KugouApi.tracks(collection):Kugou.songs(feed,collection,query,pageIndex);
+        if(platform==MusicPlatform.APPLE)return AppleMusic.songs(feed,collection,query,pageIndex);
+        if(platform==MusicPlatform.QISHUI)return Qishui.songs(feed,collection,query,pageIndex);
+        if(platform==MusicPlatform.QQ)return QQMusic.songs(feed,collection,query,pageIndex);
         long playlist=collection!=0?collection:feed==1?HOT:feed==2?RISING:0;
-        if (query.isEmpty()) return fetch(playlist, query, null);
+        if (query.isEmpty()) return fetch(playlist, query, null,0);
         try {
-            List<Track> results=fetch(playlist,query,"cloudsearch/pc");
+            List<Track> results=fetch(playlist,query,"cloudsearch/pc",pageIndex);
             if (!results.isEmpty()) return results;
         } catch (JSONException | IOException unavailable) { /* Try the other public song search. */ }
-        List<Track> results=fetch(playlist,query,"search/get");
+        List<Track> results=fetch(playlist,query,"search/get",pageIndex);
         if(!results.isEmpty())fillArtwork(results);
         return results;
     }
 
-    private static List<Track> fetch(long playlist, String query, String endpoint) throws IOException, JSONException {
+    private static List<Track> fetch(long playlist, String query, String endpoint,int pageIndex) throws IOException, JSONException {
         JSONArray data;
         SongQuery filter=query.isEmpty()?null:new SongQuery(query);
         if (!query.isEmpty()) {
-            JSONObject result=json(endpoint,"s="+Uri.encode(query)+"&type=1&limit="+LIMIT+"&offset=0")
+            JSONObject result=json(endpoint,"s="+Uri.encode(query)+"&type=1&limit="+LIMIT+"&offset="+(pageIndex*LIMIT))
                     .getJSONObject("result");
             data=result.optJSONArray("songs");
             if (data==null && result.optInt("songCount",-1)==0) return Collections.emptyList();
@@ -197,7 +206,9 @@ final class CloudMusic {
             tracks.add(new Track(id, s.optString("name","未知歌曲"),
                     names.length()==0 ? "未知歌手" : names.toString(),album==null?"":album.optString("name"),
                     s.optLong("dt",s.optLong("duration")), album==null?"":cdn(album.optString("picUrl"))).membership(s.optInt("fee")==1 || s.optInt("fee")==4 ||
-                            s.optJSONObject("privilege")!=null && s.optJSONObject("privilege").optInt("fee")==1));
+                            s.optJSONObject("privilege")!=null && s.optJSONObject("privilege").optInt("fee")==1)
+                    .credits(album==null?null:new CatalogItem(CatalogItem.ALBUM,album.optLong("id"),"",album.optString("name"),
+                            cdn(album.optString("picUrl")),names.toString()),CatalogItem.performers(artists,MusicPlatform.NETEASE),s.optString("publishTime")));
         }
         return tracks;
     }
@@ -217,7 +228,7 @@ final class CloudMusic {
             for(int i=0;i<songs.size();i++){
                 Track t=songs.get(i);
                 String cover=covers.get(t.cloudId);
-                if(cover!=null) songs.set(i,new Track(t.cloudId,t.title,t.artist,t.album,t.duration,cover).membership(t.vip));
+                if(cover!=null) songs.set(i,new Track(t.cloudId,t.title,t.artist,t.album,t.duration,cover).membership(t.vip).credits(t.release,t.performers,""+t.year));
             }
         } catch(IOException | JSONException ignored) { /* Keep the search results without covers. */ }
     }
@@ -240,16 +251,23 @@ final class CloudMusic {
         if(tracks.isEmpty())return Collections.emptyMap();
         MusicPlatform platform=tracks.get(0).platform;
         for(Track t:tracks)if(t.platform!=platform || t.cloudId<=0)throw new IOException("Mixed providers");
+        if(platform==MusicPlatform.APPLE)return Collections.singletonMap(tracks.get(0).cloudId,AppleMusic.preview(tracks.get(0)));
         if(platform==MusicPlatform.BILIBILI || platform.additional()){
             Track t=tracks.get(0);
-            Quality.Source url=platform.additional()?additional(t,ceiling,false):Bilibili.resolve(context,t,false,ceiling);
+            Quality.Source url=platform==MusicPlatform.QISHUI?
+                    Qishui.resolve(t,ceiling,false,Quality.rate(context.getSharedPreferences("sound",0),platform)):
+                    platform.additional()?additional(t,ceiling,false):Bilibili.resolve(context,t,false,ceiling);
+            if(url!=null && platform==MusicPlatform.QISHUI && !validSource(t,url.url))throw new IOException();
             return url==null?Collections.emptyMap():Collections.singletonMap(t.cloudId,url);
         }
         Map<Long,Quality.Source> result=new HashMap<>();
         for(int quality=ceiling;quality>=0;quality--){
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
             List<Track> missing=new ArrayList<>();
-            for(Track t:tracks)if(!result.containsKey(t.cloudId) || result.get(t.cloudId).preview)missing.add(t);
+            for(Track t:tracks){
+                Quality.Source old=result.get(t.cloudId);
+                if(old==null || old.preview || old.level<quality)missing.add(t);
+            }
             if(missing.isEmpty())break;
             try{
                 Map<Long,Quality.Source> found=platform==MusicPlatform.QQ?QQMusic.streams(missing,quality):
@@ -274,7 +292,7 @@ final class CloudMusic {
         // Legacy player URLs can return HTTP 403 with an EAPI login, even for a successful metadata response.
         JSONObject response=account!=null?new NeteaseApi(context).playback(ids.toString(),account,level):
                 MusicHttp.fetch(API+"song/enhance/player/url/v1","ids="+Uri.encode(ids.toString())+
-                        "&level="+level+"&encodeType=aac",null,MusicHttp.MAX_JSON).json();
+                        "&level="+level+"&encodeType="+Quality.netCodec(level),null,MusicHttp.MAX_JSON).json();
         return neteaseUrls(response,quality);
     }
     static Map<Long,Quality.Source> neteaseUrls(JSONObject response,int quality) throws IOException,JSONException {
@@ -289,8 +307,10 @@ final class CloudMusic {
             boolean preview=!entry.isNull("freeTrialInfo");
             long start=clip==null?0:Math.max(0,clip.optLong("start"))*1000L;
             long stop=clip==null?0:clip.optLong("end")*1000L;
-            if(!url.isEmpty())offer(found,entry.optLong("id"),
-                    new Quality.Source(url,quality,preview,false,start,stop-start));
+            int rate=AudioProfile.kbps(entry.optLong("br"));
+            int actual=AudioProfile.netLevel(entry.optString("level"),rate);
+            if(!url.isEmpty() && actual<=quality)offer(found,entry.optLong("id"),
+                    new Quality.Source(url,actual<0?quality:actual,preview,false,start,stop-start).reported(actual,rate));
         }
         return found;
     }
@@ -310,6 +330,7 @@ final class CloudMusic {
         Map<String,String> out=audioHeaders();
         if(song.platform==MusicPlatform.KUGOU)out.put("Referer","https://www.kugou.com/");
         if(song.platform==MusicPlatform.QISHUI)out.put("Referer","https://www.douyin.com/");
+        if(song.platform==MusicPlatform.APPLE)out.put("Referer","https://music.apple.com/");
         if(song.platform==MusicPlatform.QQ)out.put("Referer",MusicHttp.QQ+"/");
         return out;
     }
@@ -339,6 +360,7 @@ final class CloudMusic {
     }
     static Quality.Source playable(android.content.Context context,Track song,Quality.Source prefetched,int ceiling)
             throws IOException,JSONException {
+        if(song.platform==MusicPlatform.APPLE)return AppleMusic.preview(song);
         if(song.isBili())return Bilibili.resolve(context,song,false,ceiling);
         Set<String> attempted=new HashSet<>();
         IOException last=null;
@@ -367,6 +389,8 @@ final class CloudMusic {
     static Lyrics neteaseLyrics(JSONObject data){
         Lyrics original=lyricField(data,"yrc");
         if(!original.hasWords)original=lyricField(data,"lrc");
+        // NetEase can return a timed placeholder for tracks without lyrics.
+        if(original.lines.size()==1 && "暂无歌词".equals(original.lines.get(0).trim()))return Lyrics.parse(null);
         Lyrics translation=lyricField(data,"ytlrc");
         if(!translation.timed)translation=lyricField(data,"tlyric");
         return original.translated(translation);
@@ -389,7 +413,7 @@ final class CloudMusic {
     static Lyrics lyrics(Track track) {
         long id=track.cloudId;
         try {
-            if(track.isBili())return Lyrics.parse(null);
+            if(track.isBili() || track.platform==MusicPlatform.APPLE)return Lyrics.parse(null);
             if(track.platform==MusicPlatform.KUGOU)return Kugou.lyrics(track);
             if(track.platform==MusicPlatform.QISHUI)return Qishui.lyrics(track);
             if(track.platform==MusicPlatform.QQ)return QQMusic.lyrics(track);
@@ -430,7 +454,7 @@ final class CloudMusic {
     static Bitmap image(String path,int size) {
         boolean qq=!MusicPlatform.QQ.media(path,false).isEmpty();
         boolean bili=!MusicPlatform.BILIBILI.media(path,false).isEmpty();
-        boolean extra=!MusicPlatform.KUGOU.media(path,false).isEmpty() || !MusicPlatform.QISHUI.media(path,false).isEmpty();
+        boolean extra=!MusicPlatform.APPLE.media(path,false).isEmpty() || !MusicPlatform.KUGOU.media(path,false).isEmpty() || !MusicPlatform.QISHUI.media(path,false).isEmpty();
         if(!qq && !bili && !extra && cdn(path).isEmpty())return null;
         if(qq && size>300)path=path.replace("T002R300x300","T002R800x800");
         try {

@@ -7,7 +7,8 @@ import java.util.Locale;
 enum MusicPlatform {
     NETEASE("网易云音乐",1_000_000_000_000L), QQ("QQ音乐",2_000_000_000_000L),
     BILIBILI("哔哩哔哩",3_000_000_000_000L),
-    KUGOU("酷狗音乐",9_000_000_000_000_000_000L), QISHUI("汽水音乐",9_000_001_000_000_000_000L);
+    KUGOU("酷狗音乐",9_000_000_000_000_000_000L), QISHUI("汽水音乐",9_000_001_000_000_000_000L),
+    APPLE("Apple Music",9_000_002_000_000_000_000L);
     final String title;
     final long base;
     MusicPlatform(String title,long base){this.title=title;this.base=base;}
@@ -28,6 +29,8 @@ enum MusicPlatform {
         return base+id;
     }
     String link(long id,String mid){
+        if(this==NETEASE && mid!=null && mid.matches("program:[0-9]+"))return "https://music.163.com/program?id="+mid.substring(8);
+        if(this==APPLE)return "https://music.apple.com/"+(mid!=null && mid.matches("[a-z]{2}")?mid:"us")+"/song/"+id;
         if(this==KUGOU)return "https://www.kugou.com/song/#hash="+mid;
         if(this==QISHUI)return "https://www.douyin.com/qishui/song/"+mid;
         if(this==BILIBILI)return "https://www.bilibili.com/video/"+mid+"?p="+(id%1024+1);
@@ -42,6 +45,7 @@ enum MusicPlatform {
             if(!"https".equals(url.getScheme()) || url.getPort()!=-1 || url.getUserInfo()!=null
                     || url.getHost()==null || url.getFragment()!=null)return "";
             String host=url.getHost().toLowerCase(Locale.ROOT);
+            if(this==APPLE)return host.endsWith(".mzstatic.com") || audio && host.endsWith(".itunes.apple.com")?raw:"";
             if(this==KUGOU)return host.endsWith(".kugou.com") || !audio && host.endsWith(".kgimg.com")?raw:"";
             if(this==QISHUI){
                 if(!audio && (host.endsWith(".douyinpic.com") || host.endsWith(".byteimg.com") ||

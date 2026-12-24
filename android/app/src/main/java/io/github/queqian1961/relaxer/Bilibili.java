@@ -154,19 +154,22 @@ final class Bilibili {
         }
         return result;
     }
-    private static JSONObject search(String kind,String text)throws IOException,JSONException{
-        return query("web-interface/wbi/search/type","search_type",kind,"keyword",text,"page","1","page_size","20",
+    private static JSONObject search(String kind,String text,int pageIndex)throws IOException,JSONException{
+        return query("web-interface/wbi/search/type","search_type",kind,"keyword",text,"page",""+(pageIndex+1),"page_size","20",
                 "order","totalrank","platform","pc","device","mac","highlight","1","single_column","0","from_spmid","333.337","__refresh__","true");
     }
     private static String plain(String text){
         return android.text.Html.fromHtml(text,android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim();
     }
     static List<CatalogItem> users(String text)throws IOException,JSONException{
+        return users(text,0);
+    }
+    static List<CatalogItem> users(String text,int pageIndex)throws IOException,JSONException{
         if(text.matches("(?i)(UID\\s*)?[1-9][0-9]{0,16}")){
             String id=text.replaceAll("[^0-9]","");
             return Collections.singletonList(new CatalogItem(CatalogItem.ARTIST,Long.parseLong(id),"","UID "+id,"","查看投稿"));
         }
-        JSONArray rows=search("bili_user",text).optJSONArray("result");
+        JSONArray rows=search("bili_user",text,pageIndex).optJSONArray("result");
         List<CatalogItem> items=new ArrayList<>();
         for(int i=0;rows!=null && i<rows.length();i++){
             JSONObject o=rows.getJSONObject(i);
@@ -204,10 +207,13 @@ final class Bilibili {
         return videos;
     }
     static List<Track> songs(int feed,long folder,String text)throws IOException,JSONException{
+        return songs(feed,folder,text,0);
+    }
+    static List<Track> songs(int feed,long folder,String text,int pageIndex)throws IOException,JSONException{
         if(!text.isEmpty()){
             String id=bv(text);
             if(!id.isEmpty())return videos(new JSONArray().put(get("web-interface/view?bvid="+id)));
-            return videos(search("video",text).optJSONArray("result"));
+            return videos(search("video",text,pageIndex).optJSONArray("result"));
         }
         if(folder>0){
             Map<Long,Track> all=new LinkedHashMap<>();
@@ -348,23 +354,40 @@ final class Bilibili {
     }
     static List<Quality.Source> candidates(JSONObject dash,int ceiling,boolean video){
         TreeMap<Integer,List<String>> byLevel=new TreeMap<>(Collections.reverseOrder());
+        Map<String,Integer> bandwidth=new HashMap<>();
         JSONArray streams=dash.optJSONArray(video?"video":"audio");
         for(int i=0;streams!=null && i<streams.length();i++){
             JSONObject s=streams.optJSONObject(i);if(s==null)continue;
             int level=video?s.optInt("id"):audioTier(s);
             if(level>ceiling || video && level<16)continue;
             List<String> urls=byLevel.computeIfAbsent(level,k->new ArrayList<>());
+            List<String> addresses=mirrors(s);
+            if(!video)for(String url:addresses)bandwidth.put(url,AudioProfile.kbps(s.optLong("bandwidth")));
             // Prefer AVC at equal resolution, retain HEVC/AV1 as alternatives.
-            if(video && s.optInt("codecid")==7)urls.addAll(0,mirrors(s));else urls.addAll(mirrors(s));
+            if(video && s.optInt("codecid")==7)urls.addAll(0,addresses);else urls.addAll(addresses);
+        }
+        if(!video && ceiling>=4 && dash.optJSONObject("dolby")!=null){
+            JSONArray dolby=dash.optJSONObject("dolby").optJSONArray("audio");
+            for(int i=0;dolby!=null && i<dolby.length();i++){
+                JSONObject audio=dolby.optJSONObject(i);if(audio==null)continue;
+                for(String url:mirrors(audio)){
+                    bandwidth.put(url,AudioProfile.kbps(audio.optLong("bandwidth")));
+                    byLevel.computeIfAbsent(4,k->new ArrayList<>()).add(url);
+                }
+            }
         }
         if(!video && ceiling>=3 && dash.optJSONObject("flac")!=null){
             JSONObject flac=dash.optJSONObject("flac").optJSONObject("audio");
-            byLevel.computeIfAbsent(3,k->new ArrayList<>()).addAll(0,mirrors(flac));
+            if(flac!=null){
+                List<String> lossless=mirrors(flac);
+                for(String url:lossless)bandwidth.put(url,AudioProfile.kbps(flac.optLong("bandwidth")));
+                byLevel.computeIfAbsent(3,k->new ArrayList<>()).addAll(0,lossless);
+            }
         }
         List<Quality.Source> out=new ArrayList<>();
         Set<String> seen=new HashSet<>();
         for(Map.Entry<Integer,List<String>> group:byLevel.entrySet())
-            for(String url:group.getValue())if(seen.add(url))out.add(new Quality.Source(url,group.getKey()));
+            for(String url:group.getValue())if(seen.add(url))out.add(new Quality.Source(url,group.getKey()).reported(group.getKey(),bandwidth.getOrDefault(url,0)));
         return out;
     }
     static String choose(JSONObject dash,int quality,int ceiling,boolean video){
@@ -395,7 +418,7 @@ final class Bilibili {
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
             try{
                 String playable=available(candidate.url);
-                if(playable!=null)return new Quality.Source(playable,candidate.level,preview,!preview);
+                if(playable!=null)return new Quality.Source(playable,candidate.level,preview,!preview).reported(candidate.level,candidate.kbps);
             }catch(IOException offline){ /* Try another CDN from the same response. */ }
         }
         throw new CloudMusic.StreamError("哔哩哔哩媒体线路暂不可用，请稍后重试");

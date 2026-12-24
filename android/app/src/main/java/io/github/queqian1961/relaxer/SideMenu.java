@@ -23,7 +23,7 @@ final class SideMenu extends FrameLayout {
     private final LinearLayout panel;
     private final ScrollView scroll;
     private final ImageButton close;
-    private final TextView count, timer, queue, platform, username, signature;
+    private final TextView today,date,weekday,count, timer, queue, platform, username, signature;
     private final ImageView avatar,sky;
     private final int slop;
     private float fraction, downX, downY, origin;
@@ -49,12 +49,13 @@ final class SideMenu extends FrameLayout {
         SmoothShape background=a.palette.gradient(GradientDrawable.Orientation.TOP_BOTTOM,SELECTED,BG,BG);
         float r=a.dp(26);
         background.rightCorners(r);
+        background.backdrop(panel,SurfaceGlass.Layer.POPUP);
         panel.setBackground(background);
         if(Build.VERSION.SDK_INT>=28)panel.setAccessibilityPaneTitle("侧栏菜单");
         addView(panel,new LayoutParams(0,FILL,Gravity.LEFT));
         LinearLayout header=a.row();
         header.setPadding(a.dp(20),0,a.dp(8),0);
-        ImageView mark=icon(R.drawable.mark,ACCENT);
+        ImageView mark=a.image(7);mark.setImageResource(R.drawable.relaxer);
         a.add(header,mark,28,28,0);
         TextView name=a.label("Relaxer",23,INK,true);
         a.add(header,name,0,FILL,1);a.margin(name,10,0,0,0);
@@ -79,13 +80,23 @@ final class SideMenu extends FrameLayout {
         LinearLayout words=a.column();a.add(info,words,0,WRAP,1);a.margin(words,12,0,0,0);
         username=a.label("",19,WHITE,true);a.add(words,username,FILL,28,0);
         signature=a.label("",13,WHITE,false);a.add(words,signature,FILL,22,0);
-        count=a.label("",12,WHITE,false);a.add(words,count,FILL,22,0);
+
         a.add(info,icon(R.drawable.forward,WHITE),20,20,0);
         identity();
         card.addView(info,new LayoutParams(FILL,FILL));
         a.touchFeedback(card,20);
         card.setOnClickListener(v->run(a::openStats));
         a.add(body,card,FILL,100,0);
+        LinearLayout diary=a.row();a.pad(diary,12,0);diary.setBackground(a.rounded(PANEL,20));
+        a.add(body,diary,FILL,86,0);a.margin(diary,0,10,0,0);
+        LinearLayout calendar=a.column();calendar.setBackground(a.rounded(SELECTED,13));a.add(diary,calendar,58,60,0);
+        weekday=a.label("",12,ACCENT,true);weekday.setGravity(Gravity.CENTER);a.add(calendar,weekday,FILL,25,0);
+        date=a.label("",23,INK,true);date.setGravity(Gravity.CENTER);a.add(calendar,date,FILL,30,0);
+        LinearLayout metrics=a.column();a.add(diary,metrics,0,WRAP,1);a.margin(metrics,12,0,0,0);
+        today=a.label("今日播放时长",15,INK,true);a.add(metrics,today,FILL,28,0);
+        count=a.label("",13,MUTED,false);a.add(metrics,count,FILL,23,0);
+        a.add(diary,icon(R.drawable.forward,MUTED),20,20,0);a.touchFeedback(diary,20);
+        diary.setOnClickListener(v->run(a::showHistory));
         LinearLayout audio=group(body);
         platform=row(audio,R.drawable.discover,"音乐平台",a.platforms()::show);
 
@@ -110,6 +121,7 @@ final class SideMenu extends FrameLayout {
         if(navLeft>0)canvas.drawRect(0,0,navLeft,getHeight(),navigation);
         if(navRight>0)canvas.drawRect(getWidth()-navRight,0,getWidth(),getHeight(),navigation);
     }
+    void refreshGlass(){panel.invalidate();}
     void safeArea(int left,int top,int bottom){panel.setPadding(left,top,0,bottom);}
     private ImageView icon(int image,Tone tint){
         ImageView v=new ImageView(a);v.setImageResource(image);a.palette.icon(v,tint);return v;
@@ -147,16 +159,24 @@ final class SideMenu extends FrameLayout {
         if(background!=null)sky.setImageBitmap(background);
         else sky.setImageDrawable(MusicArtwork.panorama(a.palette,4));
     }
+    private long nextDayRead;
     void refresh(){
         PlayerService p=a.player();
         if(p==null || !p.ready())return;
+        if(android.os.SystemClock.elapsedRealtime()>=nextDayRead){
+            nextDayRead=android.os.SystemClock.elapsedRealtime()+5000;
+            java.time.LocalDate now=java.time.LocalDate.now();
+            date.setText(String.valueOf(now.getDayOfMonth()));
+            weekday.setText(now.format(java.time.format.DateTimeFormatter.ofPattern("MMM",UiText.locale)));
+            p.days(0,data->today.setText(UiText.t("今日播放")+"  "+ListeningDays.duration(data.totals[0])));
+        }
         if(version!=p.libraryVersion){
             version=p.libraryVersion;
             long total=0;
-            for(Track t:p.history())total+=t.playCount;
-            count.setText("播放统计  ·  "+total+" 次");
+            for(Track t:p.listeningHistory())total+=t.playCount;
+            count.setText(UiText.t("播放统计")+"  ·  "+total+(UiText.locale.getLanguage().equals("zh")?" 次":""));
         }
-        platform.setText(a.platform().title);
+        platform.setText(UiText.t(a.platform().title));
 
         Track t=p.current();
         ((View)queue.getParent()).setVisibility(t==null?GONE:VISIBLE);
@@ -165,7 +185,8 @@ final class SideMenu extends FrameLayout {
     }
     void tick(){
         if(a.player()==null)return;
-        String s=a.player().timerText();
+        if(android.os.SystemClock.elapsedRealtime()>=nextDayRead)refresh();
+        String s=UiText.t(a.player().timerText());
         if(!s.contentEquals(timer.getText()))timer.setText(s);
     }
     void save(Bundle b){b.putBoolean("menuOpen",dragging?fraction>.5f:opened);b.putInt("menuOffset",scroll.getScrollY());}

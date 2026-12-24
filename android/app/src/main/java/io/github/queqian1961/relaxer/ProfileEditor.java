@@ -14,10 +14,10 @@ import static io.github.queqian1961.relaxer.Tone.*;
 /** Keeps unsaved pictures and text local to a single edit, including during rotation. */
 final class ProfileEditor {
     static final float CARD_RATIO=3.3f;
-    static final int AVATAR=0,CARD=1;
+    static final int AVATAR=0,CARD=1,COVER=2;
     private static final int FILL=-1,WRAP=-2;
-    private static final String[] KEY={"localAvatar","localCard"};
-    private static final String[] LABEL={"头像","侧栏背景"};
+    private static final String[] KEY={"localAvatar","localCard","localCover"};
+    private static final String[] LABEL={"头像","侧栏背景","主页封面"};
     private final MainActivity a;
     private final Draft draft;
     private final Executor worker;
@@ -29,15 +29,15 @@ final class ProfileEditor {
     private boolean busy;
     static final class Draft {
         String name,signature;
-        final Bitmap[] pictures=new Bitmap[2];
-        final boolean[] changed=new boolean[2];
+        final Bitmap[] pictures=new Bitmap[3];
+        final boolean[] changed=new boolean[3];
         ProfileCrop.Selection selection;
         Uri pending;
         int slot;
         Draft(MainActivity a){
             name=a.sound().getString("localName","音乐旅人");
             signature=a.sound().getString("localBio","");
-            pictures[AVATAR]=read(a,AVATAR);pictures[CARD]=read(a,CARD);
+            pictures[AVATAR]=read(a,AVATAR);pictures[CARD]=read(a,CARD);pictures[COVER]=read(a,COVER);
         }
     }
     static Bitmap read(MainActivity a,int slot){
@@ -98,11 +98,11 @@ final class ProfileEditor {
         for(int i=0;i<2;i++){
             int slot=i;
             ImageView preview=i==AVATAR?face:sky;
-            preview.setContentDescription("编辑"+LABEL[i]);a.touchFeedback(preview,i==AVATAR?(side+1)/2:16);
+            preview.setContentDescription(UiText.t("编辑")+LABEL[i]);a.touchFeedback(preview,i==AVATAR?(side+1)/2:16);
             preview.setOnClickListener(v->{
                 if(busy)return;
                 if(draft.pictures[slot]==null){a.pickProfileImage(slot);return;}
-                retain();draft.selection=new ProfileCrop.Selection(draft.pictures[slot],slot==AVATAR);crop();
+                retain();draft.slot=slot;draft.selection=new ProfileCrop.Selection(draft.pictures[slot],slot==AVATAR);crop();
             });
             TextView pick=button("更换"+LABEL[i],false,()->a.pickProfileImage(slot));
             a.add(buttons,pick,0,42,1);if(i==CARD)a.margin(pick,10,0,0,0);
@@ -118,6 +118,17 @@ final class ProfileEditor {
                 retain();draft.pictures[slot]=null;draft.changed[slot]=true;form();
             });
         }
+        ImageView cover=a.image(16);a.add(body,cover,FILL,94,0);
+        if(draft.pictures[COVER]!=null)cover.setImageBitmap(draft.pictures[COVER]);
+        else cover.setImageDrawable(MusicArtwork.panorama(a.palette,4));
+        cover.setOnClickListener(v->{
+            if(busy)return;
+            if(draft.pictures[COVER]==null){a.pickProfileImage(COVER);return;}
+            retain();draft.slot=COVER;draft.selection=new ProfileCrop.Selection(draft.pictures[COVER],false);crop();
+        });
+        LinearLayout coverActions=a.row();a.add(body,coverActions,FILL,48,0);
+        a.add(coverActions,button("更换主页封面",false,()->a.pickProfileImage(COVER)),0,42,1);
+        a.add(coverActions,button("恢复默认封面",false,()->{retain();draft.pictures[COVER]=null;draft.changed[COVER]=true;form();}),0,42,1);
         username=input("用户名",draft.name,24);bio=input("个性签名",draft.signature,80);
         TextView save=button("保存",true,this::save);
         a.add(body,save,FILL,48,0);a.margin(save,0,12,0,6);
@@ -142,14 +153,14 @@ final class ProfileEditor {
                 if(!dialog.isShowing()||a.isDestroyed())return;
                 draft.pending=null;busy=false;
                 if(source==null){message("无法读取这张图片，请换一张");return;}
-                retain();draft.selection=new ProfileCrop.Selection(source,slot==AVATAR);crop();
+                retain();draft.slot=slot;draft.selection=new ProfileCrop.Selection(source,slot==AVATAR);crop();
             });
         });
     }
     private void crop(){
         clear();
         boolean avatar=draft.selection.avatar;
-        TextView hint=a.label((avatar?"头像":"侧栏背景")+"  ·  拖动调整位置，双指缩放",14,MUTED,false);
+        TextView hint=a.label(LABEL[draft.slot]+"  ·  拖动调整位置，双指缩放",14,MUTED,false);
         a.add(body,hint,FILL,38,0);
         SeekBar zoom=new SeekBar(a);a.palette.progress(zoom);
         ProfileCrop area=new ProfileCrop(a,draft.selection,zoom);
@@ -163,7 +174,7 @@ final class ProfileEditor {
         a.add(footer,button("取消",false,this::form),0,46,1);
         TextView apply=button("完成裁切",true,()->{
             if(area.getWidth()==0)return;
-            int slot=avatar?AVATAR:CARD;
+            int slot=draft.slot;
             draft.pictures[slot]=area.result();draft.changed[slot]=true;form();
         });
         a.add(footer,apply,0,46,1);a.margin(apply,12,0,0,0);
@@ -186,10 +197,10 @@ final class ProfileEditor {
         SharedPreferences prefs=a.sound();
         SharedPreferences.Editor update=prefs.edit().putString("localName",draft.name.trim())
                 .putString("localBio",draft.signature.trim());
-        File[] before=new File[2],staged=new File[2];
+        File[] before=new File[3],staged=new File[3];
         boolean done=false;
         try{
-            for(int i=0;i<2;i++){
+            for(int i=0;i<3;i++){
                 if(!draft.changed[i])continue;
                 String old=prefs.getString(KEY[i],i==AVATAR?"profile.jpg":"");
                 if(!old.isEmpty())before[i]=new File(a.getFilesDir(),old);

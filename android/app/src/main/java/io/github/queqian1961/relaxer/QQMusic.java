@@ -8,7 +8,7 @@ import java.nio.charset.StandardCharsets;
 import org.json.*;
 import static io.github.queqian1961.relaxer.MusicPlatform.QQ;
 
-/** QQ Music public discovery and account-authorized standard-quality playback. */
+/** QQ Music public discovery and account-authorized playback. */
 final class QQMusic {
     private static final int[] CHARTS={27,26,4};
     static int hash(String text,int seed){
@@ -72,9 +72,12 @@ final class QQMusic {
         return lists;
     }
     static List<Track> songs(int feed,long playlist,String query)throws IOException,JSONException {
+        return songs(feed,playlist,query,0);
+    }
+    static List<Track> songs(int feed,long playlist,String query,int pageIndex)throws IOException,JSONException {
         JSONArray rows;
         if(!query.isEmpty()){
-            String url="https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=1&n=20&format=json"
+            String url="https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p="+(pageIndex+1)+"&n=20&format=json"
                     +"&inCharset=utf-8&outCharset=utf-8&w="+Uri.encode(query);
             JSONObject root=MusicHttp.fetch(url,null,null,MusicHttp.MAX_JSON).json();
             if(root.optInt("code",-1)!=0)throw new IOException();
@@ -120,6 +123,8 @@ final class QQMusic {
                     artist.length()==0?"未知歌手":artist.toString(),album==null?track.optString("albumname"):album.optString("name"),
                     track.optLong("interval")*1000,cover,mid,media.matches("[a-zA-Z0-9]{1,48}")?media:mid+mid,track.optInt("type"))
                     .membership(pay!=null && (pay.optInt("pay_play")!=0 || pay.optInt("payplay")!=0));
+            song.credits(new CatalogItem(CatalogItem.ALBUM,album==null?track.optLong("albumid"):album.optLong("id"),albumMid,
+                    song.album,cover,song.artist),CatalogItem.performers(names,QQ),track.optString("time_public"));
             song.previewStartMs=tryStart(file==null?track:file,song);
             songs.add(song);
         }
@@ -154,15 +159,36 @@ final class QQMusic {
         return songs(0,id,"");
     }
     static Map<Long,Quality.Source> streams(List<Track> songs,int quality)throws IOException,JSONException {
-        return requestSources(songs,quality,false);
+        Map<Long,Quality.Source> found=requestSources(songs,quality,false);
+        // A recording may have a second authorized encoding at the same rate.
+        if(quality==2 || quality==3){
+            List<Track> missing=new ArrayList<>();
+            for(Track t:songs){
+                Quality.Source offered=found.get(t.cloudId);
+                if(offered==null || offered.preview || offered.level<quality)missing.add(t);
+            }
+            if(!missing.isEmpty() && !Thread.currentThread().isInterrupted())try{
+                for(Map.Entry<Long,Quality.Source> e:requestSources(missing,quality,false,true).entrySet())
+                    CloudMusic.offer(found,e.getKey(),e.getValue());
+            }catch(IOException | JSONException unavailable){
+                if(found.isEmpty())throw unavailable;
+            }
+        }
+        return found;
     }
     static Map<Long,Quality.Source> requestSources(List<Track> songs,int quality,boolean trial)throws IOException,JSONException{
+        return requestSources(songs,quality,trial,false);
+    }
+    private static Map<Long,Quality.Source> requestSources(List<Track> songs,int quality,boolean trial,boolean alternate)throws IOException,JSONException{
         MusicAccount account=MusicAccount.current(QQ);
         JSONArray mids=new JSONArray(),types=new JSONArray(),files=new JSONArray();
         Map<String,Track> byMid=new HashMap<>();
         for(Track song:songs){
-            mids.put(song.mid);types.put(song.songType);String prefix=trial?"RS02":new String[]{"M500","M800","F000","RS01"}[quality];
-            files.put(prefix+(song.mediaMid.isEmpty()?song.mid+song.mid:song.mediaMid)+(quality>=2?".flac":".mp3"));
+            mids.put(song.mid);types.put(song.songType);
+            String prefix=trial?"RS02":AudioProfile.QQ_FILES[quality];
+            String extension=trial?".mp3":AudioProfile.QQ_EXT[quality];
+            if(alternate){prefix=quality==2?"C600":"O800";extension=quality==2?".m4a":".ogg";}
+            files.put(prefix+(song.mediaMid.isEmpty()?song.mid+song.mid:song.mediaMid)+extension);
             byMid.put(song.mid,song);
         }
         JSONObject reply=data("music.vkey.GetVkey","UrlGetVkey",new JSONObject().put("guid",String.valueOf(new Random().nextInt()&0xffffffffL))
@@ -192,7 +218,10 @@ final class QQMusic {
             boolean preview=trial || item.optBoolean("is_try") || item.optBoolean("is_preview") ||
                     item.optInt("is_try")!=0 || item.optInt("is_preview")!=0 ||
                     mediaPath.contains("/rs02") || mediaPath.contains("/trial/");
-            CloudMusic.offer(found,song.cloudId,new Quality.Source(url,quality,preview,!preview,tryStart(item,song),0));
+            int delivered=AudioProfile.qqLevel(mediaPath);
+            if(delivered>quality && !preview)continue;
+            CloudMusic.offer(found,song.cloudId,new Quality.Source(url,delivered<0?quality:delivered,
+                    preview,!preview,tryStart(item,song),0).reported(delivered,0));
         }
         return found;
     }

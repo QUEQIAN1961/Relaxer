@@ -28,6 +28,13 @@ foreach ($abi in $targets.Keys) {
     Copy-Item -LiteralPath "$tools\sysroot\usr\lib\$triple\libc++_shared.so" -Destination $lib -Force
     & "$tools\bin\clang.exe" "--target=$($compilerTarget)26" -O2 -fPIC -shared -Wall -Werror '-Wl,-z,max-page-size=16384' '-Wl,--no-undefined' "-I$fluid\include" "$PSScriptRoot\app\src\main\cpp\midi-render.c" "-L$lib" -lfluidsynth -o "$lib\librelaxermidi.so"
     if($LASTEXITCODE){throw "JNI build failed for $abi"}
+    $lame="$PSScriptRoot\third_party\lame"
+    $encoder=@((Get-ChildItem "$lame\libmp3lame\*.c").FullName) + "$PSScriptRoot\app\src\main\cpp\mp3.c"
+    $mp3="$lib\librelaxermp3.so"
+    if(!(Test-Path $mp3) -or (Get-Item -Path ($encoder + "$lame\*\*.h" + $PSCommandPath) | Where-Object LastWriteTime -gt (Get-Item $mp3).LastWriteTime)){
+        & "$tools\bin\clang.exe" "--target=$($compilerTarget)26" -O2 -fPIC -shared -DNDEBUG -Dieee754_float32_t=float -DSTDC_HEADERS -DHAVE_INTTYPES_H -DHAVE_ERRNO_H -DHAVE_STRCHR -DHAVE_MEMCPY "-I$lame\include" "-I$lame\libmp3lame" @encoder "-L$lib" -lsndfile -lm '-Wl,-z,max-page-size=16384' '-Wl,--no-undefined' -o $mp3
+        if($LASTEXITCODE){throw "MP3 build failed for $abi"}
+    }
     $qr="$PSScriptRoot\..\third_party\qrcodegen"
     & "$tools\bin\clang++.exe" "--target=$($compilerTarget)26" -std=c++17 -O2 -fPIC -shared -Wall -Werror '-Wl,-z,max-page-size=16384' '-Wl,--no-undefined' "-I$qr" "$PSScriptRoot\app\src\main\cpp\login-qr.cpp" "$qr\qrcodegen.cpp" -o "$lib\librelaxerqr.so"
     if($LASTEXITCODE){throw "Login QR build failed for $abi"}

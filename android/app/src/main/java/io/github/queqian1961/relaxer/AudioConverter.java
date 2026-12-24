@@ -11,10 +11,19 @@ final class AudioConverter {
     private static final int EOS=MediaCodec.BUFFER_FLAG_END_OF_STREAM;
     private static final int TIMEOUT=10000;
 
+    private static native long createMp3(int rate,int channels);
+    private static native int encodeMp3(long handle,short[] pcm,int size,byte[] output);
+    private static native void closeMp3(long handle);
+    private static native long createFlac(String path,int rate,int channels);
+    private static native boolean writeFlac(long handle,short[] pcm,int size);
+
     static void convert(Context c,Uri source,File output,boolean wav)throws IOException{
+        convert(c,source,output,wav?"wav":"m4a");
+    }
+    static void convert(Context c,Uri source,File output,String formatName)throws IOException{
         MediaExtractor input=new MediaExtractor();
         MediaCodec decoder=null;
-        try(Output sink=new Output(output,wav)){
+        try(Output sink=new Output(output,formatName)){
             input.setDataSource(c,source,null);
             MediaFormat format=null;
             for(int i=0;i<input.getTrackCount();i++){
@@ -63,16 +72,41 @@ final class AudioConverter {
     }
     private static final class Output implements Closeable {
         final File file;
-        final boolean wav;
+        final boolean wav,mp3,flac;
+        long handle;
+        short[] samples;
+        byte[] compressed;
         int channels,rate,track=-1;
         long bytes;
         RandomAccessFile pcm;
         MediaCodec encoder;
         MediaMuxer mux;
-        Output(File out,boolean wave){file=out;wav=wave;}
+        Output(File out,String format){
+            file=out;wav=format.equals("wav");mp3=format.equals("mp3");flac=format.equals("flac");
+        }
+        void encode(int count)throws IOException{
+            if(flac){
+                if(!writeFlac(handle,samples,count))throw new IOException("FLAC encoding failed");
+            }else{
+                int n=encodeMp3(handle,samples,count,compressed);
+                if(n<0)throw new IOException("MP3 encoding failed");
+                pcm.write(compressed,0,n);
+            }
+        }
         void init(int hz,int count)throws IOException{
             if(hz<=0 || count<1 || count>2)throw new IOException("Unsupported layout");
             channels=count;rate=hz;
+            if(mp3||flac){
+                System.loadLibrary("relaxermp3");
+                samples=new short[8192];
+                if(mp3){
+                    compressed=new byte[18432];
+                    pcm=new RandomAccessFile(file,"rw");pcm.setLength(0);
+                    handle=createMp3(rate,channels);
+                }else handle=createFlac(file.getPath(),rate,channels);
+                if(handle==0)throw new IOException("Encoder unavailable");
+                return;
+            }
             if(wav){
                 pcm=new RandomAccessFile(file,"rw");pcm.setLength(0);pcm.seek(44);return;
             }
@@ -88,7 +122,15 @@ final class AudioConverter {
             if(rate==0)init(hz,n);
             if(rate!=hz || n!=channels || f.containsKey(MediaFormat.KEY_PCM_ENCODING)
                     && f.getInteger(MediaFormat.KEY_PCM_ENCODING)!=AudioFormat.ENCODING_PCM_16BIT)throw new IOException();
-            if(wav){
+            if(mp3||flac){
+                if(data.remaining()%(2*channels)!=0)throw new IOException("Incomplete PCM");
+                ShortBuffer input=data.order(ByteOrder.nativeOrder()).asShortBuffer();
+                while(input.hasRemaining()){
+                    int count=Math.min(input.remaining(),samples.length);
+                    input.get(samples,0,count);
+                    encode(count);bytes+=2L*count;
+                }
+            }else if(wav){
                 if(bytes+data.remaining()>0xffffffffL-36)throw new IOException();
                 while(data.hasRemaining())bytes+=pcm.getChannel().write(data);
             }else while(data.hasRemaining())feed(data);
@@ -129,6 +171,12 @@ final class AudioConverter {
         }
         void finish()throws IOException{
             if(bytes==0)throw new IOException();
+            if(mp3){encode(0);return;}
+            if(flac){
+                long fileHandle=handle;handle=0;
+                if(!writeFlac(fileHandle,null,0))throw new IOException("FLAC finalization failed");
+                return;
+            }
             if(wav){
                 ByteBuffer h=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
                 h.putInt(0x46464952).putInt((int)bytes+36).putInt(0x45564157).putInt(0x20746d66);
@@ -138,6 +186,10 @@ final class AudioConverter {
             }else{feed(null);drain(true);mux.stop();}
         }
         public void close()throws IOException{
+            if(handle!=0){
+                if(mp3)closeMp3(handle);else writeFlac(handle,null,0);
+                handle=0;
+            }
             if(encoder!=null)encoder.release();
             if(mux!=null)mux.release();
             if(pcm!=null)pcm.close();

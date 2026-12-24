@@ -32,7 +32,7 @@ final class PlaybackCache {
         if(user==null && MusicAccount.saved(t.platform))return null;
         // KuGou's recording hash is stable across charts, search and share pages.
         String media=t.platform==MusicPlatform.KUGOU?"":t.mediaMid;
-        String identity=(user==null?"guest":user.uid)+"|"+t.id+"|"+t.mid+"|"+media+"|"+quality;
+        String identity=(user==null?"guest":user.uid)+"|"+t.id+"|"+t.mid+"|"+media+"|tier2:"+quality;
         try{
             StringBuilder out=new StringBuilder(t.platform.name()).append('-');
             for(byte b:MessageDigest.getInstance("SHA-256").digest(identity.getBytes(StandardCharsets.UTF_8)))
@@ -96,10 +96,12 @@ final class PlaybackCache {
 
     // For range-capable servers one reader feeds both MediaPlayer and the cache.
     // Unsupported responses / low disk space leave the system's network player in charge.
-    static Stream open(Context c,Track t,Quality.Source source,int target){
+    static Stream open(Context c,Track t,Quality.Source source){
         if(source.preview || !enabled(c) || !CloudMusic.validSource(t,source.url))return null;
         int ticket=generation;
-        String id=key(t,target);
+        // A lower server response must never satisfy a higher-quality cache lookup.
+        if((t.platform==MusicPlatform.QQ || t.platform==MusicPlatform.NETEASE) && source.reportedLevel<0)return null;
+        String id=key(t,source.level);
         if(id==null)return null;
         HttpsURLConnection conn=null;
         try{
@@ -116,7 +118,7 @@ final class PlaybackCache {
                 if(!dir.isDirectory() && !dir.mkdirs())return null;
                 File temp=File.createTempFile("pending-",".part",dir);
                 try{
-                    Stream stream=new Stream(c.getApplicationContext(),t,source.url,id,target,temp,(int)length,ticket);
+                    Stream stream=new Stream(c.getApplicationContext(),t,source.url,id,source.level,temp,(int)length,ticket);
                     active.add(temp);
                     stream.start(conn);conn=null;
                     return stream;

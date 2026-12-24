@@ -52,6 +52,12 @@ enum Tone {
         this.qishuiLight=qishuiLight;this.qishuiDark=qishuiDark;
     }
     int resolve(boolean night,MusicPlatform platform){
+        if(platform==MusicPlatform.APPLE){
+            if(this==PRIMARY || this==ACCENT || this==ACTION_END || this==ACTION_START)return night?0xffff8795:0xffbd1231;
+            if(this==LIGHT_CORE)return 0xfffa233b;
+            if(this==LIGHT_SPARK)return 0xffffffff;
+            if(this==LIGHT_MIX)return 0xffff91a0;
+        }
         if(platform==MusicPlatform.QISHUI)return night?qishuiDark:qishuiLight;
         if(this==ACTION_START || this==ACTION_END)return PRIMARY.resolve(night,platform);
         if(this==AURA)return GLOW.resolve(night,platform)&0xffffff;

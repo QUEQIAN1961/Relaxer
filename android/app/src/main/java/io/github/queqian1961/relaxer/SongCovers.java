@@ -66,6 +66,13 @@ final class SongCovers {
         });
     }
 
+    void unbind(ImageView view){
+        Request old=pending.get(bindings.remove(view));
+        if(old!=null && old.targets.remove(view) && old.targets.isEmpty()){
+            old.cancelled=true;pending.remove(old.key);
+        }
+        view.animate().cancel();view.setAlpha(1f);
+    }
     void bind(ImageView view,Track t){bind(view,t,null);}
     /** Detached paint only: no disk, fetch, subscriptions or view animations. */
     void bindFrostPreview(ImageView view,Track t){
@@ -82,11 +89,7 @@ final class SongCovers {
         CoverKey previous=bindings.get(view);
         boolean rebound=!key.equals(previous);
         if(rebound){
-            Request old=pending.get(previous);
-            if(old!=null && old.targets.remove(view) && old.targets.isEmpty()){
-                old.cancelled=true;pending.remove(old.key);
-            }
-            view.animate().cancel();view.setAlpha(1f);
+            unbind(view);
             view.setTag(t.id);
             bindings.put(view,key);
         }else if(view.getDrawable() instanceof BitmapDrawable)return;

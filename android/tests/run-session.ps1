@@ -2,7 +2,7 @@
 param([string]$JavaHome = 'C:\Software\Java17',
       [string]$Workspace = (Join-Path $PSScriptRoot '..\..\..'),
       [string]$SdkRoot = (Join-Path $Workspace 'tooling\sdk'),
-      [int]$AdbPort = 5041, [string]$Serial = 'emulator-5576', [switch]$Live, [switch]$BiliOnly, [switch]$DownloadProbe, [switch]$CommitFixture)
+      [int]$AdbPort = 5041, [string]$Serial = 'emulator-5576', [switch]$Live, [switch]$QualityLive, [switch]$MediaLive, [switch]$BiliOnly, [switch]$DownloadProbe, [switch]$CommitFixture)
 $ErrorActionPreference='Stop'
 $java="$JavaHome\bin"
 $tools="$SdkRoot\build-tools\35.0.0"
@@ -19,7 +19,7 @@ function Invoke-ProbeDevice { Invoke-SessionTool $adb (@('-P',"$AdbPort",'-s',$S
 if((Invoke-ProbeDevice shell getprop ro.kernel.qemu).Trim() -ne "1"){throw 'Choose an emulator for the session probe.'}
 if((Invoke-ProbeDevice shell pm list packages $probe) -contains "package:$probe"){throw 'Probe package already installed.'}
 $src="$PSScriptRoot\..\app\src\main\java\io\github\queqian1961\relaxer"
-$files='Bilibili','Kugou','KugouApi','KugouDesktop','Qishui','QishuiClient','PlaylistTransfer','DownloadLedger','PinnedCache','CoverStore','MusicShare','Quality','AudioConverter','MusicFiles','VideoExport','ListenList','ListenSong','ListeningSession','MusicAccount','MusicHttp','MusicPlatform','ScanLogin','NeteaseApi','QQMusic','CloudMusic','Track','SongQuery','Lyrics','WordTiming','Ttml','Playlist','MusicLibrary','CatalogItem' |
+$files='Bilibili','Kugou','KugouApi','KugouDesktop','Qishui','QishuiClient','PlaylistTransfer','DownloadLedger','PinnedCache','CoverStore','MusicShare','Quality','AudioProfile','UiText','AudioConverter','MusicFiles','VideoExport','ListenList','ListenSong','ListeningSession','MusicAccount','MusicHttp','MusicPlatform','ScanLogin','NeteaseApi','QQMusic','CloudMusic','AppleMusic','FusionSearch','SearchMedia','ListeningDays','Track','SongQuery','Lyrics','WordTiming','Ttml','Playlist','MusicLibrary','CatalogItem' |
     ForEach-Object { "$src\$_.java" }
 [void][IO.Directory]::CreateDirectory("$out\classes")
 Invoke-SessionTool "$java\javac.exe" (@('-encoding','UTF-8','-source','8','-target','8','-d',"$out\classes",
@@ -45,7 +45,9 @@ Invoke-SessionTool "$java\java.exe" @('-jar',"$tools\lib\apksigner.jar",'sign','
     '--ks-pass','pass:android','--v4-signing-enabled','false',"$out\aligned.apk")
 Invoke-ProbeDevice install "$out\aligned.apk"
 try {
-    $phases=@('mixedWrite','mixedRead','catalogFixtures','kugouFixtures','kugouRestore','desktopKgLogin','desktopKgRestore','qishuiFixtures','qishuiRestore','playlistTransfer','biliFixtures','mediaFixtures','neteaseFixtures','qqFixtures','write','read','separation','clear','downloadLedger','listenLists','pinnedCache','pinnedCoverDisk')
+    $phases=@('mixedWrite','mixedRead','profiles207','fusion208','catalogFixtures','kugouFixtures','kugouRestore','desktopKgLogin','desktopKgRestore','qishuiFixtures','qishuiRestore','playlistTransfer','biliFixtures','mediaFixtures','neteaseFixtures','qqFixtures','write','read','separation','clear','downloadLedger','listenLists','pinnedCache','pinnedCoverDisk')
+    if($MediaLive){$phases=@('media209')}
+    if($QualityLive){$phases=@('qualityQQ','qualityNet')}
     if($Live){$phases+=@('BILIBILI','biliVideo','biliParts','biliUsers','biliSearch','biliUploads','NETEASE','QQ','catalogNet','catalogQQ')}
     if($BiliOnly){$phases=@('biliFixtures','BILIBILI','biliVideo','biliParts','biliUsers','biliSearch','biliUploads')}
     if($DownloadProbe){$phases=@('biliDownload','videoDownload')}

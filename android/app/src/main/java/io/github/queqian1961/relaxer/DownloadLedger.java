@@ -90,7 +90,7 @@ final class DownloadLedger {
         Set<Long> skip=new HashSet<>();
         for(Entry e:entries.values())if(e.state==State.COMPLETE)skip.add(e.track.id);
         for(Track t:tracks){
-            if(t.cloudId<=0 || t.platform==MusicPlatform.QISHUI || !skip.add(t.id))continue;
+            if(t.cloudId<=0 || t.platform==MusicPlatform.QISHUI || t.platform==MusicPlatform.APPLE || !skip.add(t.id))continue;
             Entry e=insert(t);
             if(e!=null)added.add(e);
         }

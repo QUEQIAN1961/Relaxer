@@ -37,7 +37,7 @@ final class SongSelection extends LinearLayout {
         LinearLayout exit=a.row();a.buttonBg(exit,CLEAR,14);
         a.add(exit,a.glyph(R.drawable.close,INK),18,18,0);
         a.add(exit,a.label("退出",14,INK,true),-2,42,0);
-        exit.setContentDescription("取消多选");exit.setOnClickListener(v->close());
+        exit.setContentDescription(UiText.t("取消多选"));exit.setOnClickListener(v->close());
         exit.setGravity(Gravity.CENTER);a.add(top,exit,58,44,0);
         actions=a.row();a.pad(actions,6,0);
         a.add(this,actions,-1,a.tablet()?62:56,0);
@@ -70,7 +70,7 @@ final class SongSelection extends LinearLayout {
         setVisibility(VISIBLE);
         refresh();a.updateChrome();a.enter(this,0,16);
     }
-    static boolean canDownload(Track t){return t.cloudId>0 && t.platform!=MusicPlatform.QISHUI;}
+    static boolean canDownload(Track t){return t.cloudId>0 && t.platform!=MusicPlatform.QISHUI && t.platform!=MusicPlatform.APPLE;}
     private View action(int icon,String name,Tone tone,Runnable callback){
         LinearLayout button=a.column();button.setGravity(Gravity.CENTER);
         a.buttonBg(button,CLEAR,14);button.setContentDescription(name);
@@ -97,9 +97,9 @@ final class SongSelection extends LinearLayout {
         return true;
     }
     private void refresh(){
-        title.setText(caption+" · "+items.size()+" 首");
-        count.setText("已选 "+checked.size());
-        all.setText(checked.size()==items.size()?"取消全选":"全选");
+        title.setText(caption+" · "+items.size()+UiText.t(" 首"));
+        count.setText(UiText.t("已选 ")+checked.size());
+        all.setText(checked.size()==items.size()?UiText.t("取消全选"):UiText.t("全选"));
         downloadAction.setVisibility(items.values().stream().anyMatch(SongSelection::canDownload)?VISIBLE:GONE);
         boolean download=false;
         for(long id:checked)if(canDownload(items.get(id))){download=true;break;}
@@ -121,7 +121,7 @@ final class SongSelection extends LinearLayout {
         if(!active())return;
         boolean on=checked.contains(track.id);
         mark.setText(on?"✓":"");mark.setSelected(on);
-        mark.setContentDescription(on?"已选":"未选");
+        mark.setContentDescription(on?UiText.t("已选"):UiText.t("未选"));
         mark.setBackground(a.checkCircle(on));
     }
     boolean close(){

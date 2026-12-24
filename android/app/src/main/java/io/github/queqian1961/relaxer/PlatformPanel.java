@@ -29,7 +29,8 @@ final class PlatformPanel {
 
     PlatformPanel(MainActivity a){
         this.a=a;
-        MusicAccount.init(a);
+        MusicAccount.init(a);AppleMusic.init(a);
+        if(AppleMusic.catalog==null)AppleMusic.catalog=new AppleCatalog(a);
         selected=MusicPlatform.read(a.getSharedPreferences("catalog",0).getString("source",""));
     }
     MusicPlatform current(){return selected;}
@@ -38,6 +39,7 @@ final class PlatformPanel {
             case BILIBILI:return R.drawable.bilibili;
             case KUGOU:return R.drawable.kugou;
             case QISHUI:return R.drawable.qishui;
+            case APPLE:return a.sound().getBoolean("appleRed",false)?R.drawable.apple_red:R.drawable.apple;
             case QQ:return R.drawable.qq;
             default:return R.drawable.netease;
         }
@@ -71,10 +73,18 @@ final class PlatformPanel {
         return next==selected?null:next;
     }
     private void update(ImageButton v){
-        v.setImageResource(icon(selected));
+        boolean fusion=FusionSearch.on(a.sound());
+        if(fusion){
+            int side=a.dp(28);
+            android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(side,side,android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas=new android.graphics.Canvas(bitmap);
+            android.graphics.Path clip=new android.graphics.Path();clip.addCircle(side/2f,side/2f,side/2f,android.graphics.Path.Direction.CW);
+            canvas.clipPath(clip);android.graphics.drawable.Drawable logo=a.getDrawable(R.drawable.relaxer);
+            logo.setBounds(0,0,side,side);logo.draw(canvas);v.setImageBitmap(bitmap);
+        }else v.setImageResource(icon(selected));
         MusicPlatform next=nextPlatform();
         String hint=next==null?"点按选择平台":"长按切换到"+next.title;
-        v.setContentDescription("音乐平台，当前"+selected.title+"，"+hint);
+        v.setContentDescription((fusion?UiText.t("融合搜索，"):"")+UiText.t("音乐平台，当前")+selected.title+"，"+hint);
         v.setTooltipText(hint);
     }
     ImageButton button(){
@@ -87,6 +97,7 @@ final class PlatformPanel {
         });
         icons.add(v);return v;
     }
+    void refreshIcons(){for(ImageButton icon:icons)update(icon);}
     void select(MusicPlatform p){
         if(selected==p)return;
         selected=p;
@@ -114,12 +125,13 @@ final class PlatformPanel {
             a.add(info,status,FILL,21,0);a.add(row,info,0,WRAP,1);a.margin(info,11,0,5,0);
             boolean saved=MusicAccount.saved(p);
             boolean browser=p==MusicPlatform.KUGOU && kugouAccount();
-            if(browser)status.setText(a.sound().getString("kugou.web.name","酷狗网页账号"));
-            boolean official=p==MusicPlatform.QISHUI;
-            if(official)status.setText(on?"当前使用 · 公开曲库":"公开曲库");
+            if(browser)status.setText(a.sound().getString("kugou.web.name",UiText.t("酷狗网页账号")));
+            boolean official=p==MusicPlatform.QISHUI || p==MusicPlatform.APPLE;
+            if(p==MusicPlatform.APPLE)status.setText(AppleMusic.regionName()+(AppleSession.enabled()?" · 已连接":" · 公开试听"));
+            else if(official)status.setText(on?"当前使用 · 公开曲库":UiText.t("公开曲库"));
             TextView login=a.label(official?"选项":browser?"同步":saved?"账号":"登录",14,on?ACCENT:INK,true);
             login.setGravity(Gravity.CENTER);a.buttonBg(login,on?EMPHASIS:RAISED,22);
-            login.setContentDescription(browser?"扫码同步酷狗歌单":p==MusicPlatform.KUGOU && !saved?"酷狗音乐扫码登录":official?"汽水音乐使用选项":(saved?"管理":"登录")+p.title+(saved?"账号":""));
+            login.setContentDescription(browser?UiText.t("扫码同步酷狗歌单"):p==MusicPlatform.KUGOU && !saved?UiText.t("酷狗音乐扫码登录"):official?p.title+UiText.t("使用选项"):(saved?UiText.t("管理"):UiText.t("登录"))+p.title+(saved?UiText.t("账号"):""));
             a.add(row,login,64,44,0);
             row.setOnClickListener(v->{a.dismissSheet();select(p);});
             login.setOnClickListener(v->{if(saved)manage(p);else login(p);});
@@ -128,7 +140,7 @@ final class PlatformPanel {
                     MusicAccount account=MusicAccount.current(p);
                     ui.post(()->{
                         if(!closed && status.isAttachedToWindow() && account!=null)
-                            status.setText((on?"当前 · ":"")+(account.name.isEmpty()?"已保存账号":account.name));
+                            status.setText((on?"当前 · ":"")+(account.name.isEmpty()?UiText.t("已保存账号"):account.name));
                     });
                 });
             }
@@ -146,7 +158,7 @@ final class PlatformPanel {
         a.add(panel,note,FILL,44,0);a.margin(note,22,0,18,0);
         boolean saved=MusicAccount.saved(p);
         boolean browser=p==MusicPlatform.KUGOU && kugouAccount();
-        a.option(panel,icon(p),p==MusicPlatform.QISHUI?"汽水音乐使用选项":saved || browser?"查看"+p.title+"账号":"登录"+p.title,()->{
+        a.option(panel,icon(p),p==MusicPlatform.APPLE?"Apple Music 选项":p==MusicPlatform.QISHUI?"汽水音乐使用选项":saved || browser?"查看"+p.title+"账号":"登录"+p.title,()->{
             if(browser)kugouMenu();else if(saved)manage(p);else login(p);
         });
         a.option(panel,R.drawable.external,"在"+p.title+"中打开",()->a.catalog().openSong(track));
@@ -174,9 +186,9 @@ final class PlatformPanel {
                 MusicAccount valid=account==null?null:account.verified();
                 ui.post(()->{
                     if(!alive(dialog))return;
-                    state.setText(valid==null?"会话已失效，请重新登录":valid.name.isEmpty()?"已登录":"已登录 · "+valid.name);
+                    state.setText(valid==null?UiText.t("会话已失效，请重新登录"):valid.name.isEmpty()?UiText.t("已登录"):"已登录 · "+valid.name);
                 });
-            }catch(Exception error){ui.post(()->{if(alive(dialog))state.setText("暂时无法验证，请检查网络");});}
+            }catch(Exception error){ui.post(()->{if(alive(dialog))state.setText(UiText.t("暂时无法验证，请检查网络"));});}
         });
         dialog.setOnDismissListener(d->check.cancel(true));
     }
@@ -194,12 +206,12 @@ final class PlatformPanel {
                 List<CloudMusic.Playlist> lists=CloudMusic.mine(account);
                 ui.post(()->{
                     if(!alive(dialog))return;
-                    if(lists.isEmpty()){hint.setText("账号下暂时没有可用的歌单");return;}
+                    if(lists.isEmpty()){hint.setText(UiText.t("账号下暂时没有可用的歌单"));return;}
                     items.removeAllViews();
                     for(CloudMusic.Playlist list:lists)a.option(items,R.drawable.playlists,list.name,()->a.openCollection(list));
                 });
             }catch(Exception error){ui.post(()->{
-                if(alive(dialog)){hint.setText("读取失败，点此检查账号或重新登录");hint.setOnClickListener(v->manage(p));}
+                if(alive(dialog)){hint.setText(UiText.t("读取失败，点此检查账号或重新登录"));hint.setOnClickListener(v->manage(p));}
             });}
         });
         dialog.setOnDismissListener(d->task.cancel(true));
@@ -231,7 +243,7 @@ final class PlatformPanel {
     private void qishuiShare(){
         LinearLayout panel=a.sheetContent("打开汽水分享链接");
         EditText input=new EditText(a);a.styleInput(input);a.palette.input(input);
-        input.setHint("粘贴汽水音乐的公开分享链接");input.setTextSize(15);
+        input.setHint(UiText.t("粘贴汽水音乐的公开分享链接"));input.setTextSize(15);
         input.setSingleLine();input.setBackground(a.searchField());a.pad(input,14,0);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8192)});
         input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
@@ -253,7 +265,40 @@ final class PlatformPanel {
         });
         a.presentEditor(panel);a.focusSearch(input);
     }
+    private void appleOptions(){
+        MusicPlatform p=MusicPlatform.APPLE;
+        LinearLayout body=a.sheetContent("Apple Music");
+        boolean connected=AppleSession.enabled();
+        a.add(body,a.label(connected?"已连接 · 播放权限由 Apple Music 确认":"未登录时仅提供公开试听",14,MUTED,false),FILL,44,0);
+        a.option(body,icon(p),"使用 Apple Music",()->select(p));
+        a.option(body,R.drawable.external,connected?"管理 Apple Music 账号":"登录 Apple Music",()->AppleSession.login(a));
+        if(connected)a.option(body,R.drawable.close,"断开 Relaxer 连接",()->{
+            AppleMusic.authorized=false;
+            a.sound().edit().putBoolean("appleAuthorized",false).apply();
+            if(selected==p)a.platformChanged(true);else a.catalog().fusionChanged();
+            a.notice("已切回公开试听。退出 Apple 账号请前往官方页面");
+        });
+        a.option(body,icon(p),"曲库地区 · "+AppleMusic.regionName(),()->{
+            LinearLayout areas=a.sheetContent("曲库地区");
+            for(int i=0;i<AppleMusic.MARKETS.length;i++){
+                String market=AppleMusic.MARKETS[i];
+                a.option(areas,icon(p),AppleMusic.NAMES[i]+(AppleMusic.region.equals(market)?"  ✓":""),()->{
+                    if(market.equals(AppleMusic.region))return;
+                    AppleMusic.region=market;a.sound().edit().putString("appleRegion",market).apply();
+                    if(selected==p)a.platformChanged(true);else a.catalog().fusionChanged();
+                });
+            }
+            a.presentSheet();
+        });
+        a.option(body,R.drawable.external,"打开 Apple Music",()->a.visit(AppleSession.home()));
+        boolean red=a.sound().getBoolean("appleRed",false);
+        a.option(body,red?R.drawable.apple:R.drawable.apple_red,red?"切换黑白图标":"切换经典红色图标",()->{
+            a.sound().edit().putBoolean("appleRed",!red).apply();refreshIcons();
+        });
+        a.presentSheet();
+    }
     void login(MusicPlatform p){
+        if(p==MusicPlatform.APPLE){appleOptions();return;}
         if(p==MusicPlatform.QISHUI){qishuiOptions();return;}
         if(p==MusicPlatform.QQ){webLogin(false);return;}
         qrLogin(p);
@@ -329,6 +374,7 @@ final class PlatformPanel {
         qrLogin(p,p.additional()?new MusicScan(p):null);
     }
     private void qrLogin(MusicPlatform p,MusicScan pending){
+        if(p==MusicPlatform.APPLE){appleOptions();return;}
         if(p==MusicPlatform.QISHUI){qishuiOptions();return;}
         LinearLayout panel=a.sheetContent("登录"+p.title);
         boolean wide=a.landscape();
@@ -336,7 +382,7 @@ final class PlatformPanel {
         LinearLayout body=wide?a.row():a.column();body.setGravity(Gravity.CENTER);
         a.add(panel,body,FILL,WRAP,0);a.margin(body,12,6,12,4);
         ImageView image=new ImageView(a);image.setBackground(a.rounded(WHITE,18));a.pad(image,10,10);
-        image.setContentDescription(p.title+"登录二维码");a.add(body,image,size,size,0);image.setVisibility(View.INVISIBLE);
+        image.setContentDescription(p.title+UiText.t("登录二维码"));a.add(body,image,size,size,0);image.setVisibility(View.INVISIBLE);
         LinearLayout detail=a.column();detail.setGravity(Gravity.CENTER);
         a.add(body,detail,wide?0:FILL,WRAP,wide?1:0);
         TextView status=a.label("正在获取登录二维码…",15,INK,true);
@@ -369,7 +415,7 @@ final class PlatformPanel {
                 ui.post(()->{
                     if(!alive(dialog))return;
                     image.setImageBitmap(bitmap);image.setVisibility(View.VISIBLE);
-                    status.setText(pending!=null && pending.scanned?"已扫码，请在手机上确认":waiting);
+                    status.setText(pending!=null && pending.scanned?UiText.t("已扫码，请在手机上确认"):waiting);
                 });
                 long expires=pending!=null?pending.expires:SystemClock.elapsedRealtime()+150000;
                 boolean scanned=pending!=null && pending.scanned;
@@ -377,7 +423,7 @@ final class PlatformPanel {
                     Thread.sleep(1900);
                     if(SystemClock.elapsedRealtime()>=expires)break;
                     ScanLogin.State result=scan.waitForStatus(expires,()->ui.post(()->{
-                        if(alive(dialog))status.setText("网络暂时中断，正在重连，请勿刷新");
+                        if(alive(dialog))status.setText(UiText.t("网络暂时中断，正在重连，请勿刷新"));
                     }));
                     if(result==ScanLogin.State.EXPIRED)break;
                     if(result==ScanLogin.State.CANCELED){end(dialog,image,status,"登录已取消，可刷新重试");return;}
@@ -389,10 +435,10 @@ final class PlatformPanel {
                         continue;
                     }
                     if(p==MusicPlatform.QQ){
-                        ui.post(()->{if(alive(dialog))status.setText("已确认，正在登录QQ音乐…");});
+                        ui.post(()->{if(alive(dialog))status.setText(UiText.t("已确认，正在登录QQ音乐…"));});
                         scan.finishQQ();
                     }
-                    ui.post(()->{if(alive(dialog))status.setText("正在验证音乐账号…");});
+                    ui.post(()->{if(alive(dialog))status.setText(UiText.t("正在验证音乐账号…"));});
                     MusicAccount account=scan.withRetry(scan::verify,"已确认扫码，但无法读取账号，请检查网络后重试");
                     String encrypted;
                     try{encrypted=account.seal();}

@@ -156,6 +156,18 @@ public final class PlayQueue {
         return current();
     }
 
+    /** The same neighbor as a manual command, without consuming priority or history. */
+    long neighbor(boolean forward) {
+        if(tracks.size()<2)return 0;
+        if(forward){
+            List<Long> next=upcoming(1);
+            return next.isEmpty()?0:next.get(0);
+        }
+        if(mode==SHUFFLE && historyIndex>0)return history.get(historyIndex-1);
+        if(index==0 && mode==SEQUENTIAL)return 0;
+        return tracks.get(index==0?tracks.size()-1:index-1);
+    }
+
     public long previous() {
         if (tracks.isEmpty()) return 0;
         if (mode == SHUFFLE && historyIndex > 0) {

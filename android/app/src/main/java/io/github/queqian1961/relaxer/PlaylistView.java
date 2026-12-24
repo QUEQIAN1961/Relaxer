@@ -21,6 +21,9 @@ final class PlaylistView extends PressFeedback.Rows {
     private final MainActivity a;
     final ProfileCard profileEntry;
     private final TextView heading;
+    private final LinearLayout savedSection,savedTabs,savedCards;
+    private final HorizontalScrollView savedRail;
+    private int savedType=CatalogItem.ARTIST,savedRevision=-1;
     private final View likedShortcut;
     private final List<Object> ordered=new ArrayList<>();
     private final List<String> order=new ArrayList<>();
@@ -41,6 +44,7 @@ final class PlaylistView extends PressFeedback.Rows {
             JSONArray lists=new JSONArray(saved.getString("bookmarks","[]"));
             for(int i=0;i<lists.length();i++){
                 CloudMusic.Playlist entry=new CloudMusic.Playlist(lists.getJSONObject(i));
+                entry.remark=lists.getJSONObject(i).optString("remark","");
                 if(entry.id>0 && !entry.name.isEmpty())bookmarks.add(entry);
             }
         }catch(JSONException ignored){ /* Ignore invalid cache data. */ }
@@ -71,6 +75,12 @@ final class PlaylistView extends PressFeedback.Rows {
         likedShortcut=shortcut(shortcuts,"我喜欢",R.drawable.heart,()->a.openList(Playlist.FAVORITES,false));
         shortcut(shortcuts,"下载记录",R.drawable.download,a::downloadHistory);
         a.add(shortcutsHost,shortcuts,together?0:FILL,WRAP,together?1.65f:0);a.margin(shortcuts,0,5,0,8);
+        savedSection=a.column();savedSection.setVisibility(GONE);
+        savedTabs=a.row();a.pad(savedTabs,16,0);a.add(savedSection,savedTabs,FILL,48,0);
+        savedRail=new PressFeedback.Horizontal(a);
+        savedCards=a.row();a.pad(savedCards,12,4);savedRail.addView(savedCards);
+        a.add(savedSection,savedRail,FILL,WRAP,0);a.add(top,savedSection,FILL,WRAP,0);
+        if(state!=null)savedType=state.getInt("savedType",CatalogItem.ARTIST);
         LinearLayout actions=a.row();a.pad(actions,17,0);
         heading=a.label("我的歌单",18,INK,true);
         a.add(actions,heading,0,52,1);
@@ -115,6 +125,7 @@ final class PlaylistView extends PressFeedback.Rows {
         setOnItemLongClickListener((p,v,i,id)->{
             if(grid)return false;
             Object entry=adapter.getItem(i-getHeaderViewsCount());
+            if(entry instanceof CloudMusic.Playlist){manageBookmark((CloudMusic.Playlist)entry);return true;}
             if(!(entry instanceof Playlist)||((Playlist)entry).id==Playlist.FAVORITES)return false;
             manage((Playlist)entry);return true;
         });
@@ -136,6 +147,7 @@ final class PlaylistView extends PressFeedback.Rows {
                 if(entry instanceof CloudMusic.Playlist){
                     CloudRow row=old[slot] instanceof CloudRow?(CloudRow)old[slot]:new CloudRow();
                     row.bind((CloudMusic.Playlist)entry);v=row;
+                    row.setOnLongClickListener(view->{manageBookmark((CloudMusic.Playlist)entry);return true;});
                 }else if(entry instanceof Playlist){
                     ListRow row=old[slot] instanceof ListRow?(ListRow)old[slot]:new ListRow();
                     row.bind((Playlist)entry);v=row;
@@ -189,9 +201,46 @@ final class PlaylistView extends PressFeedback.Rows {
         }
         return result;
     }
-    boolean hasBookmark(MusicPlatform platform,long id){
-        for(CloudMusic.Playlist p:bookmarks)if(p.platform==platform && p.id==id)return true;
-        return false;
+    CloudMusic.Playlist bookmark(MusicPlatform platform,long id){
+        for(CloudMusic.Playlist p:bookmarks)if(p.platform==platform && p.id==id)return p;
+        return null;
+    }
+    boolean hasBookmark(MusicPlatform platform,long id){return bookmark(platform,id)!=null;}
+    private void saveRemark(CloudMusic.Playlist p,String text){
+        if(bookmark(p.platform,p.id)!=p)return;
+        String old=p.remark;
+        p.remark=text.trim();
+        if(!persist(bookmarks)){p.remark=old;return;}
+        adapter.notifyDataSetChanged();a.remarkChanged();
+    }
+    private void manageBookmark(CloudMusic.Playlist p){
+        LinearLayout panel=a.sheetContent(p.displayName());
+        a.option(panel,R.drawable.edit,"修改本地备注",()->editRemark(p));
+        a.option(panel,R.drawable.heart,"取消固定",()->{
+            if(bookmark(p.platform,p.id)==p)a.bookmark(p);
+        });
+        a.presentSheet();
+    }
+    void editRemark(CloudMusic.Playlist p){
+        LinearLayout panel=a.sheetContent("修改本地备注");
+        TextView original=a.label("",14,MUTED,false);
+        original.setText(p.platform.title+" · "+p.name);
+        a.add(panel,original,FILL,36,0);a.margin(original,20,0,20,0);
+        EditText input=new EditText(a);input.setSingleLine();a.styleInput(input);a.palette.input(input);
+        input.setHint(UiText.t("留空恢复原名"));input.setTextSize(16);a.pad(input,14,0);
+        input.setBackground(a.rounded(SOFT,16));
+        input.setImeOptions(EditorInfo.IME_ACTION_DONE|EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
+        input.setText(p.remark);input.setSelection(input.length());
+        a.add(panel,input,FILL,48,0);a.margin(input,16,0,16,12);
+        TextView save=primary("保存");a.add(panel,save,FILL,46,0);a.margin(save,16,0,16,2);
+        Dialog dialog=a.presentEditor(panel);
+        save.setOnClickListener(v->{saveRemark(p,input.getText().toString());dialog.dismiss();});
+        input.setOnEditorActionListener((v,id,event)->{
+            if(event==null || event.getAction()==KeyEvent.ACTION_DOWN)save.performClick();
+            return true;
+        });
+        a.focusSearch(input);
     }
     void toggleBookmark(CloudMusic.Playlist p){
         boolean removing=hasBookmark(p.platform,p.id);
@@ -205,7 +254,7 @@ final class PlaylistView extends PressFeedback.Rows {
         JSONArray data=new JSONArray();
         try{
             for(CloudMusic.Playlist item:next){
-                data.put(new JSONObject().put("platform",item.platform.name()).put("id",item.id).put("name",item.name).put("picUrl",item.cover).put("count",item.count));
+                data.put(new JSONObject().put("platform",item.platform.name()).put("id",item.id).put("name",item.name).put("remark",item.remark).put("picUrl",item.cover).put("count",item.count));
             }
         }catch(JSONException error){a.notice("暂时无法保存歌单");return false;}
         saved.edit().putString("bookmarks",data.toString()).apply();
@@ -231,26 +280,65 @@ final class PlaylistView extends PressFeedback.Rows {
         final ImageView art=a.image(13);
         final TextView name=a.label("",16,INK,true);
         final TextView provider=a.label("",13,MUTED,false);
+        private CloudMusic.Playlist entry;
         CloudRow(){
-            super(a);setGravity(Gravity.CENTER_VERTICAL);a.pad(this,17,8);
-            if(a.tablet()){tile(this,art,name,provider,null,null);return;}
+            super(a);setGravity(Gravity.CENTER_VERTICAL);setPadding(a.dp(17),a.dp(8),a.dp(6),a.dp(8));
+            ImageButton more=a.icon(R.drawable.more,"管理歌单",v->manageBookmark(entry));
+            a.palette.icon(more,MUTED);more.setFocusable(false);
+            if(a.tablet()){tile(this,art,name,provider,null,more);return;}
             a.add(this,art,60,60,0);
             LinearLayout words=a.column();
             a.add(words,name,FILL,26,0);
             a.add(words,provider,FILL,22,0);
-            a.add(this,words,0,WRAP,1);a.margin(words,13,0,12,0);
-            ImageView arrow=new ImageView(a);arrow.setImageResource(R.drawable.forward);a.palette.icon(arrow,MUTED);
-            a.add(this,arrow,19,19,0);
+            a.add(this,words,0,WRAP,1);a.margin(words,13,0,0,0);
+            a.add(this,more,46,48,0);
         }
         void bind(CloudMusic.Playlist p){
-            name.setText(p.name);
+            entry=p;name.setText(p.displayName());
             a.playlistCredit(provider,p,MainActivity.AREA_PIN);
             a.catalog().playlistArtwork(art,p);
         }
     }
-    void save(Bundle b){b.putLong("selectedPlaylist",selected);b.putBoolean("listFromHome",fromHome);b.putBoolean("listFromKugou",fromKugou);}
+    private void bindSaved(){
+        if(savedRevision==a.catalogFavorites.revision)return;
+        savedRevision=a.catalogFavorites.revision;
+        List<CatalogItem> artists=a.catalogFavorites.list(CatalogItem.ARTIST);
+        List<CatalogItem> albums=a.catalogFavorites.list(CatalogItem.ALBUM);
+        savedTabs.removeAllViews();savedCards.removeAllViews();
+        savedSection.setVisibility(artists.isEmpty() && albums.isEmpty()?GONE:VISIBLE);
+        if(artists.isEmpty())savedType=CatalogItem.ALBUM;
+        if(albums.isEmpty())savedType=CatalogItem.ARTIST;
+        for(int type:new int[]{CatalogItem.ARTIST,CatalogItem.ALBUM}){
+            List<CatalogItem> items=type==CatalogItem.ARTIST?artists:albums;
+            if(items.isEmpty())continue;
+            boolean selected=savedType==type;
+            TextView tab=a.label("",16,selected?INK:MUTED,selected);
+            tab.setText(UiText.t(type==CatalogItem.ARTIST?"收藏的歌手":"收藏的专辑")+"  ·  "+items.size());
+            tab.setSelected(selected);a.touchFeedback(tab,14);
+            a.add(savedTabs,tab,WRAP,44,0);a.margin(tab,0,0,20,0);
+            tab.setOnClickListener(v->{
+                if(type!=savedType){savedType=type;savedRevision=-1;bindSaved();a.enter(savedRail,10,0);}
+            });
+            if(!selected)continue;
+            for(CatalogItem item:items){
+                LinearLayout card=a.column();card.setGravity(Gravity.CENTER_HORIZONTAL);
+                a.touchFeedback(card,16);a.add(savedCards,card,106,WRAP,0);
+                ImageView art=a.image(type==CatalogItem.ARTIST?64:16);
+                a.add(card,art,88,88,0);a.catalog().artwork(art,item.cover,item.title);
+                TextView name=a.label("",14,INK,true);name.setGravity(Gravity.CENTER);name.setText(item.title);
+                a.add(card,name,98,25,0);a.margin(name,0,4,0,0);
+                TextView provider=a.label("",12,MUTED,false);provider.setText(item.owner.title);
+                a.mark(provider,a.getDrawable(a.platforms().icon(item.owner)),false);
+                a.add(card,provider,WRAP,20,0);
+                card.setTag(item);card.setOnClickListener(v->a.openFavorite(item));
+            }
+        }
+        savedRail.scrollTo(0,0);
+    }
+    void save(Bundle b){b.putInt("savedType",savedType);b.putLong("selectedPlaylist",selected);b.putBoolean("listFromHome",fromHome);b.putBoolean("listFromKugou",fromKugou);}
     void clearSelectionPage(){selected=Playlist.NONE;current=null;fromHome=fromKugou=false;}
     void bind(PlayerService service){
+        bindSaved();
         if(service==null || !service.ready())return;
         current=service.playlist(selected);
         if(current==null)clearSelectionPage();
@@ -266,7 +354,7 @@ final class PlaylistView extends PressFeedback.Rows {
         return "cloud:"+p.platform.name()+":"+p.id;
     }
     static String entryTitle(Object entry){
-        return entry instanceof Playlist?((Playlist)entry).name:((CloudMusic.Playlist)entry).name;
+        return entry instanceof Playlist?((Playlist)entry).name:((CloudMusic.Playlist)entry).displayName();
     }
     Object dockTarget(String key){
         if(key.equals("local:0"))return new Playlist(0,Playlist.LIKED,Collections.emptyList());
@@ -314,7 +402,7 @@ final class PlaylistView extends PressFeedback.Rows {
         ordered.clear();
         for(String key:order){Object entry=remaining.remove(key);if(entry!=null)ordered.add(entry);}
         ordered.addAll(remaining.values());
-        heading.setText("我的歌单  ·  "+ordered.size());
+        heading.setText(UiText.t("我的歌单")+"  ·  "+ordered.size());
         adapter.notifyDataSetChanged();
     }
     private void playlistActions(){
@@ -479,7 +567,7 @@ final class PlaylistView extends PressFeedback.Rows {
     private void name(Playlist p,List<Track> songs,String source){
         if(a.player()==null)return;
         LinearLayout panel=a.sheetContent(p==null?"新建歌单":"重命名歌单");
-        EditText input=new EditText(a);input.setSingleLine();input.setHint("给歌单取个名字");
+        EditText input=new EditText(a);input.setSingleLine();input.setHint(UiText.t("给歌单取个名字"));
         input.setTextSize(16);a.palette.input(input);
         input.setBackground(a.rounded(SOFT,16));a.pad(input,14,0);
         input.setImeOptions(EditorInfo.IME_ACTION_DONE|EditorInfo.IME_FLAG_NO_EXTRACT_UI);
@@ -497,10 +585,10 @@ final class PlaylistView extends PressFeedback.Rows {
         if(!compact)a.margin(input,16,0,16,0);
         TextView hint=a.label("",13,ACCENT,false);
         a.add(panel,hint,FILL,compact?21:26,0);a.margin(hint,compact?8:20,0,20,0);
-        if(compact)hint.setText(p==null?"新建歌单":"重命名歌单");
+        if(compact)hint.setText(p==null?UiText.t("新建歌单"):UiText.t("重命名歌单"));
         boolean choose=p==null && songs==null && !a.player().library().isEmpty();
         TextView ok=primary(p!=null?"保存":choose?"下一步，选择歌曲":"创建");
-        if(compact && choose)ok.setText("下一步");
+        if(compact && choose)ok.setText(UiText.t("下一步"));
         a.add(entry,ok,compact?96:FILL,compact?46:48,0);
         if(compact)a.margin(ok,10,0,0,0);else a.margin(ok,16,0,16,2);
         Dialog dialog=a.presentEditor(panel);
@@ -511,7 +599,7 @@ final class PlaylistView extends PressFeedback.Rows {
             catch(IllegalArgumentException error){hint.setText(error.getMessage());return;}
             for(Playlist item:a.player().playlists()){
                 if((p==null || p.id!=item.id) && title.equalsIgnoreCase(item.name)){
-                    hint.setText("已有同名歌单，请换个名字");return;
+                    hint.setText(UiText.t("已有同名歌单，请换个名字"));return;
                 }
             }
             a.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(input.getWindowToken(),0);
@@ -540,7 +628,7 @@ final class PlaylistView extends PressFeedback.Rows {
         ListView songs=new PressFeedback.Rows(a);songs.setDivider(null);
         NativeScrollBars.vertical(a,songs,NativeScrollBars.COMPACT);
         TextView done=primary("");
-        Runnable update=()->done.setText((p==null?"创建歌单":"保存")+"  ·  "+chosen.size()+" 首");
+        Runnable update=()->done.setText((p==null?UiText.t("创建歌单"):UiText.t("保存"))+"  ·  "+chosen.size()+UiText.t(" 首"));
         update.run();
         songs.setAdapter(new BaseAdapter(){
             public int getCount(){return all.size();}
@@ -568,7 +656,7 @@ final class PlaylistView extends PressFeedback.Rows {
                 Runnable check=()->{
                     boolean on=chosen.contains(track.id);
                     mark.setText(on?"✓":"＋");
-                    mark.setContentDescription(on?"已选中":"未选中");
+                    mark.setContentDescription(on?UiText.t("已选中"):UiText.t("未选中"));
                     a.palette.text(mark,on?ON_PRIMARY:INK);
                     mark.setBackground(a.rounded(on?PRIMARY:RAISED,15));
                 };

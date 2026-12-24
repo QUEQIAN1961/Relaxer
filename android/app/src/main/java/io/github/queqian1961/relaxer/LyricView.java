@@ -19,7 +19,12 @@ final class LyricView extends FrameLayout {
     private android.animation.ValueAnimator glide;
     private final Runnable recenter=()->{if(browsing)select();else if(!fingerDown)follow(false);};
     private int focus=-1,playing=-2;
-    private int wordMode;
+    private int wordMode,align,tilt,start;
+    private float curve;
+    static float angle(int tilt,int start,float curve,float position){
+        float x=Math.max(0,Math.min(1,(position*100-start)/Math.max(1,100-start)));
+        return tilt*(float)Math.pow(x,curve);
+    }
     private long anchor;
     private long stampMs,lyricMs;
     private boolean advancing;
@@ -180,6 +185,8 @@ final class LyricView extends FrameLayout {
         // Translating or switching to a shorter song can otherwise invalidate its target.
         list.setAdapter(null);
         lyrics=value;playing=-2;focus=-1;
+        align=a.sound().getInt("lyricsAlign",1);tilt=a.sound().getInt("lyricsTilt",0);
+        start=a.sound().getInt("lyricsStart",30);curve=a.sound().getInt("lyricsCurve",100)*.01f;
         wordMode=a.sound().getInt("wordMode",0);
         list.setAdapter(adapter);
     }
@@ -308,7 +315,7 @@ final class LyricView extends FrameLayout {
             super(LyricView.this.a);
             setOrientation(VERTICAL);
             boolean large=a.tablet()&&a.landscape()&&a.getResources().getConfiguration().screenWidthDp>=960;
-            a.pad(this,48,large?18:14);
+            a.pad(this,48,Math.round((large?18:14)*a.sound().getInt("lyricsSpace",100)*.01f));
             original=(VocalLine)line(large?28:23,INK,true);
             translation=line(large?19:16,MUTED,false);
             originalEdge=edge.new Line(original);
@@ -322,7 +329,8 @@ final class LyricView extends FrameLayout {
             TextView text=strong?a.styleLabel(new VocalLine(a),"",sp,color,true):a.label("",sp,color,false);
             text.setSingleLine(false);
             text.setEllipsize(null);
-            text.setGravity(Gravity.CENTER);
+            text.setTextSize(sp*a.sound().getInt("lyricsSize",100)*.01f);
+            text.setGravity(Gravity.CENTER_VERTICAL|(align==0?Gravity.LEFT:align==2?Gravity.RIGHT:Gravity.CENTER_HORIZONTAL));
             text.setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY);
             text.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
             text.setLineSpacing(a.dp(3),1f);
@@ -344,11 +352,14 @@ final class LyricView extends FrameLayout {
             if(above>0)for(int i=0;i<getChildCount();i++)getChildAt(i).offsetTopAndBottom(above);
             // Setting either pivot disables Android's automatic centering on both axes.
             // Keep every scale animation centered, including after list row reuse and resizing.
-            setPivotX((r-l)*.5f);
-            setPivotY(center);
+            setPivotX(tilt!=0?(tilt>0?getPaddingLeft():r-l-getPaddingRight()):
+                align==1?(r-l)*.5f:align==0?getPaddingLeft():r-l-getPaddingRight());
+            setPivotY(center);edges();
         }
         void edges(){
             int viewport=list.getHeight();
+            float rotation=angle(tilt,start,curve,(getTop()+center)/(float)Math.max(1,viewport));
+            setRotation(rotation);
             originalEdge.position(getTop()+original.getTop(),viewport);
             translationEdge.position(getTop()+translation.getTop(),viewport);
         }
@@ -363,6 +374,7 @@ final class LyricView extends FrameLayout {
             if(translationOnly)original.setText(translated);
             timing=lyrics.timed && !translationOnly && wordMode!=2?lyrics.timings.get(index):null;
             if(timing!=null && timing.estimated && wordMode==1)timing=null;
+            if(timing!=null && a.sound().getBoolean("latinLetters",false))timing=timing.letters(original.getText().toString());
             translation.setText(translated);
             translation.setVisibility(translated.isEmpty() || a.lyricMode()!=0?GONE:VISIBLE);
         }

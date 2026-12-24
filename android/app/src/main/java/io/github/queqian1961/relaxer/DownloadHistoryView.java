@@ -91,7 +91,7 @@ final class DownloadHistoryView extends FrameLayout {
                 if(records.get(i).track.id==keepId){index=i;break;}
             if(!records.isEmpty())list.setSelectionFromTop(index,keepOffset);
         }
-        empty.setText("暂无下载记录");
+        empty.setText(UiText.t("暂无下载记录"));
     }
     private final class RecordRow extends LinearLayout {
         private final TextView title=a.label("",16,INK,true), status=a.label("",13,MUTED,false);

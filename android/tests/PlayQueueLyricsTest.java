@@ -226,7 +226,25 @@ public final class PlayQueueLyricsTest {
         expect(instrumental.lines, Arrays.asList("纯音乐，请欣赏"));
     }
 
+    private static void neighbors(){
+        for(int mode=0;mode<4;mode++){
+            PlayQueue q=new PlayQueue();q.set(ids(1L,2L,3L,4L),1);q.setMode(mode);
+            if(mode==PlayQueue.SEQUENTIAL)expect(q.neighbor(false),0L);
+            q.enqueue(ids(4L),true);
+            expect(q.neighbor(true),4L);
+            for(int i=0;i<24;i++){
+                long here=q.current(),next=q.neighbor(true);
+                expect(q.neighbor(true),next);expect(q.current(),here);
+                expect(q.next(true),next);
+                if(next==0)break;
+                long back=q.neighbor(false);
+                if(back!=0){expect(q.previous(),back);expect(q.next(true),next);}
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        neighbors();
         playModes();
         batches();
         queueEditing();

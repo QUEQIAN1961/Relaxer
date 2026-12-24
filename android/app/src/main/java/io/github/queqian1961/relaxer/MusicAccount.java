@@ -23,6 +23,7 @@ final class MusicAccount {
         this(p,token,uid,name,type,"");
     }
     MusicAccount(MusicPlatform p,String token,String uid,String name,int type,String avatar)throws IOException{
+        if(p==MusicPlatform.APPLE)throw new IOException("Apple Music uses the public catalog only");
         this.avatar=avatar;
         if(token==null || token.isEmpty() || token.length()>8192 || token.matches("(?s).*[;\\s\\p{Cntrl}].*")
                 || !uid.matches("[0-9]{1,22}"))throw new IOException("Invalid session");
@@ -43,10 +44,11 @@ final class MusicAccount {
         return maker.generateKey();
     }
     static synchronized boolean saved(MusicPlatform p){
-        return (p!=MusicPlatform.QISHUI || QishuiTransport.accountEnabled())
+        return p!=MusicPlatform.APPLE && (p!=MusicPlatform.QISHUI || QishuiTransport.accountEnabled())
                 && (p!=MusicPlatform.KUGOU || KugouApi.enabled()) && vault.contains(p.name());
     }
     static synchronized MusicAccount current(MusicPlatform p){
+        if(p==MusicPlatform.APPLE)return null;
         // An older desktop QR session is not a mobile-app grant. Leave the vault intact.
         if(p==MusicPlatform.QISHUI && !QishuiTransport.accountEnabled())return null;
         if(p==MusicPlatform.KUGOU && !KugouApi.enabled())return null;

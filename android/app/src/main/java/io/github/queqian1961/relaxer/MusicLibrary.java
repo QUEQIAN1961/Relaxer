@@ -43,6 +43,10 @@ public final class MusicLibrary extends SQLiteOpenHelper {
     }
 
     @Override public void onConfigure(SQLiteDatabase db){db.setForeignKeyConstraintsEnabled(true);}
+    @Override public void onOpen(SQLiteDatabase db){
+        super.onOpen(db);
+        if(!db.isReadOnly())ListeningDays.create(db);
+    }
     @Override public void onCreate(SQLiteDatabase db) {
         // Never reuse IDs retained by the player after the last song was removed.
         db.execSQL("CREATE TABLE tracks (id INTEGER PRIMARY KEY AUTOINCREMENT,"

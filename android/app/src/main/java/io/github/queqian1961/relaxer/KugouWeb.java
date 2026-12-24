@@ -45,7 +45,7 @@ public final class KugouWeb extends Activity {
             WebView.setDataDirectorySuffix("kugou");started=true;
         }
         palette=new Appearance(AppearanceMode.read(getIntent().getStringExtra("mode")),
-                getResources().getConfiguration(),MusicPlatform.KUGOU);
+                getResources().getConfiguration(),MusicPlatform.KUGOU,getSharedPreferences("sound",0));
         palette.systemBars(getWindow());
         boolean signing=!getIntent().getBooleanExtra("account",false) && android.text.TextUtils.isEmpty(getIntent().getStringExtra("song"));
         if(signing){

@@ -145,7 +145,7 @@ final class Qishui {
             boolean vip=row.optBoolean("is_vip") || label!=null && label.optBoolean("only_vip_playable");
             long duration=Math.max(0,row.optLong("duration_ms",row.optLong("duration")));
             track=new Track(PLATFORM,MusicPlatform.stableId(id),text(row,"name"),by.toString(),name,duration,art,
-                    id,albumId,0).membership(vip);
+                    id,albumId,0).membership(vip).credits(album,artists,Long.toString(release));
         }
         boolean belongs(CatalogItem item){
             if(item.type==CatalogItem.ALBUM)return album!=null && item.id==album.id;
@@ -318,10 +318,13 @@ final class Qishui {
     }
     static void expireCollection(long id){synchronized(INDEX){collections.remove(id);}}
     static List<Track> songs(int feed,long collection,String query)throws IOException,JSONException{
+        return songs(feed,collection,query,0);
+    }
+    static List<Track> songs(int feed,long collection,String query,int pageIndex)throws IOException,JSONException{
         if(!query.isEmpty()){
             String id=sharedId(query);
             if(!id.isEmpty())return Collections.singletonList(page(id).song.track);
-            return searchSongs(query);
+            return searchSongs(query,pageIndex);
         }
         if(collection>0)return collection(collection);
         List<Song> pool=snapshot();
@@ -364,10 +367,10 @@ final class Qishui {
         }
         return out;
     }
-    private static JSONArray lookup(String kind,String query)throws IOException,JSONException{
+    private static JSONArray lookup(String kind,String query,int pageIndex)throws IOException,JSONException{
         if(query.trim().isEmpty() || query.contains("://"))return new JSONArray();
         return results(request(SEARCH+kind+"?q="+URLEncoder.encode(query,"UTF-8")
-                +"&cursor=0&count=30&search_method=input&aid=386088&device_platform=web&channel=pc_web",null));
+                +"&cursor="+(pageIndex*30)+"&count=30&search_method=input&aid=386088&device_platform=web&channel=pc_web",null));
     }
     private static CatalogItem albumOrArtist(int type,JSONObject data){
         boolean artist=type==CatalogItem.ARTIST;
@@ -385,7 +388,7 @@ final class Qishui {
         int count=data.optInt("count_tracks",-1);
         CatalogItem item=new CatalogItem(type,id,"",name,cover,by.length()>0?by.toString():
                 count>0?count+" 首":artist?"汽水音乐 · 歌手":"汽水音乐 · 专辑");
-        item.count=count;return item;
+        item.count=count;return item.released(data.optString("release_date"));
     }
     private static List<Song> publicDetail(CatalogItem item)throws IOException,JSONException{
         String kind=item.type==CatalogItem.ARTIST?"artist":"album";
@@ -407,17 +410,17 @@ final class Qishui {
             if(filter.matches(t.title,t.artist,t.album))out.putIfAbsent(t.mid,t);
         }
     }
-    private static List<Track> searchSongs(String query)throws IOException,JSONException{
+    private static List<Track> searchSongs(String query,int pageIndex)throws IOException,JSONException{
         SongQuery filter=new SongQuery(query);
         Map<String,Track> out=new LinkedHashMap<>();
         try{
-            List<Song> direct=rows(lookup("track",query));
+            List<Song> direct=rows(lookup("track",query,pageIndex));
             remember(direct);matched(out,direct,filter);
             // Some anonymous song searches return an empty body. A public artist or
             // album page can still supply matching songs; never synthesize a stream.
-            if(direct.isEmpty() && !query.contains("://")){
+            if(pageIndex==0 && direct.isEmpty() && !query.contains("://")){
                 for(String kind:new String[]{"artist","album"}){
-                    JSONArray options=lookup(kind,query);
+                    JSONArray options=lookup(kind,query,pageIndex);
                     for(int i=0;i<options.length();i++){
                         CatalogItem hit=albumOrArtist(kind.equals("artist")?CatalogItem.ARTIST:CatalogItem.ALBUM,
                                 unwrap(options.optJSONObject(i),kind));
@@ -430,13 +433,14 @@ final class Qishui {
             }
         }catch(InterruptedIOException stop){throw stop;}
         catch(IOException|JSONException unavailable){
+            if(pageIndex>0)throw unavailable;
             matched(out,snapshot(),filter);
             if(out.isEmpty())throw unavailable;
         }
-        matched(out,snapshot(),filter);
+        if(pageIndex==0)matched(out,snapshot(),filter);
         return new ArrayList<>(out.values());
     }
-    static List<CatalogItem> search(int type,String query)throws IOException,JSONException{
+    static List<CatalogItem> search(int type,String query,int pageIndex)throws IOException,JSONException{
         SongQuery filter=new SongQuery(query);
         Map<Long,CatalogItem> out=new LinkedHashMap<>();
         if(type==CatalogItem.LIST){
@@ -444,10 +448,10 @@ final class Qishui {
             if(ref!=null && ref.shortLink)ref=expand(ref);
             long id=ref!=null && ref.provider==PLATFORM && ref.playlist?number(ref.key):ID.matcher(query).matches()?number(query):0;
             Map<Long,CloudMusic.Playlist> found=new LinkedHashMap<>();
-            if(id>0)playlist(id,"0");else gatherLists(lookup("playlist",query),found);
+            if(id>0)playlist(id,"0");else gatherLists(lookup("playlist",query,pageIndex),found);
             synchronized(INDEX){
                 lists.putAll(found);
-                for(CloudMusic.Playlist p:lists.values())found.putIfAbsent(p.id,p);
+                if(pageIndex==0)for(CloudMusic.Playlist p:lists.values())found.putIfAbsent(p.id,p);
             }
             for(CloudMusic.Playlist p:found.values()){
                 if(id>0?p.id!=id:!filter.matches(p.name))continue;
@@ -459,13 +463,13 @@ final class Qishui {
             if(!id.isEmpty())page(id);
             else{
                 String kind=type==CatalogItem.ARTIST?"artist":"album";
-                JSONArray data=lookup(kind,query);
+                JSONArray data=lookup(kind,query,pageIndex);
                 for(int i=0;i<data.length();i++){
                     CatalogItem item=albumOrArtist(type,unwrap(data.optJSONObject(i),kind));
                     if(item!=null)out.putIfAbsent(item.id,item);
                 }
             }
-            for(Song song:snapshot()){
+            if(pageIndex==0)for(Song song:snapshot()){
                 if(!id.isEmpty() && !id.equals(song.track.mid))continue;
                 List<CatalogItem> group=type==CatalogItem.ARTIST?song.artists:Collections.singletonList(song.album);
                 for(CatalogItem item:group)
@@ -541,6 +545,10 @@ final class Qishui {
     }
     private static Quality.Source select(JSONObject track,JSONObject player,int ceiling,boolean download)
             throws IOException,JSONException{
+        return select(track,player,ceiling,download,0);
+    }
+    private static Quality.Source select(JSONObject track,JSONObject player,int ceiling,boolean download,int limit)
+            throws IOException,JSONException{
         if(player==null)throw error("汽水没有提供可用的公开音频");
         JSONObject model=player.optJSONObject("video_model");
         if(model==null && !text(player,"video_model").isEmpty())model=new JSONObject(text(player,"video_model"));
@@ -578,21 +586,30 @@ final class Qishui {
             JSONObject meta=entry.optJSONObject("video_meta");
             if(protectedMedia(entry) || protectedMedia(meta)){protectedOnly=true;continue;}
             int quality=level(text(meta==null?entry:meta,"quality"));
-            int rate=meta==null?0:meta.optInt("bitrate");
-            if(quality<0 || quality>ceiling || chosen!=null && (quality<chosen.level || quality==chosen.level && rate<=bitrate))continue;
+            int rate=AudioProfile.kbps(meta==null?entry.optLong("bitrate"):meta.optLong("bitrate",entry.optLong("bitrate")));
+            if(quality>=0 && quality<2 && rate>0)quality=rate>=256?1:0;
+            if(quality<0 || quality>ceiling)continue;
+            if(chosen!=null){
+                if(limit>0 && rate>0 && bitrate>0){
+                    if(rate>limit?bitrate<=rate:bitrate<=limit && bitrate>=rate)continue;
+                }else if(quality<chosen.level || quality==chosen.level && rate<=bitrate)continue;
+            }
             String address=PLATFORM.media(text(entry,"main_url"),true);
             if(address.isEmpty())address=PLATFORM.media(text(entry,"backup_url"),true);
             if(address.isEmpty())continue;
             // An explicit audition window limits playback even if the file includes a prefix.
-            chosen=new Quality.Source(address,quality,clip,false,start,length>0?length:actual);
+            chosen=new Quality.Source(address,quality,clip,false,start,length>0?length:actual).reported(quality,rate);
             bitrate=rate;
         }
         if(chosen==null)throw error(protectedOnly?"汽水音轨受保护，请在官方应用中播放":"汽水没有提供目标音质范围内的可播放资源");
         return chosen;
     }
     static Quality.Source resolve(Track t,int ceiling,boolean download)throws IOException,JSONException{
+        return resolve(t,ceiling,download,0);
+    }
+    static Quality.Source resolve(Track t,int ceiling,boolean download,int limit)throws IOException,JSONException{
         Page p=page(t.mid);
-        return select(p.row,p.player,ceiling,download);
+        return select(p.row,p.player,ceiling,download,limit);
     }
     static void fixtures()throws Exception{
         String id="7714189045069498420";
@@ -623,6 +640,13 @@ final class Qishui {
                 Quality.resumePosition(93000,81000,30000)!=12000 || Quality.resumePosition(12000,81000,30000)!=0 ||
                 Quality.resumePosition(111000,81000,30000)!=0)throw new AssertionError("Qishui bounded resume");
         player.remove("is_preview");
+        JSONArray ladder=new JSONArray();
+        for(int bits:new int[]{320000,96000,192000,128000})
+            ladder.put(new JSONObject(clip.toString()).put("video_meta",new JSONObject().put("quality","higher").put("bitrate",bits)));
+        model.put("video_list",ladder);
+        if(select(track,player,1,false,220).kbps!=192 || select(track,player,1,false,90).kbps!=96)
+            throw new AssertionError("Qishui bitrate selection");
+        model.put("video_list",new JSONArray().put(clip));
         clip.put("encrypt",true);
         try{select(track,player,3,false);throw new AssertionError("Qishui protected");}
         catch(CloudMusic.StreamError expected){}

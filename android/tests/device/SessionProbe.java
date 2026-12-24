@@ -27,6 +27,7 @@ public final class SessionProbe extends Instrumentation {
     }
     private void catalogFixtures()throws Exception{
         org.json.JSONArray items=new org.json.JSONArray("[{aid:8877665544332,bvid:'BV1234567890',duration:'2:04',title:'a',author:'UP'}]");
+        check(CloudMusic.neteaseLyrics(new JSONObject("{lrc:{lyric:'[00:00.00]暂无歌词'}}")).lines.isEmpty());
         Track video=Bilibili.videos(items).get(0);
         MusicHttp.Reply populated=new MusicHttp.Reply(),empty=new MusicHttp.Reply(),verify=new MusicHttp.Reply();
         populated.bytes=("{code:0,data:{list:"+items+"}}").getBytes(StandardCharsets.UTF_8);
@@ -80,6 +81,11 @@ public final class SessionProbe extends Instrumentation {
         check(Bilibili.choose(dash,2,32,true).isEmpty());
         check(Bilibili.candidates(dash,80,true).get(1).level==64);
         check(Bilibili.candidates(dash,3,false).get(1).level==0);
+        dash.put("dolby",new JSONObject("{audio:[{baseUrl:'https://a.bilivideo.com/dolby',bandwidth:448000}]}"));
+        dash.put("flac",new JSONObject("{audio:{baseUrl:'https://a.bilivideo.com/flac'}}"));
+        check(Bilibili.choose(dash,3,80,false).endsWith("/flac"));
+        check(Bilibili.choose(dash,4,80,false).endsWith("/dolby"));
+        check(Bilibili.candidates(dash,4,false).get(0).kbps==448);
         check(Quality.lowerVideo(80)==74 && Quality.lowerVideo(16)==0);
         check(CatalogItem.qqMember(new JSONObject("{identity:{vip:1,svip:0}}")));
         check(CatalogItem.qqMember(new JSONObject("{identity:{svip:1}}")));
@@ -182,7 +188,14 @@ public final class SessionProbe extends Instrumentation {
             check(trial.preview && !trial.downloadable && trial.previewStartMs==61200 && trial.mediaStart(30000)==0);
         }
         sourceEntry.put("purl","M500a.mp3?x=/RS02a.mp3");
-        Quality.Source full=QQMusic.parseSources(reply,songs,0,false).get(1L);
+        Quality.Source full=QQMusic.parseSources(reply,songs,6,false).get(1L);
+        check(full.level==1 && full.reportedLevel==1);
+        for(int i=0;i<AudioProfile.QQ_FILES.length;i++){
+            sourceEntry.put("purl",AudioProfile.QQ_FILES[i]+"media123"+AudioProfile.QQ_EXT[i]);
+            Quality.Source stream=QQMusic.parseSources(reply,songs,6,false).get(1L);
+            check(stream.level==i && stream.reportedLevel==i && !stream.preview);
+        }
+        sourceEntry.put("purl","M500a.mp3?x=/RS02a.mp3");
         check(!full.preview && full.downloadable && full.previewStartMs==0);
         check(QQMusic.parseSources(reply,songs,0,true).get(1L).previewStartMs==61200);
         sourceEntry.put("purl","RS02broken%.mp3");
@@ -666,6 +679,116 @@ public final class SessionProbe extends Instrumentation {
                     }
                     break;
                 }
+                case "profiles207":{
+                    SharedPreferences audio=getTargetContext().getSharedPreferences("qaProfiles",0);
+                    check(Quality.target(audio,QQ)==3 && Quality.target(audio,APPLE)==0);
+                    audio.edit().putInt("audioQuality",0).putInt("videoAudioQuality",2).apply();
+                    check(Quality.target(audio,QQ)==1 && Quality.target(audio,BILIBILI)==2);
+                    for(MusicPlatform p:values())audio.edit().putInt("kbps."+p.name(),192).apply();
+                    check(Quality.target(audio,QQ)==2 && Quality.target(audio,KUGOU)==0 &&
+                            Quality.target(audio,NETEASE)==1 && Quality.target(audio,BILIBILI)==2);
+                    audio.edit().putInt("kbps.QQ",0).putInt("tier.QQ",6).apply();
+                    check(Quality.target(audio,QQ)==6 && Quality.target(audio,NETEASE)==1);
+                    check(!Quality.label(QQ,6).contains("kbps") && !Quality.label(QISHUI,1).contains("kbps"));
+                    check(Quality.label(QQ,3).contains("320 kbps"));
+                    break;
+                }
+                case "media209":{
+                    int checks=0;
+                    for(MusicPlatform p:new MusicPlatform[]{NETEASE,QQ,KUGOU,APPLE}){
+                        for(int type:new int[]{SearchMedia.LYRIC,SearchMedia.MV,SearchMedia.PODCAST,SearchMedia.VOICE,SearchMedia.EPISODE}){
+                            if(!SearchMedia.supports(p,type))continue;
+                            String term=type==SearchMedia.PODCAST || type==SearchMedia.EPISODE || type==SearchMedia.VOICE?
+                                    (p==APPLE?"TED":"故事"):p==APPLE?"Adele":"周杰伦";
+                            FusionSearch.Bucket b=FusionSearch.Bucket.fetch(p,type,term,0);
+                            int count=b.items.size()+b.tracks.size();
+                            report.putString(p.name()+type,count+(b.error==null?"":" "+b.error.getClass().getSimpleName()));
+                            if(count>0)checks++;
+                            if(p==NETEASE && type==SearchMedia.PODCAST && count>0){
+                                CatalogItem.Detail first=SearchMedia.programs(b.items.get(0),0);
+                                report.putInt("programs",first.songs.size());check(!first.songs.isEmpty());
+                                if(first.nextOffset>0){
+                                    CatalogItem.Detail next=SearchMedia.programs(b.items.get(0),first.nextOffset);
+                                    check(!next.songs.isEmpty() && first.songs.get(0).id!=next.songs.get(0).id);
+                                    report.putInt("morePrograms",next.songs.size());
+                                }
+                            }
+                            if(type==SearchMedia.VOICE && count>0){
+                                boolean playable=false;
+                                for(Track t:b.tracks.subList(0,Math.min(3,b.tracks.size()))){
+                                    try{playable=CloudMusic.playable(getTargetContext(),t,null,0)!=null;}
+                                    catch(IOException ignored){}
+                                    if(playable)break;
+                                }
+                                report.putBoolean("voiceStream",playable);check(playable);
+                            }
+                        }
+                    }
+                    check(checks==11);break;
+                }
+                case "fusion208":{
+                    FusionSearch artists=new FusionSearch();
+                    CatalogItem one=new CatalogItem(3,1,"","PIKASONIC","","");
+                    CatalogItem other=new CatalogItem(3,2,"","PIKASONIC Cover","","");
+                    CatalogItem two=new CatalogItem(3,3,"","Pikasonic","","");
+                    CatalogItem unrelated=new CatalogItem(3,4,"","Unrelated","","");
+                    for(MusicPlatform p:Arrays.asList(QQ,NETEASE)){
+                        FusionSearch.Bucket b=new FusionSearch.Bucket();
+                        b.items.addAll(p==QQ?Arrays.asList(one,other,unrelated):Arrays.asList(two));
+                        b.rank(" PIKASONIC ",CatalogItem.ARTIST);artists.raw.put(p,b);
+                    }
+                    check(artists.rows(Arrays.asList(QQ,NETEASE),null,b->b.items).equals(Arrays.asList(one,two,other,unrelated)));
+                    check(artists.rows(Arrays.asList(NETEASE,QQ),null,b->b.items).equals(Arrays.asList(two,one,other,unrelated)));
+                    check(!SearchMedia.supports(BILIBILI,SearchMedia.ALL) && SearchMedia.supports(BILIBILI,SearchMedia.VIDEO));
+                    check(!SearchMedia.supports(BILIBILI,CatalogItem.ARTIST));
+                    check(Arrays.equals(SearchMedia.LIMITS,new int[]{2,10,5,2}));
+                    List<MusicPlatform> order=Arrays.asList(QQ,NETEASE,APPLE,BILIBILI);
+                    FusionSearch search=new FusionSearch();
+                    java.util.Map<MusicPlatform,FusionSearch.Bucket> page=new java.util.EnumMap<>(MusicPlatform.class);
+                    for(MusicPlatform p:order){search.raw.put(p,new FusionSearch.Bucket());page.put(p,new FusionSearch.Bucket());}
+                    Track first=new Track(QQ,333,"Sea Sky","One & Two","A",182000,"","","",0);
+                    Track second=new Track(NETEASE,333,"Sea-Sky","Two / One","B",181000,"","","",0);
+                    Track live=new Track(NETEASE,334,"Sea Sky (Live)","One & Two","C",182000,"","","",0);
+                    Track longVersion=new Track(APPLE,335,"SEA SKY","One & Two","D",199000,"","","",0);
+                    Track video=new Track(BILIBILI,336,"Sea Sky","One & Two","E",182000,"","","",0);
+                    page.get(QQ).tracks.add(first);
+                    page.get(NETEASE).tracks.addAll(Arrays.asList(second,live));
+                    page.get(APPLE).tracks.add(longVersion);
+                    page.get(BILIBILI).tracks.add(video);
+                    for(MusicPlatform p:order)search.raw.get(p).append(page.get(p));
+                    check(search.merge(order,null,true).equals(Arrays.asList(first,longVersion,video,live)));
+                    check(search.versions.get(first.id).equals(Arrays.asList(first,second)));
+                    check(search.merge(order,null,false).size()==5);
+                    check(search.merge(order,NETEASE,true).equals(Arrays.asList(second,live)));
+                    check(search.merge(Arrays.asList(NETEASE,QQ),null,true).get(0)==second);
+                    FusionSearch.Bucket later=new FusionSearch.Bucket(),qq=search.raw.get(QQ);
+                    Track next=new Track(QQ,338,"New","Artist","",198000,"","","",0);
+                    later.tracks.add(first);later.tracks.add(next);
+                    later.error=new IOException();qq.append(later);
+                    check(qq.ends.size()==1 && qq.error!=null && !qq.done);
+                    later.error=null;qq.append(later);
+                    check(search.merge(order,null,true).equals(Arrays.asList(first,longVersion,video,live,next)));
+                    check(qq.ends.size()==2 && !qq.done && qq.error==null);
+                    qq.append(later);
+                    check(qq.done && qq.tracks.size()==2);
+                    try(android.database.sqlite.SQLiteDatabase db=android.database.sqlite.SQLiteDatabase.create(null)){
+                        ListeningDays.create(db);
+                        ListenList a=new ListenList("QQ",14,"List A","");
+                        ListenList b=new ListenList("",14,"List B","");
+                        ListeningDays.add(db,500,first,a,6000);
+                        ListeningDays.add(db,500,first,a,2000);
+                        ListeningDays.add(db,500,first,b,3000);
+                        ListeningDays.add(db,500,second,b,4000);
+                        ListeningDays.add(db,499,live,null,523);
+                        ListeningDays.add(db,493,first,a,1200);
+                        ListeningDays today=new ListeningDays(db,500,0);
+                        check(Arrays.equals(today.totals,new long[]{15000,523,0,0,0,0,0}));
+                        check(today.songs.size()==2 && today.songs.get(0).ms==11000);
+                        check(today.lists.size()==2 && today.lists.get(0).ms==8000);
+                        check(new ListeningDays(db,500,1).songs.get(0).ms==523);
+                    }
+                    break;
+                }
                 case "downloadLedger":{
                     android.content.Context c=getTargetContext();
                     DownloadLedger ledger=new DownloadLedger(c);
@@ -913,6 +1036,45 @@ public final class SessionProbe extends Instrumentation {
                         if(type>1)check(!found.get(0).load(source).songs.isEmpty());
                     }
                     break;
+                case "qualityQQ":case "qualityNet":{
+                    MusicPlatform provider=phase.equals("qualityQQ")?QQ:NETEASE;
+                    check(MusicAccount.current(provider)==null);
+                    java.util.List<Track> rows=CloudMusic.songs(provider,0,0L,"");
+                    rows=rows.subList(0,Math.min(20,rows.size()));
+                    report.putInt("catalog",rows.size());
+                    AudioProfile profile=Quality.profile(provider);
+                    boolean playable=false;
+                    for(int n:new int[]{profile.match(128),profile.match(192),profile.match(320),profile.highest()}){
+                        java.util.Map<Long,Quality.Source> urls=provider==QQ?QQMusic.streams(rows,n):
+                                CloudMusic.streams(getTargetContext(),rows,n);
+                        int complete=0,exact=0;
+                        for(Track track:rows){
+                            Quality.Source src=urls.get(track.cloudId);
+                            if(src==null || src.preview)continue;
+                            complete++;
+                            if(src.reportedLevel==n)exact++;
+                            if(!playable && n==profile.match(320)){
+                                Quality.Source ok=CloudMusic.playable(getTargetContext(),track,src,n);
+                                if(ok!=null && !ok.preview){
+                                    playable=true;report.putString("checked",Quality.label(provider,ok.reportedLevel));
+                                }
+                            }
+                        }
+                        report.putString("level"+n,"full="+complete+" matched="+exact);
+                    }
+                    if(!playable){
+                        java.util.Map<Long,Quality.Source> found=CloudMusic.streams(getTargetContext(),rows,profile.match(320));
+                        for(Track track:rows){
+                            Quality.Source src=found.get(track.cloudId);
+                            if(src==null || src.preview)continue;
+                            Quality.Source ok=CloudMusic.playable(getTargetContext(),track,src,profile.match(320));
+                            if(ok!=null && !ok.preview){
+                                playable=true;report.putString("fallback",Quality.label(provider,ok.reportedLevel));break;
+                            }
+                        }
+                    }
+                    check(playable);break;
+                }
                 case "neteaseFixtures":
                     neteaseFixtures();
                     break;
@@ -922,6 +1084,11 @@ public final class SessionProbe extends Instrumentation {
                 case "write":
                     QishuiTransport.enabled=true; // also test sealed storage with the synthetic provider
                     for(MusicPlatform p:values()){
+                        if(p==APPLE){
+                            try{new MusicAccount(p,"fixture","100","sample",2);throw new AssertionError();}
+                            catch(IOException unsupported){check(!MusicAccount.saved(p));}
+                            continue;
+                        }
                         MusicAccount sample=new MusicAccount(p,"fixture-"+p.name(),"100","sample",2);
                         MusicAccount.accept(sample,sample.seal());
                         String raw=store.getString(p.name(),"");
@@ -932,6 +1099,7 @@ public final class SessionProbe extends Instrumentation {
                     QishuiTransport.enabled=true; // also test sealed storage with the synthetic provider
                     for(MusicPlatform p:values()){
                         MusicAccount account=MusicAccount.current(p);
+                        if(p==APPLE){check(account==null && !MusicAccount.saved(p));continue;}
                         check(account!=null && account.platform==p && account.token.equals("fixture-"+p.name()));
                         if(p.additional()){
                             try{account.cookies();throw new AssertionError();}catch(IllegalStateException separate){}

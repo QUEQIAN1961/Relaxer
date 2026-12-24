@@ -90,7 +90,7 @@ final class NeteaseApi {
     }
     JSONObject playback(String ids,MusicAccount account,String level)throws IOException,JSONException{
         if(account==null || account.platform!=MusicPlatform.NETEASE)throw new IOException("Missing NetEase session");
-        JSONObject data=new JSONObject().put("ids",ids).put("level",level).put("encodeType","mp3");
+        JSONObject data=new JSONObject().put("ids",ids).put("level",level).put("encodeType",Quality.netCodec(level));
         return post(PLAYER,data,account).json();
     }
     private MusicHttp.Reply post(String path,JSONObject body,MusicAccount account) throws IOException,JSONException {

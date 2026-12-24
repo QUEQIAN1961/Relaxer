@@ -26,6 +26,18 @@ final class WordTiming {
         }
         return new WordTiming(words,false);
     }
+    WordTiming letters(String text){
+        List<Unit> result=new java.util.ArrayList<>();
+        for(Unit u:units){
+            int count=u.to-u.from;
+            if(count<2 || u.to>text.length() || u.end-u.start<count || !text.substring(u.from,u.to).matches("[\\p{IsLatin}’'-]+")){
+                result.add(u);continue;
+            }
+            for(int i=0;i<count;i++)result.add(new Unit(u.from+i,u.from+i+1,
+                u.start+(u.end-u.start)*i/count,u.start+(u.end-u.start)*(i+1)/count));
+        }
+        return new WordTiming(result,estimated);
+    }
     int at(long ms){
         int lo=0,hi=units.length;
         while(lo<hi){

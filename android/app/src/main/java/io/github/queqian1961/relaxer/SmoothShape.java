@@ -7,6 +7,12 @@ import android.os.Build;
 
 /** Tangent and curvature match at the straight edges and the diagonal of each corner. */
 final class SmoothShape extends Drawable {
+    private android.view.View surface;
+    private SurfaceGlass.Layer layer;
+    private SurfaceGlass glass;
+    void backdrop(android.view.View v,SurfaceGlass.Layer source){
+        surface=v;layer=source;invalidateSelf();
+    }
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG);
     private final Path path=new Path();
     private final RectF box=new RectF();
@@ -14,6 +20,13 @@ final class SmoothShape extends Drawable {
     private boolean rightOnly,dirty=true;
     private int ink,stroke,alpha=255;
     private int[] stops;
+    private float rampLeft,rampWidth;
+    // Coordinates are local to the drawable, including off-shape portions of
+    // the shared horizontal gradient. The path still clips every painted pixel.
+    void horizontalSpan(float left,float width){
+        if(rampLeft==left && rampWidth==width)return;
+        rampLeft=left;rampWidth=width;changed();
+    }
     private Orientation orientation=Orientation.TOP_BOTTOM;
     void setOrientation(Orientation dir){orientation=dir;changed();}
     void setCornerRadius(float px){radius=px;changed();}
@@ -56,9 +69,11 @@ final class SmoothShape extends Drawable {
             corner(l,t,0,-1,reach,rightOnly?0:rad);
             path.close();
         }
-        if(stops!=null && !box.isEmpty())
+        if(stops!=null && !box.isEmpty()){
+            if(orientation==Orientation.LEFT_RIGHT && rampWidth>0){l=rampLeft;r=l+rampWidth;}
             paint.setShader(new LinearGradient(l,t,orientation==Orientation.TOP_BOTTOM?l:r,
                     orientation==Orientation.LEFT_RIGHT?t:b,stops,null,Shader.TileMode.CLAMP));
+        }
     }
     @Override public void getOutline(Outline out){
         prepare();
@@ -70,9 +85,17 @@ final class SmoothShape extends Drawable {
     @Override public void draw(Canvas canvas){
         if(getBounds().isEmpty() || alpha==0)return;
         prepare();
+        int tint=alpha;
+        if(surface!=null && surface.isAttachedToWindow() && canvas.isHardwareAccelerated()
+                && ((MainActivity)surface.getContext()).glassEnabled()){
+            MainActivity a=(MainActivity)surface.getContext();
+            if(glass==null)glass=new SurfaceGlass(a);
+            glass.paint(canvas,a,surface,layer,this);
+            tint=alpha*(layer==SurfaceGlass.Layer.POPUP?158:135)/255;
+        }else glass=null;
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(stops==null?ink:Color.WHITE);
-        paint.setAlpha(paint.getAlpha()*alpha/255);
+        paint.setAlpha(paint.getAlpha()*tint/255);
         if(paint.getAlpha()!=0)canvas.drawPath(path,paint);
         if(strokeWidth>0){
             Shader fill=paint.getShader();

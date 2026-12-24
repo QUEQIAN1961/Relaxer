@@ -64,6 +64,7 @@ public final class PlayerService extends Service {
     private AudioFocusRequest focus;
     private MediaSession session;
     private MediaPlayer player;
+    private AppleSession apple;
     private boolean ready, destroyed, prepared, wantsPlay, playing, resumeOnGain, foreground;
     private int pendingMs;
     private Runnable listener;
@@ -96,6 +97,8 @@ public final class PlayerService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        AppleMusic.init(this);
+        if(AppleMusic.catalog==null)AppleMusic.catalog=new AppleCatalog(this);
         downloads=new DownloadLedger(this);
         MusicAccount.init(this);
         PlaybackCache.trim(this);
@@ -247,7 +250,7 @@ public final class PlayerService extends Service {
         else message("文件正在保存或任务已结束");
     }
     void download(Track track){
-        if(track==null||track.cloudId<=0||track.platform==MusicPlatform.QISHUI)return;
+        if(track==null||track.cloudId<=0||track.platform==MusicPlatform.QISHUI||track.platform==MusicPlatform.APPLE)return;
         DownloadLedger.Entry e=downloads.queue(track);
         if(e==null){
             DownloadLedger.Entry prior=downloads.find(track.id);
@@ -405,6 +408,17 @@ public final class PlayerService extends Service {
         return (int)Math.min(Integer.MAX_VALUE,(long)Math.max(0,relative)+lyricOffset);
     }
     boolean preview(){return preview;}
+    String currentQuality(){
+        if(apple!=null && prepared)return "Apple Music · MusicKit";
+        Track t=current();
+        if(t==null || t.platform==null || playingSource==null)return "";
+        int level=playingSource.reportedLevel,rate=playingSource.kbps;
+        AudioProfile profile=Quality.profile(t.platform);
+        String text=preview?UiText.t("试听"):level<0 || level>=profile.titles.length?"":
+                rate>0?UiText.t(profile.titles[level]):Quality.label(t.platform,level);
+        if(rate>0)text+=(text.isEmpty()?"":" · ")+rate+" kbps";
+        return text.isEmpty()?"":t.platform.title+" · "+text;
+    }
     int lyricOffset(){return lyricOffset;}
     private final Runnable clipEnd=new Runnable(){
         @Override public void run(){
@@ -561,16 +575,19 @@ public final class PlayerService extends Service {
     Bitmap cover() { return cover; }
     Lyrics lyrics() { return lyrics; }
     boolean lyricRunning(){return playing && prepared && !initialSeek && wantsPlay;}
+    int musicSession(){return playing && prepared && player!=null ? player.getAudioSessionId():0;}
     boolean active() { return wantsPlay; }
     // Restored queues start paused without receiving a pause command.
     boolean pausedForCover() { return !wantsPlay && !resumeOnGain && !buffering; }
     int mode() { return queue.mode(); }
     int position() {
         if(!prepared || initialSeek)return pendingMs;
+        if(apple!=null)return apple.position();
         int ms=Math.max(0,player.getCurrentPosition()-clipBase);
         return clipLength>0?Math.min(ms,clipLength):ms;
     }
     int duration() {
+        if(apple!=null && apple.duration()>0)return apple.duration();
         if (prepared) return clipLength>0?clipLength:Math.max(0, player.getDuration());
         return current() == null ? 0 : (int) Math.min(current().duration, Integer.MAX_VALUE);
     }
@@ -739,11 +756,8 @@ public final class PlayerService extends Service {
         Track art=original==null?t:original;
         cover=CoverStore.peek(art);
         List<Long> ahead=queue.upcoming(2);
-        if(queue.mode()!=PlayQueue.SHUFFLE && queue.items().size()>1){
-            int index=queue.items().indexOf(t.id);
-            if(index>0 || queue.mode()!=PlayQueue.SEQUENTIAL)
-                ahead.add(queue.items().get(index<=0?queue.items().size()-1:index-1));
-        }
+        long previous=queue.neighbor(false);
+        if(previous!=0 && !ahead.contains(previous))ahead.add(previous);
         List<Track> nearby=new ArrayList<>();
         for(long id:ahead){
             Track next=lookup(id);
@@ -918,6 +932,10 @@ public final class PlayerService extends Service {
         }
         return result;
     }
+    Track neighbor(boolean forward){
+        long id=queue.neighbor(forward);
+        return id==0 || id==queue.current()?null:lookup(id);
+    }
     List<Long> queueItems() { return queue.items(); }
     List<Track> upcoming() {
         List<Track> list = new ArrayList<>();
@@ -977,7 +995,7 @@ public final class PlayerService extends Service {
     }
     private void level(float value){
         volume=value;
-        if(player!=null)player.setVolume(value,value);
+        if(apple!=null)apple.volume(value);else if(player!=null)player.setVolume(value,value);
     }
     private void ramp(float target,Runnable done){
         cancelFade();
@@ -985,7 +1003,7 @@ public final class PlayerService extends Service {
         float from=volume;
         fade=new Runnable(){
             public void run(){
-                if(fade!=this || player==null || !playing)return;
+                if(fade!=this || player==null && apple==null || !playing)return;
                 float fraction=Math.min(1f,(SystemClock.elapsedRealtime()-start)/240f);
                 level(from+(target-from)*fraction);
                 if(fraction<1)main.postDelayed(this,16);
@@ -1013,12 +1031,31 @@ public final class PlayerService extends Service {
                 return;
             }
             if (prepared) { if (!initialSeek) startPrepared(); return; }
-            if (player == null && !resolvingParts) prepare(t);
+            if(apple!=null)apple.resume();else if (player == null && !resolvingParts) prepare(t);
             publish();
         } catch (RuntimeException ex) { failed(); }
     }
     private void prepare(Track t) {
         streamLevel=-1;nativeRetry=false;
+        if(t.platform==MusicPlatform.APPLE && AppleSession.enabled() && match(t)==null){
+            playingTrack=t;playingList=origins.get(t.id);
+            try{
+                apple=new AppleSession(this,t,pendingMs,new AppleSession.Listener(){
+                    public void started(){
+                        prepared=true;preview=false;t.preview=false;
+                        if(wantsPlay)startPrepared();else apple.pause();
+                    }
+                    public void ended(){completed(null);}
+                    public void unavailable(){
+                        apple.close();apple=null;
+                        if(prepared){failed("Apple Music 播放中断，请检查授权和网络");return;}
+                        message("Apple Music 未能播放完整曲目，尝试公开试听");
+                        pendingMs=0;prepare(t,false);
+                    }
+                });
+                return;
+            }catch(RuntimeException unavailable){message("MusicKit 不可用，尝试公开试听");}
+        }
         if(!t.isBili() || !t.mediaMid.isEmpty()){prepare(t,false);return;}
         int ticket=++partRequest;
         List<Track> remembered=new ArrayList<>();
@@ -1108,6 +1145,7 @@ public final class PlayerService extends Service {
         p.setOnSeekCompleteListener(mp -> {
             if (mp == player && prepared) {
                 pendingMs = Math.max(0,mp.getCurrentPosition()-clipBase);
+                progressAt(pendingMs);
                 boolean startAfterSeek = initialSeek && wantsPlay;
                 initialSeek = false;
                 save(false);
@@ -1161,7 +1199,7 @@ public final class PlayerService extends Service {
                     }
                     Quality.Source source=CloudMusic.playable(this,t,cached,ceiling);
                     if(Thread.currentThread().isInterrupted())return;
-                    PlaybackCache.Stream data=source==null || !allowCache?null:PlaybackCache.open(this,t,source,target);
+                    PlaybackCache.Stream data=source==null || !allowCache?null:PlaybackCache.open(this,t,source);
                     main.post(()->{
                         if(player!=p || destroyed){if(data!=null)data.close();return;}
                         streamLevel=source==null?-1:source.level;
@@ -1313,12 +1351,13 @@ public final class PlayerService extends Service {
             cancelFade();
             boolean fadeIn=sound().getBoolean("playbackFade",false);
             level(fadeIn?(playing?volume:0):1);
-            player.start();
+            if(apple!=null)apple.resume();else player.start();
             audioStarted=SystemClock.elapsedRealtime();
             playing = true;
             if(finishedTrack){finishedTrack=false;counted=false;listening.reset(sound().getInt("threshold",80));}
             int startedAt=position();
             listening.start(startedAt);
+            progressAt(startedAt);
             scheduleClipEnd();
             if(fadeIn)ramp(1,null);
             final long id = queue.current();
@@ -1326,6 +1365,13 @@ public final class PlayerService extends Service {
                 confirmedOnlineId = id;
             save(false);
             ListenList list=playingList;
+            if(!counted && sound().getBoolean("saveOnPlay",false) && playingTrack!=null
+                    && playingTrack.cloudId>0 && !preview && playingTrack.platform!=MusicPlatform.QISHUI
+                    && playingTrack.platform!=MusicPlatform.APPLE && match(playingTrack)==null
+                    && (playingSource==null || playingSource.downloadable) && downloads.find(id)==null){
+                DownloadLedger.Entry entry=downloads.queue(playingTrack);
+                if(entry!=null)startDownload(entry,true);
+            }
             if(!counted && list!=null)background(()->db.listStarted(list));
             if(!counted && online.containsKey(id)){
                 recordCloud(current(),false,preview?0:duration());
@@ -1354,7 +1400,8 @@ public final class PlayerService extends Service {
         resumeOnGain = transientLoss && wantsPlay;
         wantsPlay = false;
         cancelFade();
-        if (playing) {sample(false);player.pause();}
+        if (playing) {sample(false);flushTime();if(apple==null)player.pause();}
+        if(apple!=null)apple.pause();
         playing = false;
         if (!transientLoss) audio.abandonAudioFocusRequest(focus);
         main.removeCallbacks(checkpoint);
@@ -1369,7 +1416,8 @@ public final class PlayerService extends Service {
         if (current() == null) return;
         if(!initialSeek){sample(false);listening.seek();}
         pendingMs = Math.max(0, Math.min(ms, Math.max(0, duration() - 1)));
-        if (prepared) player.seekTo((long)clipBase+pendingMs, MediaPlayer.SEEK_CLOSEST);
+        if(apple!=null){lastPosition=-1;apple.seek(pendingMs);}
+        else if (prepared){lastPosition=-1;player.seekTo((long)clipBase+pendingMs, MediaPlayer.SEEK_CLOSEST);}
         if (sound().getBoolean("remember", true)) {
             if (transientQueue) saveOnline(pendingMs);
             else prefs.edit().putInt(durableMix ? "mix_position" : "position", originalPosition(pendingMs)).apply();
@@ -1389,11 +1437,43 @@ public final class PlayerService extends Service {
         stopPlayback();
         message(hint);
     }
+    private int lastPosition=-1;
+    private long lastClock,pendingHeard,heardDay;
+    private void progressAt(int ms){
+        lastPosition=ms;lastClock=SystemClock.elapsedRealtime();
+    }
+    private void flushTime(){
+        if(pendingHeard==0 || playingTrack==null)return;
+        long ms=pendingHeard,day=heardDay;pendingHeard=0;
+        Track track=playingTrack;ListenList list=playingList;
+        background(()->ListeningDays.add(db.getWritableDatabase(),day,track,list,ms));
+    }
+    void days(int offset,java.util.function.Consumer<ListeningDays> done){
+        flushTime();
+        long today=java.time.LocalDate.now().toEpochDay();
+        background(()->{
+            ListeningDays snapshot=new ListeningDays(db.getReadableDatabase(),today,offset);
+            main.post(()->{if(!destroyed)done.accept(snapshot);});
+        });
+    }
     private void sample(boolean end){
-        if(!playing || preview || playingTrack==null || !prepared || initialSeek || finishedTrack)return;
+        if(!playing || playingTrack==null || !prepared || initialSeek || finishedTrack)return;
         int ms,length;
         try{ms=position();length=duration();}catch(IllegalStateException invalid){return;}
         Track owner=playingTrack;
+        if(lastPosition>=0){
+            long now=SystemClock.elapsedRealtime();
+            long delta=Math.max(0,Math.min((end && ms==0?length:ms)-lastPosition,now-lastClock+80));
+            progressAt(ms);
+            java.time.ZonedDateTime time=java.time.ZonedDateTime.now();
+            long day=time.toLocalDate().toEpochDay();
+            if(heardDay!=day)flushTime();
+            long before=Math.max(0,delta-time.toLocalTime().toNanoOfDay()/1000000);
+            if(before>0){heardDay=day-1;pendingHeard+=before;flushTime();}
+            heardDay=day;pendingHeard+=delta-before;
+            if(pendingHeard>=5000 || end)flushTime();
+        }
+        if(preview)return;
         if(listening.sample(ms,length,end)){
             ListenList source=playingList;
             background(()->{
@@ -1408,7 +1488,7 @@ public final class PlayerService extends Service {
         }
     }
     private void releasePlayer() {
-        sample(false);
+        sample(false);flushTime();lastPosition=-1;
         playingTrack=null;playingList=null;playingSource=null;preview=false;
         clipBase=clipLength=lyricOffset=0;main.removeCallbacks(clipEnd);
         cancelFade();++partRequest;resolvingParts=false;
@@ -1416,6 +1496,7 @@ public final class PlayerService extends Service {
         if(streamRequest!=null){streamRequest.cancel(true);streamRequest=null;}
         if(rendering!=null){rendering.cancelled=true;rendering=null;}
         tone.release();
+        if(apple!=null){apple.close();apple=null;}
         MediaPlayer old = player;
         player = null;
         playingCache=null;

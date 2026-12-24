@@ -15,6 +15,7 @@ import org.json.*;
 final class MusicFiles {
     private static final long LIMIT=1024L*1024*1024;
     private static Quality.Source address(Context c,Track t,int ceiling)throws IOException,JSONException{
+        if(t.platform==MusicPlatform.APPLE)throw new CloudMusic.StreamError("Apple Music仅提供试听");
         if(t.platform.additional())return CloudMusic.additional(t,ceiling,true);
         if(t.platform==MusicPlatform.NETEASE){
             MusicAccount user=MusicAccount.current(t.platform);
@@ -25,7 +26,8 @@ final class MusicFiles {
                 JSONObject data=root.optJSONObject("data");
                 if(root.optInt("code")!=200 || data==null || data.optInt("code",200)!=200 || !data.isNull("freeTrialInfo"))continue;
                 String location=t.platform.media(data.optString("url"),true);
-                if(!location.isEmpty())return new Quality.Source(location,n);
+                int actual=AudioProfile.netLevel(data.optString("level"),AudioProfile.kbps(data.optLong("br")));
+                if(!location.isEmpty() && actual<=n)return new Quality.Source(location,actual<0?n:actual);
             }
             return null;
         }
@@ -132,7 +134,8 @@ final class MusicFiles {
         SharedPreferences prefs=c.getSharedPreferences("sound",0);
         boolean download=item.cloudId>0;
         boolean video=item.isBili() && prefs.getInt("videoDownload",0)==1;
-        boolean convert=prefs.getBoolean("autoConvert",true);
+        int choice=Quality.index(c,"downloadFormat",5,prefs.getBoolean("autoConvert",true)?4:0);
+        String target=new String[]{"","mp3","flac","m4a",""}[choice];
         boolean add=!download || prefs.getBoolean("autoImport",true);
         String folder=prefs.getString(download?"downloadTree":"musicTree","");
         File temp=File.createTempFile("audio-",".part",c.getCacheDir());
@@ -141,11 +144,13 @@ final class MusicFiles {
             if(item.isBili() && item.mediaMid.isEmpty())item=Bilibili.parts(item).get(0);
             if(download)transfer(c,item,temp,false,progress);
             Info info=download?new Info(temp):null;
-            if(!download || video && !info.ext.equals("m4a") || convert &&
-                    !Arrays.asList("mp3","m4a","flac","wav").contains(info.ext)){
-                converted=File.createTempFile("export-",wav?".wav":".m4a",c.getCacheDir());
-                AudioConverter.convert(c,download?Uri.fromFile(temp):item.uri,converted,wav);
+            if(!download)target=wav?"wav":"m4a";
+            else if(video || choice==4 && !Arrays.asList("mp3","m4a","flac","wav").contains(info.ext))target="m4a";
+            if(!target.isEmpty() && (info==null || !target.equals(info.ext))){
+                converted=File.createTempFile("export-","."+target,c.getCacheDir());
+                AudioConverter.convert(c,download?Uri.fromFile(temp):item.uri,converted,target);
                 info=new Info(converted);
+                if(!target.equals(info.ext))throw new IOException("Unexpected encoded audio format");
             }
             File source=converted==null?temp:converted;
             if(video){

@@ -37,7 +37,11 @@ final class SearchPanel extends FrameLayout {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         setWillNotDraw(false);
         card=a.column();card.setClickable(true);
-        a.pad(card,7,7);
+        // Align the pill in the toolbar before animating. A 52dp landscape
+        // toolbar cannot accommodate two 7dp insets around a 48dp field.
+        int inset=Math.max(0,Math.min(7,(a.topHeight()-48)/2));
+        card.setPadding(a.dp(7),a.dp(inset),a.dp(7),a.dp(inset));
+        card.setClipToPadding(false);
         LayoutParams layout=new LayoutParams(-1,-2,Gravity.TOP);
         layout.setMargins(a.dp(8),Math.max(0,a.dp((a.topHeight()-62)/2)),a.dp(8),0);
         addView(card,layout);
@@ -49,6 +53,7 @@ final class SearchPanel extends FrameLayout {
                 super.onDraw(canvas);
             }
         };
+        pill.backdrop(bar,SurfaceGlass.Layer.SEARCH);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setWillNotDraw(false);
         a.add(card,bar,-1,48,0);
@@ -77,7 +82,7 @@ final class SearchPanel extends FrameLayout {
         body=a.column();body.setPadding(a.dp(9),a.dp(5),a.dp(9),a.dp(10));scroll.addView(body);
         // Paint only the suggestion body. The pill has its own rounded background;
         // the inset around it must show the live native toolbar backdrop.
-        scroll.setBackground(a.rounded(PANEL,18));
+        scroll.setBackground(a.glassPanel(scroll,18,SurfaceGlass.Layer.SEARCH));
         scroll.setOutlineProvider(new ViewOutlineProvider(){
             @Override public void getOutline(View view,android.graphics.Outline out){
                 int left=Math.max(0,Math.min(view.getWidth(),pillLeft));
@@ -86,8 +91,9 @@ final class SearchPanel extends FrameLayout {
         });
         scroll.setClipToOutline(true);
         a.add(card,scroll,-1,-2,0);
-        a.margin(scroll,0,7,0,0);
+        a.margin(scroll,0,compact()?4:7,0,0);
     }
+    void refreshGlass(){bar.invalidate();scroll.invalidate();}
     boolean open(){return getVisibility()==VISIBLE;}
     void save(android.os.Bundle state){
         if(open() && !closing){
@@ -137,7 +143,7 @@ final class SearchPanel extends FrameLayout {
                     return false;
                 }
                 card.getViewTreeObserver().removeOnPreDrawListener(this);
-                bar.setTranslationY(start[1]-end[1]+(source.getHeight()-go.getHeight())/2f);
+                bar.setTranslationY(Math.max(-card.getPaddingTop(),start[1]-end[1]+(source.getHeight()-go.getHeight())/2f));
                 travel=Math.max(0,go.getLeft()-library.getRight());vertical=0;
                 if(origin!=null && origin.isShown() && !local){
                     origin.getLocationInWindow(start);logo.getLocationInWindow(end);
@@ -207,7 +213,7 @@ final class SearchPanel extends FrameLayout {
     @Override protected void onMeasure(int w,int h){
         super.onMeasure(w,h);
         if(open() && fraction<1 && a.fullMotion()){
-            int extent=card.getMeasuredHeight(),min=Math.min(extent,a.dp(62));
+            int extent=card.getMeasuredHeight(),min=Math.min(extent,card.getPaddingTop()+a.dp(48)+card.getPaddingBottom());
             card.measure(MeasureSpec.makeMeasureSpec(card.getMeasuredWidth(),MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(min+Math.round((extent-min)*fraction),MeasureSpec.EXACTLY));
         }
@@ -232,8 +238,8 @@ final class SearchPanel extends FrameLayout {
         if(!open())return;
         logo.setVisibility(local?GONE:VISIBLE);
         library.setVisibility(local?VISIBLE:GONE);
-        input.setHint(local?"歌曲、歌手或专辑":a.platform()==MusicPlatform.BILIBILI?"视频、用户或 BV 号":a.platform().additional()?"歌名或分享链接":"搜索"+a.platform().title);
-        key="recentSearch."+(local?"local":a.platform().name());
+        input.setHint(local?UiText.t("歌曲、歌手或专辑"):FusionSearch.on(a.sound())?UiText.t("融合搜索"):a.platform()==MusicPlatform.BILIBILI?UiText.t("视频或 BV 号"):a.platform().additional()?UiText.t("歌名或分享链接"):UiText.t("搜索")+a.platform().title);
+        key="recentSearch."+(local?"local":FusionSearch.on(a.sound())?"fusion":a.platform().name());
         history.clear();
         try{
             JSONArray terms=new JSONArray(a.sound().getString(key,"[]"));
@@ -269,12 +275,13 @@ final class SearchPanel extends FrameLayout {
     }
     private LinearLayout section(String title){
         LinearLayout line=a.row();
-        a.add(body,line,-1,43,0);a.add(line,a.label(title,16,INK,true),0,-1,1);
+        a.add(body,line,-1,compact()?38:43,0);a.add(line,a.label(title,16,INK,true),0,-1,1);
         return line;
     }
+    private boolean compact(){return a.landscape()&&!a.tablet();}
     private void populate(){
         body.removeAllViews();scroll.scrollTo(0,0);
-        if(!local && a.platform().additional()){
+        if(!compact() && !local && a.platform().additional()){
             String hint=a.platform()==MusicPlatform.QISHUI?"汽水公开曲库 · 支持歌曲和歌单分享链接":"酷狗公开曲库 · 支持歌曲分享链接";
             a.add(body,a.label(hint,13,MUTED,false),-1,32,0);
         }
@@ -304,7 +311,7 @@ final class SearchPanel extends FrameLayout {
             a.pad(chip,13,0);a.buttonBg(chip,SOFT,18);
             chip.setOnClickListener(v->{input.setText(text);submit();});
             if(recent)chip.setOnLongClickListener(v->{history.remove(text);save();populate();return true;});
-            group.addView(chip,new ViewGroup.LayoutParams(-2,a.dp(36)));
+            group.addView(chip,new ViewGroup.LayoutParams(-2,a.dp(compact()?32:36)));
         }
     }
     private final class Flow extends ViewGroup{
@@ -316,7 +323,7 @@ final class SearchPanel extends FrameLayout {
         }
         @Override protected void onLayout(boolean changed,int l,int t,int r,int b){arrange(r-l,true);}
         private int arrange(int width,boolean layout){
-            int x=0,y=0,gap=a.dp(8),height=a.dp(36);
+            int x=0,y=0,gap=a.dp(8),height=a.dp(compact()?32:36);
             for(int i=0;i<getChildCount();i++){
                 View v=getChildAt(i);
                 int w=v.getMeasuredWidth();

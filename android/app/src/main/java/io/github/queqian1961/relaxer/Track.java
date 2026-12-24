@@ -21,6 +21,14 @@ public final class Track {
     Track preview(boolean value){preview=value;return this;}
     Track membership(boolean value){vip=value;return this;}
     int playCount;
+    // Optional catalog links travel with the live song. Persisted/local rows can
+    // still resolve credits by name without storing another copy of the catalog.
+    CatalogItem release;
+    java.util.List<CatalogItem> performers=java.util.Collections.emptyList();
+    int year;
+    Track credits(CatalogItem record,java.util.List<CatalogItem> names,String date){
+        release=record;performers=names;year=CatalogItem.year(date);return this;
+    }
     long sourceId;
     boolean hasPicture(){return isBili() || video;}
     boolean isBili(){return platform==MusicPlatform.BILIBILI;}

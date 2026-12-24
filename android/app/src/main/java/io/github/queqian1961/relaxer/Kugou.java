@@ -113,7 +113,7 @@ final class Kugou {
                 variant(o,audio,4,"HQFileHash","320hash","hash_320")+"|"+variant(o,audio,5,"SQFileHash","sqhash","hash_flac")+
                 "|"+variant(o,audio,6,"ResFileHash","hash_high","hash_hires","reshash")+"|"+slug+"|"+singer+
                 (recording.matches("[1-9][0-9]{0,19}")?"|"+recording:"");
-        long ms=audio==o?o.optLong("timelength"):audio.optLong("duration");
+        long ms=audio==o?o.optLong("timelength",o.optLong("TimeLength")):audio.optLong("duration");
         if(ms<=0)ms=o.optLong("timelen",o.optLong("duration_ms",o.optLong("durationMs")));
         if(ms<=0)ms=o.optLong("Duration",o.optLong("duration",o.optLong("time_length")))*1000L;
         if(ms<0 || ms>Integer.MAX_VALUE)ms=0;
@@ -121,7 +121,9 @@ final class Kugou {
         JSONObject goods=o.optJSONObject("goods_info");
         boolean vip=goods!=null && goods.optInt("audio_pay_type")>0 || privilege==8 || o.optInt("feetype")!=0 || privilege==10 || privilege==11 || o.optInt("PayType",o.optInt("pay_type"))>0;
         return new Track(KUGOU,MusicPlatform.stableId(id),title,artist,name,
-                ms,cover(art),id,variants,0).membership(vip).preview(yes(o,"is_preview") || yes(o,"is_free_part"));
+                ms,cover(art),id,variants,0).credits(album.matches("[1-9][0-9]{0,17}")?
+                        new CatalogItem(CatalogItem.ALBUM,Long.parseLong(album),"",name,cover(art),artist):null,
+                        Collections.emptyList(),text(o,"PublishTime","publish_time")).membership(vip).preview(yes(o,"is_preview") || yes(o,"is_free_part"));
     }
     static final class Imported {
         final String name;
@@ -175,7 +177,7 @@ final class Kugou {
         if(next.length==6 && old.length==7)return String.join("|",next)+"|"+old[6];
         return String.join("|",next);
     }
-    private static List<Track> parse(JSONArray data){
+    static List<Track> parse(JSONArray data){
         Map<Long,Track> rows=new LinkedHashMap<>();
         for(int i=0;data!=null && i<data.length();i++){
             Track t=track(data.optJSONObject(i));
@@ -184,16 +186,22 @@ final class Kugou {
         return new ArrayList<>(rows.values());
     }
     private static JSONArray find(String kind,String query)throws IOException,JSONException{
+        return find(kind,query,0);
+    }
+    static JSONArray find(String kind,String query,int pageIndex)throws IOException,JSONException{
         JSONObject reply=get("https://songsearch.kugou.com/"+kind+"?keyword="+Uri.encode(query)+
-                "&page=1&pagesize=50").json();
+                "&page="+(pageIndex+1)+"&pagesize=50").json();
         if(reply.optInt("status")!=1)throw new CloudMusic.StreamError("酷狗搜索暂时不可用，请稍后重试");
         return reply.getJSONObject("data").getJSONArray("lists");
     }
     static List<Track> songs(int feed,long collection,String query)throws IOException,JSONException{
+        return songs(feed,collection,query,0);
+    }
+    static List<Track> songs(int feed,long collection,String query,int pageIndex)throws IOException,JSONException{
         if(!query.isEmpty()){
             MusicShare ref=MusicShare.parse(query);
             String link=ref!=null && ref.provider==KUGOU && !ref.playlist?ref.key:"";
-            if(link.isEmpty())return ref==null?parse(find("song_search_v2",query)):Collections.emptyList();
+            if(link.isEmpty())return ref==null?parse(find("song_search_v2",query,pageIndex)):Collections.emptyList();
             JSONObject page=publicPlayer(link),info=page.getJSONObject("song_info").getJSONObject("data");
             JSONObject item=new JSONObject().put("hash",page.optString("hash")).put("filename",text(info,"fileName"))
                     .put("songname",text(info,"songName")).put("singername",text(info,"singerName","author_name"))
@@ -235,7 +243,7 @@ final class Kugou {
         }
         return lists;
     }
-    static List<CatalogItem> search(int type,String query)throws IOException,JSONException{
+    static List<CatalogItem> search(int type,String query,int pageIndex)throws IOException,JSONException{
         MusicShare shared=MusicShare.parse(query);
         if(shared!=null){
             if(type!=CatalogItem.LIST || !shared.playlist || shared.provider!=KUGOU)return Collections.emptyList();
@@ -259,7 +267,7 @@ final class Kugou {
             return Collections.singletonList(item);
         }
         JSONArray rows=find(type==CatalogItem.LIST?"special_search":type==CatalogItem.ALBUM?
-                "album_search":"song_search_v2",query);
+                "album_search":"song_search_v2",query,pageIndex);
         Map<Long,CatalogItem> found=new LinkedHashMap<>();
         for(int n=0;n<rows.length();n++){
             JSONObject o=rows.optJSONObject(n);
@@ -274,7 +282,7 @@ final class Kugou {
             }else if(type==CatalogItem.ALBUM){
                 long id=o.optLong("albumid");
                 if(id>0 && !text(o,"albumname").isEmpty())found.putIfAbsent(id,new CatalogItem(type,id,"",
-                        clean(text(o,"albumname")),cover(text(o,"img")),clean(text(o,"singer"))));
+                        clean(text(o,"albumname")),cover(text(o,"img")),clean(text(o,"singer"))).tracks(o.optInt("songcount",-1)).released(o.optString("publish_time")));
             }else{
                 // The public song search identifies each credited performer, including duets.
                 JSONArray credits=o.optJSONArray("Singers");
@@ -412,7 +420,7 @@ final class Kugou {
         long end=offset==null?0:offset.optLong("end_ms");
         long length=end>start?end-start:shortFile?ms:0;
         boolean allowed=!trial && explicit && !denied;
-        return new Quality.Source(url,level,trial,allowed,start,length);
+        return new Quality.Source(url,level,trial,allowed,start,length).reported(level,rate);
     }
     private static Quality.Source forPurpose(Quality.Source result,boolean download)throws IOException{
         if(download && (result==null || !result.downloadable)){

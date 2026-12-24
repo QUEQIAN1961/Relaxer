@@ -397,7 +397,8 @@ final class DailyHome extends PressFeedback.Scroll {
         date.setText(String.format(Locale.ROOT,"%02d",day.getDayOfMonth()));
         int hour=java.time.LocalTime.now().getHour();
         String greeting=hour<5?"夜深了":hour<11?"早上好":hour<14?"中午好":hour<18?"下午好":"晚上好";
-        weekday.setText(greeting+" · 星期"+"一二三四五六日".charAt(day.getDayOfWeek().getValue()-1)+"\n"+day.getYear()+"年"+day.getMonthValue()+"月");
+        if(!UiText.locale.getLanguage().equals("zh"))weekday.setText(day.format(java.time.format.DateTimeFormatter.ofPattern("EEEE\nMMMM yyyy",UiText.locale)));
+        else weekday.setText(greeting+" · 星期"+"一二三四五六日".charAt(day.getDayOfWeek().getValue()-1)+"\n"+day.getYear()+"年"+day.getMonthValue()+"月");
         String[] line=DailyMusic.line(day);
         zh.setText(line[0]);en.setText(line[1]);
     }
@@ -457,9 +458,9 @@ final class DailyHome extends PressFeedback.Scroll {
         boolean useCloud=internet && (!online.isEmpty() || p.library().isEmpty());
         daily.setVisibility(internet?VISIBLE:GONE);
         boolean loadingSongs=connected && dailyLoad.pending() && wantsDaily();
-        daily.setText(!connected && wantsDaily() && recommendations.isEmpty()?"等待联网…":a.platform()==MusicPlatform.BILIBILI?"发现视频  ›":KugouApi.publicFeed(a.platform())?
-                loadingSongs?"读取中…":recommendations.isEmpty()?"重新加载  ›":"今日精选  ›":!MusicAccount.saved(a.platform())?"登录看日推  ›":
-                loadingSongs?"读取日推…":recommendations.isEmpty()?"重试日推  ›":"每日推荐  ›");
+        daily.setText(!connected && wantsDaily() && recommendations.isEmpty()?UiText.t("等待联网…"):a.platform()==MusicPlatform.BILIBILI?UiText.t("发现视频  ›"):KugouApi.publicFeed(a.platform())?
+                loadingSongs?UiText.t("读取中…"):recommendations.isEmpty()?UiText.t("重新加载  ›"):UiText.t("今日精选  ›"):!MusicAccount.saved(a.platform())?UiText.t("登录看日推  ›"):
+                loadingSongs?UiText.t("读取日推…"):recommendations.isEmpty()?UiText.t("重试日推  ›"):UiText.t("每日推荐  ›"));
         Collection<Track> pool=useCloud?online:p.library();
         int slots=songSlots;
         if(a.tablet()&&!a.landscape()&&recent!=null&&recent.getVisibility()==GONE)slots+=3*lanes.length;
@@ -469,7 +470,7 @@ final class DailyHome extends PressFeedback.Scroll {
         play.setVisibility(mix.isEmpty() || a.selection.active()?GONE:VISIBLE);
         songAction.setVisibility(pool.size()>1 && !a.selection.active()?VISIBLE:GONE);
         songHint.setVisibility(mix.isEmpty()?VISIBLE:GONE);
-        songHint.setText(!internet?"导入本地音乐，开启今日随听":!connected?"联网后自动加载歌曲":loadingSongs || songLoad.pending()?(bili()?"正在加载视频…":"正在寻找歌曲…"):"暂时没有在线推荐，轻点重试");
+        songHint.setText(!internet?UiText.t("导入本地音乐，开启今日随听"):!connected?UiText.t("联网后自动加载歌曲"):loadingSongs || songLoad.pending()?(bili()?UiText.t("正在加载视频…"):UiText.t("正在寻找歌曲…")):UiText.t("暂时没有在线推荐，轻点重试"));
         for(int i=0;i<mix.size();i++){
             MainActivity.SongRow row;
             LinearLayout lane=lanes[i%lanes.length];
@@ -515,9 +516,9 @@ final class DailyHome extends PressFeedback.Scroll {
         int n=chosen.size()+cloud.size();
         listAction.setVisibility(n>1?VISIBLE:GONE);
         listHint.setVisibility(n==0?VISIBLE:GONE);
-        listHint.setText(!internet?"新建歌单或收藏歌曲，丰富你的每日推荐":!connected?"联网后自动加载歌单":listLoad.pending()?
-                (bili()?"正在读取收藏夹…":"正在寻找歌单…"):bili() && !MusicAccount.saved(a.platform())?"登录哔哩哔哩查看收藏夹":
-                bili() && !listLoad.failed?"暂无收藏夹，轻点刷新":"暂时没有在线歌单，轻点重试");
+        listHint.setText(!internet?UiText.t("新建歌单或收藏歌曲，丰富你的每日推荐"):!connected?UiText.t("联网后自动加载歌单"):listLoad.pending()?
+                (bili()?UiText.t("正在读取收藏夹…"):UiText.t("正在寻找歌单…")):bili() && !MusicAccount.saved(a.platform())?UiText.t("登录哔哩哔哩查看收藏夹"):
+                bili() && !listLoad.failed?UiText.t("暂无收藏夹，轻点刷新"):UiText.t("暂时没有在线歌单，轻点重试"));
         rail.setVisibility(n==0?GONE:VISIBLE);
         for(int i=0;i<n;i++){
             Card c;

@@ -47,6 +47,7 @@ public final class AppearanceTest {
                 int red=(color>>16)&255,green=(color>>8)&255,blue=color&255;
                 boolean matches;
                 switch(source){
+                    case APPLE:matches=red>green && red>blue;break;
                     case NETEASE:matches=red>green && red>blue && Math.abs(green-blue)<35;break;
                     case QQ:matches=green>blue && blue>red;break;
                     case KUGOU:matches=blue>green && green>red;break;
@@ -73,6 +74,7 @@ public final class AppearanceTest {
                         mix=LIGHT_MIX.resolve(night,source),button=PRIMARY.resolve(night,source);
                 check((core>>>24)==255&&(spark>>>24)==255&&(mix>>>24)==255&&core!=spark&&spark!=mix&&core!=mix,"three separate pigments");
                 switch(source){
+                    case APPLE:check(core==0xfffa233b && spark==0xffffffff,"Apple Music red/white");break;
                     case NETEASE:
                         check(red(core)>blue(core)&&blue(core)>green(core)&&blue(spark)>red(spark)&&red(spark)>green(spark),"red/purple");
                         check(red(button)>blue(button)&&blue(button)>green(button),"raspberry");break;

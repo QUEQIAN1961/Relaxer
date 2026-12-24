@@ -48,7 +48,7 @@ try {
         '--min-sdk-version', $minSdk, '--target-sdk-version', (Get-AndroidSetting 'targetSdk'),
         '--version-code', (Get-AndroidSetting 'versionCode'), '--version-name', (Get-AndroidSetting 'versionName')
     )
-    if (Test-Path -LiteralPath "$main\assets") { $link += @('-A', "$main\assets") }
+    # Add nested assets below with ZIP separators. Windows aapt2 may emit backslashes.
     $link += @('-A', "$PSScriptRoot\build\midi\assets")
     Invoke-AndroidTool "$tools\aapt2.exe" ($link + "$work\res.zip")
 
@@ -67,6 +67,14 @@ try {
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $apk = [IO.Compression.ZipFile]::Open("$work\unsigned.apk", [IO.Compression.ZipArchiveMode]::Update)
     try {
+        if (Test-Path -LiteralPath "$main\assets") {
+            $assetRoot = (Get-Item -LiteralPath "$main\assets").FullName
+            foreach ($asset in Get-ChildItem -LiteralPath $assetRoot -Recurse -File | Sort-Object FullName) {
+                $name = 'assets/' + $asset.FullName.Substring($assetRoot.Length + 1).Replace('\','/')
+                $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($apk,$asset.FullName,$name)
+                $entry.LastWriteTime = [DateTimeOffset]'2000-01-01T00:00:00Z'
+            }
+        }
         foreach ($lib in Get-ChildItem -Path "$PSScriptRoot\build\midi\lib\*\*.so" -File | Sort-Object FullName) {
             $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($apk,$lib.FullName,("lib/"+$lib.Directory.Name+"/"+$lib.Name))
             $entry.LastWriteTime = [DateTimeOffset]'2000-01-01T00:00:00Z'

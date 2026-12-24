@@ -26,6 +26,7 @@ final class ListeningPage extends FrameLayout {
     private int type,scope,order,revision;
     private long version=-1;
 
+    private final ImageView banner;
     ListeningPage(MainActivity owner,Bundle state){
         super(owner);a=owner;
         if(state!=null){
@@ -37,9 +38,11 @@ final class ListeningPage extends FrameLayout {
         LinearLayout head=a.column();a.pad(head,16,0);
         LinearLayout card=a.column();card.setBackground(a.rounded(PANEL,24));
         a.add(head,card,FILL,WRAP,0);a.margin(card,0,6,0,14);
+        banner=a.image(22);a.add(card,banner,FILL,Math.max(92,Math.min(190,(int)(a.screenWidth()/3.3f))),0);
+        banner.setOnClickListener(v->a.editProfile());banner.setContentDescription(UiText.t("更换主页封面"));
         LinearLayout info=a.row();a.pad(info,16,0);a.add(card,info,FILL,98,0);
         avatar=a.image(32);a.add(info,avatar,64,64,0);
-        a.touchFeedback(avatar,32);avatar.setContentDescription("编辑头像");avatar.setOnClickListener(v->a.editProfile());
+        a.touchFeedback(avatar,32);avatar.setContentDescription(UiText.t("编辑头像"));avatar.setOnClickListener(v->a.editProfile());
         LinearLayout words=a.column();a.add(info,words,0,WRAP,1);a.margin(words,14,0,6,0);
         name=a.label("",21,INK,true);signature=a.label("",14,MUTED,false);
         signature.setSingleLine(false);signature.setMaxLines(2);
@@ -126,7 +129,7 @@ final class ListeningPage extends FrameLayout {
             playlists.sort((x,y)->Long.compare(y.plays,x.plays));
         }
         empty.setVisibility(adapter.getCount()==0?VISIBLE:GONE);
-        empty.setText(order==1?"还没有播放记录":type==0?"听满设置中的有效播放比例后，这里会显示次数":"从歌单播放歌曲并达到有效播放比例后，这里会显示次数");
+        empty.setText(order==1?UiText.t("还没有播放记录"):type==0?UiText.t("听满设置中的有效播放比例后，这里会显示次数"):UiText.t("从歌单播放歌曲并达到有效播放比例后，这里会显示次数"));
         adapter.notifyDataSetChanged();
     }
     private void open(int i){
@@ -163,7 +166,7 @@ final class ListeningPage extends FrameLayout {
                 if(first!=null)a.thumbnail(r.art,first);
                 else if(!ref.cover.isEmpty())a.catalog().artwork(r.art,ref.cover,ref.name);
                 else{r.art.setTag(null);r.art.setImageDrawable(MusicArtwork.panorama(a.palette,2));}
-                r.title.setText(ref.name);r.meta.setText(local?p==null?"本地 · 已删除":"本地歌单":MusicPlatform.read(ref.source).title);
+                r.title.setText(ref.name);r.meta.setText(local?p==null?"本地 · 已删除":UiText.t("本地歌单"):MusicPlatform.read(ref.source).title);
                 r.stats(ref.plays,ref.last);
             }
             return r;
@@ -184,13 +187,18 @@ final class ListeningPage extends FrameLayout {
                 t.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);a.add(numbers,t,FILL,t==count?26:22,0);
             }
         }
-        void stats(long times,long when){count.setText(times+" 次");time.setText(format.format(new Date(when)));}
+        void stats(long times,long when){count.setText(times+UiText.t(" 次"));time.setText(format.format(new Date(when)));}
     }
-    void identity(){identity(a,avatar,name,signature);}
+    void identity(){
+        identity(a,avatar,name,signature);
+        Bitmap cover=ProfileEditor.read(a,ProfileEditor.COVER);
+        if(cover==null)banner.setImageDrawable(MusicArtwork.panorama(a.palette,4));
+        else banner.setImageBitmap(cover);
+    }
     static void identity(MainActivity a,ImageView avatar,TextView name,TextView signature){
-        name.setText(a.sound().getString("localName","音乐旅人"));
+        name.setText(a.sound().getString("localName",UiText.t("音乐旅人")));
         String bio=a.sound().getString("localBio","");
-        signature.setText(bio.isEmpty()?"写一句个性签名":bio);
+        signature.setText(bio.isEmpty()?UiText.t("写一句个性签名"):bio);
         Bitmap image=ProfileEditor.read(a,ProfileEditor.AVATAR);
         if(image!=null){
             avatar.setPadding(0,0,0,0);avatar.setImageBitmap(image);
